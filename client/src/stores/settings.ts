@@ -12,6 +12,8 @@ import {
 } from '../theme'
 
 const KEY = 'sword.settings.v1'
+const typographyFields = ['lineHeight', 'maxLineWidth', 'verseLayout'] as const
+type TypographyField = typeof typographyFields[number]
 
 const settingsKey = (userId: string) => `${KEY}:${encodeURIComponent(userId)}`
 const syncs = new WeakMap<object, AccountCache<UserPreferences>>()
@@ -80,8 +82,17 @@ export const useSettings = defineStore('settings', {
     async restore(): Promise<void> {
       await syncs.get(this)?.restore()
     },
-    persist() {
-      syncs.get(this)?.update({ preferences: { ...this.$state } })
+    persist(changedTypography?: TypographyField) {
+      const sync = syncs.get(this)
+      if (!sync) return
+      const preferences: Partial<ReaderPreferences> = { ...this.$state }
+      // An absent typography field in the account snapshot only has a display default.
+      for (const field of typographyFields) {
+        if (field !== changedTypography && sync.current?.preferences[field] === undefined) {
+          delete preferences[field]
+        }
+      }
+      sync.update({ preferences })
     },
     setTheme(theme: ThemeId) {
       this.theme = theme
@@ -113,15 +124,15 @@ export const useSettings = defineStore('settings', {
     },
     setLineHeight(height: number) {
       this.lineHeight = height
-      this.persist()
+      this.persist('lineHeight')
     },
     setMaxLineWidth(width: number) {
       this.maxLineWidth = width
-      this.persist()
+      this.persist('maxLineWidth')
     },
     setVerseLayout(layout: ReaderPreferences['verseLayout']) {
       this.verseLayout = layout
-      this.persist()
+      this.persist('verseLayout')
     },
     toggle(
       key:
