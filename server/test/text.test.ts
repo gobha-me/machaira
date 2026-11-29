@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { parseVerseMarkup, stripMarkup } from '../src/text.ts'
-import { spacingCases } from './fixtures/verse-markup.ts'
+import { ordinaryWordEntityCases, spacingCases } from './fixtures/verse-markup.ts'
 import { parseDisplayTargets, parseOsisTargets } from '../src/scripture-reference.ts'
 
 describe('SWORD verse markup', () => {
@@ -27,6 +27,36 @@ describe('SWORD verse markup', () => {
         { kind: 'word', text: 'God', strongs: ['G3588', 'G2316'] }
       ])
     }
+  })
+
+  for (const { name, markup, expected } of ordinaryWordEntityCases) {
+    it(`preserves ordinary word text: ${name}`, () => {
+      const parsed = parseVerseMarkup(markup)
+
+      assert.equal(stripMarkup(markup), expected, 'plain text')
+      assert.equal(parsed.text, expected, 'reading text')
+      assert.deepEqual(parsed.segments, [{ kind: 'text', text: expected }], 'ordinary text segments')
+    })
+  }
+
+  it('preserves escaped ordinary text alongside formatting, notes, and Strong’s words', () => {
+    const markup = '(<w><hi><transChange type="added">said</transChange></hi> &lt;word&gt;</w>' +
+      '<w lemma="strong:G3056">&lt;word&gt;</w>' +
+      '<div class="sword-markup sword-note"><hi>Translator</hi> &amp; note.</div>' +
+      '<w lemma="strong:invalid">&amp;lt;</w>), then.'
+    const expected = '(said <word> <word> &lt;), then.'
+    const note = { label: 'a', text: 'Translator & note.' }
+    const parsed = parseVerseMarkup(markup)
+
+    assert.equal(stripMarkup(markup), expected, 'plain text')
+    assert.equal(parsed.text, expected, 'reading text')
+    assert.deepEqual(parsed.notes, [note], 'extracted notes')
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: '(said <word>' },
+      { kind: 'word', text: '<word>', strongs: ['G3056'] },
+      { kind: 'note', ...note },
+      { kind: 'text', text: '&lt;), then.' }
+    ], 'verse segments in reading order')
   })
 
   it('separates cross-references from translator footnotes and verse text', () => {
