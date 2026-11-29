@@ -200,6 +200,34 @@ describe('local provider endpoint credential isolation', () => {
       f.service.save('owner', initial)
       assert.equal(f.service.save('owner', { ...initial, baseUrl: 'http://localhost:11434/v2', apiKey: undefined }).hasApiKey, false)
     })
+
+    it(`${kind}: keeps the local key when adding an empty fragment delimiter`, t => {
+      const f = fixture(t, kind)
+      const { original } = keys()
+      const config = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'model' }
+      f.service.save('owner', { ...config, apiKey: original })
+
+      const updated = f.service.save('owner', { ...config, baseUrl: `${config.baseUrl}#` })
+
+      assert.equal(updated.hasApiKey, true)
+      assert.equal(f.service.credentials('owner').apiKey === original, true)
+    })
+
+    it(`${kind}: keeps the local key when removing a legacy empty fragment delimiter`, t => {
+      const f = fixture(t, kind)
+      const { original } = keys()
+      const config = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'model' }
+      f.service.save('owner', { ...config, apiKey: original })
+
+      // Seed the legacy form directly so the initial save cannot normalize it away.
+      const table = kind === 'chat' ? 'ai_provider_configs' : 'embedding_provider_configs'
+      f.db.prepare(`UPDATE ${table} SET base_url = ? WHERE user_id = ?`).run(`${config.baseUrl}#`, 'owner')
+
+      const updated = f.service.save('owner', config)
+
+      assert.equal(updated.hasApiKey, true)
+      assert.equal(f.service.credentials('owner').apiKey === original, true)
+    })
   }
 })
 
