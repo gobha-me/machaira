@@ -1,8 +1,8 @@
 diff --git a/node_modules/node-sword-interface/index.js b/node_modules/node-sword-interface/index.js
-index ec646d7..ffbce8f 100644
+index cd7f66c..24fcb2a 100644
 --- a/node_modules/node-sword-interface/index.js
 +++ b/node_modules/node-sword-interface/index.js
-@@ -374,6 +374,11 @@ class NodeSwordInterface {
+@@ -356,6 +356,11 @@ class NodeSwordInterface {
      return this.nativeInterface.isModuleReadable(moduleCode);
    }
  
@@ -14,7 +14,7 @@ index ec646d7..ffbce8f 100644
    /**
     * Maps a verse reference from one module's versification to another module's versification.
     *
-@@ -434,6 +439,11 @@ class NodeSwordInterface {
+@@ -416,6 +421,11 @@ class NodeSwordInterface {
      return this.nativeInterface.getRawModuleEntry(moduleCode, key, processImageUrls);
    }
  
@@ -26,7 +26,7 @@ index ec646d7..ffbce8f 100644
    /**
     * Returns the text of an entry for the given module and key.
     * If no entry exists for the given key the return value is a verse with empty content.
-@@ -861,4 +871,3 @@ class NodeSwordInterface {
+@@ -830,4 +840,3 @@ class NodeSwordInterface {
  }
  
  module.exports = NodeSwordInterface;
@@ -44,7 +44,7 @@ index dd80faf..a849d22 100644
      if (swModule->getConfigEntry("SwordVersionDate")) {
          object["lastUpdate"] = this->getConfigEntry(swModule, "SwordVersionDate", env);
 diff --git a/node_modules/node-sword-interface/src/napi_module/node_sword_interface.cpp b/node_modules/node-sword-interface/src/napi_module/node_sword_interface.cpp
-index 3f2805e..efb7353 100644
+index b9ea1b1..bf8b7d9 100644
 --- a/node_modules/node-sword-interface/src/napi_module/node_sword_interface.cpp
 +++ b/node_modules/node-sword-interface/src/napi_module/node_sword_interface.cpp
 @@ -94,6 +94,7 @@ Napi::Object NodeSwordInterface::Init(Napi::Env env, Napi::Object exports)
@@ -63,7 +63,7 @@ index 3f2805e..efb7353 100644
          InstanceMethod("mapVerseReference", &NodeSwordInterface::mapVerseReference),
          InstanceMethod("getSwordTranslation", &NodeSwordInterface::getSwordTranslation),
          InstanceMethod("getBookAbbreviation", &NodeSwordInterface::getBookAbbreviation),
-@@ -423,6 +425,8 @@ ModuleType NodeSwordInterface::getModuleTypeFromString(std::string moduleTypeStr
+@@ -390,6 +392,8 @@ ModuleType NodeSwordInterface::getModuleTypeFromString(std::string moduleTypeStr
          return ModuleType::dict;
      } else if (moduleTypeString == "COMMENTARY") {
          return ModuleType::commentary;
@@ -72,7 +72,7 @@ index 3f2805e..efb7353 100644
      } else if (moduleTypeString == "IMAGES") {
          return ModuleType::images;
      } else if (moduleTypeString == "MAPS") {
-@@ -679,6 +683,43 @@ Napi::Value NodeSwordInterface::getRawModuleEntry(const Napi::CallbackInfo& info
+@@ -646,6 +650,43 @@ Napi::Value NodeSwordInterface::getRawModuleEntry(const Napi::CallbackInfo& info
      }
  }
  
@@ -116,7 +116,7 @@ index 3f2805e..efb7353 100644
  Napi::Value NodeSwordInterface::getReferenceText(const Napi::CallbackInfo& info)
  {
      lockApi();
-@@ -1156,6 +1197,16 @@ Napi::Value NodeSwordInterface::getSwordPath(const Napi::CallbackInfo& info)
+@@ -1114,6 +1155,16 @@ Napi::Value NodeSwordInterface::getSwordPath(const Napi::CallbackInfo& info)
      return swordPath;
  }
  
@@ -134,10 +134,10 @@ index 3f2805e..efb7353 100644
  {
      lockApi();
 diff --git a/node_modules/node-sword-interface/src/napi_module/node_sword_interface.hpp b/node_modules/node-sword-interface/src/napi_module/node_sword_interface.hpp
-index 60674cc..d4c32ad 100644
+index 24a9b55..42557a6 100644
 --- a/node_modules/node-sword-interface/src/napi_module/node_sword_interface.hpp
 +++ b/node_modules/node-sword-interface/src/napi_module/node_sword_interface.hpp
-@@ -78,6 +78,7 @@ private:
+@@ -75,6 +75,7 @@ private:
      Napi::Value enableStrongsWithNbsp(const Napi::CallbackInfo& info);
      
      Napi::Value getRawModuleEntry(const Napi::CallbackInfo& info);
@@ -145,7 +145,7 @@ index 60674cc..d4c32ad 100644
      Napi::Value getReferenceText(const Napi::CallbackInfo& info);
      Napi::Value getChapterText(const Napi::CallbackInfo& info);
      Napi::Value getBookText(const Napi::CallbackInfo& info);
-@@ -102,6 +103,7 @@ private:
+@@ -99,6 +100,7 @@ private:
      Napi::Value isModuleReadable(const Napi::CallbackInfo& info);
      Napi::Value refreshLocalModules(const Napi::CallbackInfo& info);
  
@@ -153,7 +153,7 @@ index 60674cc..d4c32ad 100644
      Napi::Value mapVerseReference(const Napi::CallbackInfo& info);
  
      Napi::Value getSwordTranslation(const Napi::CallbackInfo& info);
-@@ -133,4 +135,3 @@ private:
+@@ -128,4 +130,3 @@ private:
  };
  
  #endif // _NODE_SWORD_INTERFACE
@@ -171,10 +171,10 @@ index ac15d59..cfac182 100644
      maps,
      any
 diff --git a/node_modules/node-sword-interface/src/sword_backend/repository_interface.hpp b/node_modules/node-sword-interface/src/sword_backend/repository_interface.hpp
-index 03b562c..6585feb 100644
+index 76fde1f..a030aeb 100644
 --- a/node_modules/node-sword-interface/src/sword_backend/repository_interface.hpp
 +++ b/node_modules/node-sword-interface/src/sword_backend/repository_interface.hpp
-@@ -97,6 +97,9 @@ public:
+@@ -92,6 +92,9 @@ public:
              case ModuleType::commentary:
                  moduleTypeFilter = "Commentaries";
                  break;
