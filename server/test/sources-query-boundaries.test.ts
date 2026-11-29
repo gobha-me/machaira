@@ -55,7 +55,7 @@ describe('authenticated source query boundaries with native SWORD', () => {
     const cache = join(manager, 'ftp.crosswire.org/mods.d')
     await mkdir(cache, { recursive: true })
     await writeFile(join(manager, 'InstallMgr.conf'), '[General]\nPassiveFTP=true\n[Sources]\nFTPSource=CrossWire|ftp.crosswire.org|/pub/sword/raw/\n')
-    for (const name of ['asv.conf', '2babdict.conf']) {
+    for (const name of ['asv.conf', '2babdict.conf', 'catalog-probe.conf']) {
       await cp(new URL(`./fixtures/source-catalog/${name}`, import.meta.url), join(cache, name))
     }
     app = await buildApp({
@@ -86,6 +86,20 @@ describe('authenticated source query boundaries with native SWORD', () => {
       assert.deepEqual(response.json(), { error: 'type must be a single string' })
       assert.deepEqual(await tree(nativeHome), beforeFiles, query)
     }
+  })
+
+  it('keeps Generic Books separate from Scripture in the native repository cache', async () => {
+    const genericBooks = await app.inject({ url: '/api/sources?type=genbook', headers: { cookie } })
+    assert.equal(genericBooks.statusCode, 200, genericBooks.body)
+    assert.deepEqual(genericBooks.json<{ modules: RepoModuleInfo[] }>().modules.map(({ name, kind }) => ({ name, kind })), [
+      { name: 'CatalogProbe', kind: 'general-book' }
+    ])
+
+    const bibles = await app.inject({ url: '/api/sources', headers: { cookie } })
+    assert.equal(bibles.statusCode, 200, bibles.body)
+    assert.deepEqual(bibles.json<{ modules: RepoModuleInfo[] }>().modules.map(({ name, versification }) => ({ name, versification })), [
+      { name: 'ASV', versification: 'KJV' }
+    ])
   })
 
   for (const query of repeated) {
