@@ -8,6 +8,7 @@ export interface ReadingCursor {
 
 export const READER_LINE_HEIGHTS: readonly number[] = [1.5, 1.7, 1.85, 2, 2.2]
 export const READER_LINE_WIDTHS: readonly number[] = [280, 360, 480, 620, 680, 760]
+export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout'] as const
 
 export interface ReaderPreferences {
   theme: 'paper' | 'ink'
@@ -55,7 +56,7 @@ export function parseReadingCursor(value: unknown): ReadingCursor | null {
 }
 
 /** Unknown preference keys are deliberately dropped; known keys must have valid values. */
-export function parsePreferences(value: unknown): Partial<ReaderPreferences> | null {
+export function parsePreferences(value: unknown, includeTypography = true): Partial<ReaderPreferences> | null {
   if (!record(value)) return null
   const result: Record<string, unknown> = {}
   const validators: Record<keyof ReaderPreferences, (input: unknown) => boolean> = {
@@ -78,15 +79,16 @@ export function parsePreferences(value: unknown): Partial<ReaderPreferences> | n
   }
   for (const [key, validate] of Object.entries(validators)) {
     if (!Object.hasOwn(value, key)) continue
+    if (!includeTypography && READER_TYPOGRAPHY_FIELDS.some((field) => field === key)) continue
     if (!validate(value[key])) return null
     result[key] = value[key]
   }
   return result
 }
 
-export function parseUserPreferences(value: unknown): UserPreferences | null {
+export function parseUserPreferences(value: unknown, includeTypography = true): UserPreferences | null {
   if (!record(value) || Object.keys(value).some((key) => !['preferences', 'updated_at'].includes(key)) ||
       !timestamp(value.updated_at)) return null
-  const preferences = parsePreferences(value.preferences)
+  const preferences = parsePreferences(value.preferences, includeTypography)
   return preferences ? { preferences, updated_at: value.updated_at } : null
 }

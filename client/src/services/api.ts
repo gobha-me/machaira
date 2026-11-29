@@ -562,6 +562,8 @@ export class ApiError extends Error {
   }
 }
 
+const preferencesUrl = '/api/me/preferences?readerTypography=1'
+
 export const api = {
   readingCursor(): Promise<ReadingCursor | null> {
     return getJson<ReadingCursor | null>('/api/me/reading-cursor')
@@ -570,10 +572,10 @@ export const api = {
     return requestJson<ReadingCursor>('/api/me/reading-cursor', json('PUT', value))
   },
   preferences(): Promise<UserPreferences | null> {
-    return getJson<UserPreferences | null>('/api/me/preferences')
+    return getJson<UserPreferences | null>(preferencesUrl)
   },
   savePreferences(value: UserPreferences): Promise<UserPreferences> {
-    return requestJson<UserPreferences>('/api/me/preferences', json('PUT', value))
+    return requestJson<UserPreferences>(preferencesUrl, json('PUT', value))
   },
 
   async repositories(): Promise<string[]> {

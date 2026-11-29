@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
-import { parseUserPreferences, parsePreferences, type ReaderPreferences, type UserPreferences } from '@machaira/scripture'
+import {
+  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, type ReaderPreferences, type UserPreferences
+} from '@machaira/scripture'
 import { api } from '../services/api'
 import { AccountCache } from '../services/accountCache'
 import {
@@ -12,11 +14,52 @@ import {
 } from '../theme'
 
 const KEY = 'sword.settings.v1'
-const typographyFields = ['lineHeight', 'maxLineWidth', 'verseLayout'] as const
-type TypographyField = typeof typographyFields[number]
+type TypographyField = typeof READER_TYPOGRAPHY_FIELDS[number]
+type PendingTypography = Partial<Record<TypographyField, number>>
+type CachedPreferences = UserPreferences & {
+  preferences: UserPreferences['preferences'] & { pendingTypography?: PendingTypography }
+}
 
 const settingsKey = (userId: string) => `${KEY}:${encodeURIComponent(userId)}`
-const syncs = new WeakMap<object, AccountCache<UserPreferences>>()
+const syncs = new WeakMap<object, AccountCache<CachedPreferences>>()
+
+function parseCachedPreferences(value: unknown): CachedPreferences | null {
+  const parsed = parseUserPreferences(value)
+  if (!parsed) return null
+  // Keep edit revisions alongside the local snapshot so pending edits survive a reload.
+  const stored = (value as CachedPreferences).preferences.pendingTypography
+  const pendingTypography: PendingTypography = {}
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
+    const revision = stored?.[field]
+    if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0 &&
+        revision <= parsed.updated_at && parsed.preferences[field] !== undefined) {
+      pendingTypography[field] = revision
+    }
+  }
+  if (Object.keys(pendingTypography).length === 0) return parsed
+  return { ...parsed, preferences: { ...parsed.preferences, pendingTypography } }
+}
+
+function savePreferences(value: CachedPreferences): Promise<UserPreferences> {
+  const { pendingTypography, ...preferences } = value.preferences
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
+    if (pendingTypography?.[field] === undefined) delete preferences[field]
+  }
+  return api.savePreferences({ preferences, updated_at: value.updated_at })
+}
+
+function acknowledgeTypography(current: CachedPreferences, submitted: CachedPreferences): CachedPreferences {
+  const { pendingTypography, ...preferences } = current.preferences
+  if (!pendingTypography || !submitted.preferences.pendingTypography) return current
+  const remaining = { ...pendingTypography }
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
+    if (remaining[field] === submitted.preferences.pendingTypography[field]) delete remaining[field]
+  }
+  return {
+    ...current,
+    preferences: Object.keys(remaining).length ? { ...preferences, pendingTypography: remaining } : preferences
+  }
+}
 
 function defaults(): ReaderPreferences {
   return {
@@ -69,12 +112,16 @@ export const useSettings = defineStore('settings', {
       } catch {
         // Migration and cache access are best effort when storage is corrupt or unavailable.
       }
-      const sync = new AccountCache<UserPreferences>({
+      const sync = new AccountCache<CachedPreferences>({
         key: settingsKey,
-        parse: parseUserPreferences,
+        parse: parseCachedPreferences,
         get: () => api.preferences(),
-        put: (value) => api.savePreferences(value),
-        apply: (value) => this.$patch({ ...defaults(), ...value.preferences })
+        put: savePreferences,
+        apply: (value) => {
+          const { pendingTypography, ...preferences } = value.preferences
+          this.$patch({ ...defaults(), ...preferences })
+        },
+        reconcileSave: acknowledgeTypography
       })
       syncs.set(this, sync)
       sync.activate(userId)
@@ -85,13 +132,16 @@ export const useSettings = defineStore('settings', {
     persist(changedTypography?: TypographyField) {
       const sync = syncs.get(this)
       if (!sync) return
-      const preferences: Partial<ReaderPreferences> = { ...this.$state }
+      const preferences: CachedPreferences['preferences'] = { ...this.$state }
       // An absent typography field in the account snapshot only has a display default.
-      for (const field of typographyFields) {
+      for (const field of READER_TYPOGRAPHY_FIELDS) {
         if (field !== changedTypography && sync.current?.preferences[field] === undefined) {
           delete preferences[field]
         }
       }
+      const pendingTypography = { ...sync.current?.preferences.pendingTypography }
+      if (changedTypography) pendingTypography[changedTypography] = (sync.current?.updated_at ?? 0) + 1
+      if (Object.keys(pendingTypography).length) preferences.pendingTypography = pendingTypography
       sync.update({ preferences })
     },
     setTheme(theme: ThemeId) {
