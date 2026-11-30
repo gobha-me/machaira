@@ -336,9 +336,11 @@ export const useReader = defineStore('reader', {
         this.clearSelection()
       }
     },
-    async setBook(code: string): Promise<void> {
+    // Switch book and chapter together so a picker jump (e.g. John 3 -> Psalms 23) loads,
+    // persists and records in history only the requested chapter, never chapter 1 first.
+    async setBook(code: string, chapter = 1): Promise<void> {
       this.book = code
-      this.chapter = 1
+      this.chapter = chapter
       await this.loadChapter()
     },
     async openRef(
