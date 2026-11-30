@@ -167,7 +167,9 @@ function escapeRegex(value: string): string {
 
 const DISPLAY_BOOKS = bookReferenceNames().map(escapeRegex).join('|')
 const DISPLAY_REFERENCE = new RegExp(
-  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+))?)?`,
+  // Group 5 captures a cross-chapter endpoint verse ("4:2" or "4 : 2") so the whole unsupported
+  // range is consumed; a colon followed by whitespace ("4: 2") is ordinary punctuation instead.
+  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+)(?:(?:\\s+:\\s*|:)(\\d+))?)?)?`,
   'giu'
 )
 const WORD_CHARACTER = /[\p{L}\p{N}_]/u
@@ -183,8 +185,9 @@ export function findDisplayReferences(value: string): ScriptureReferenceMatch[] 
     if ((start > 0 && WORD_CHARACTER.test(value[start - 1])) || WORD_CHARACTER.test(value[end] ?? '')) {
       continue
     }
-    // A range ending in chapter:verse cannot be represented by a single-chapter target.
-    if (match[4] !== undefined && /^\s*:\s*\d/.test(value.slice(end))) continue
+    // A range ending in chapter:verse cannot be represented by a single-chapter target. The match
+    // already spans the endpoint, so scanning resumes after it rather than inside it.
+    if (match[5] !== undefined) continue
     const parsed = target(match[1], match[2], match[3], match[4])
     if (parsed) results.push({ start, end, label: match[0], target: parsed })
   }
