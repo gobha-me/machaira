@@ -1335,6 +1335,8 @@ h1 {
 .verses {
   line-height: 1.85;
   text-wrap: pretty;
+  /* Dyslexia-friendly: ragged-right, never justified, regardless of theme or typography. */
+  text-align: left;
 }
 .verse {
   cursor: text;
