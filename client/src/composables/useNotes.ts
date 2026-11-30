@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
 import { useNotes as useNotesStore } from '../stores/notes'
 import { useUi } from '../stores/ui'
@@ -22,6 +22,24 @@ export function useNotes() {
   const saving = ref(false)
   const selectedAnchor = ref<string | null>(null)
   const anchor = computed(() => selectedAnchor.value ?? reader.currentRef)
+  // True when the anchor was pinned only because a draft began, not by an explicit gesture.
+  let draftPinned = false
+  // A draft belongs to the passage it was begun on: pin the live reference when typing starts so a
+  // later selection change cannot re-file it, and release that pin once the draft is emptied so a
+  // fresh draft follows the current selection again.
+  watch(
+    () => Boolean(body.value.trim() || title.value.trim()),
+    (hasDraft) => {
+      if (hasDraft && selectedAnchor.value === null) {
+        selectedAnchor.value = reader.currentRef
+        draftPinned = true
+      } else if (!hasDraft && draftPinned) {
+        selectedAnchor.value = null
+        draftPinned = false
+      }
+    },
+    { flush: 'sync' }
+  )
   let savedTimer: ReturnType<typeof setTimeout> | undefined
   onScopeDispose(() => clearTimeout(savedTimer))
 
@@ -60,7 +78,10 @@ export function useNotes() {
       savedNote.value = created
       if (title.value === originalTitle) title.value = ''
       if (body.value === originalBody) body.value = ''
-      if (!body.value && !title.value && selectedAnchor.value === originalAnchor) selectedAnchor.value = null
+      if (!body.value && !title.value && selectedAnchor.value === originalAnchor) {
+        selectedAnchor.value = null
+        draftPinned = false
+      }
       saved.value = true
       savedTimer = setTimeout(() => (saved.value = false), 1800)
     } catch (cause) {
@@ -98,6 +119,7 @@ export function useNotes() {
       return false
     }
     selectedAnchor.value = reference
+    draftPinned = false
     error.value = null
     return true
   }
