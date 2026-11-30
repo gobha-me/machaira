@@ -171,12 +171,15 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const takeWord = (attrs: string, inner: string): string => {
     const strongs = parseLemma(attrs)
     // No Strong's key → let it fall through as ordinary (non-tappable) text.
-    // Ordinary words keep their historical extra pass over named entities
-    // (`&amp;quot;` reads as a quote), while numeric references decode once.
-    // The result is re-escaped so the common path below decodes it exactly.
+    // Ordinary words keep their historical extra pass over named entities that
+    // `&amp;` introduces (`&amp;quot;` reads as a quote). Numeric references,
+    // including `&#38;`, decode once in the common path below. Raw markup is
+    // kept otherwise so note tokens inside the word survive.
     if (strongs.length === 0) {
-      const plain = stripInline(inner).replace(/&[a-z][a-z0-9]*;/gi, (e) => ENTITIES[e] ?? ' ')
-      return ` ${encodeText(plain)} `
+      const once = inner.replace(/&amp;([a-zA-Z][a-zA-Z0-9]*);/g, (_e, name: string) =>
+        encodeText(ENTITIES[`&${name};`] ?? ' ')
+      )
+      return ` ${once} `
     }
     const innerText = stripInline(inner)
     const j = wordTokens.length
