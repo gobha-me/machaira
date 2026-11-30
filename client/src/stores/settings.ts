@@ -8,6 +8,7 @@ import {
   TEXT_SCALE_MAX,
   TEXT_SCALE_MIN,
   TEXT_SCALE_STEP,
+  type ReduceMotion,
   type ThemeId
 } from '../theme'
 
@@ -30,7 +31,8 @@ function defaults(): ReaderPreferences {
     studyPartnerOpen: false,
     defaultModuleName: null,
     compareModuleNames: null,
-    commentaryModuleName: null
+    commentaryModuleName: null,
+    reduceMotion: 'system'
   }
 }
 
@@ -82,6 +84,10 @@ export const useSettings = defineStore('settings', {
     },
     setTheme(theme: ThemeId) {
       this.theme = theme
+      this.persist()
+    },
+    setReduceMotion(reduceMotion: ReduceMotion) {
+      this.reduceMotion = reduceMotion
       this.persist()
     },
     setAccent(accent: string) {

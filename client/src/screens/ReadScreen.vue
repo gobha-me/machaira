@@ -16,6 +16,7 @@ import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
+import { useReducedMotion } from '../composables/useReducedMotion'
 import { segLead } from '../utils/text'
 import PassageActions from '../components/PassageActions.vue'
 import TextSelectionActions from '../components/TextSelectionActions.vue'
@@ -27,6 +28,7 @@ import ConnectionsPanel from '../components/ConnectionsPanel.vue'
 const reader = useReader()
 const ui = useUi()
 const settings = useSettings()
+const reducedMotion = useReducedMotion()
 const plan = useReadingPlan()
 
 function openTodayReading() {
@@ -1004,15 +1006,22 @@ function menuNote() {
       </button>
       <button
         class="play"
-        :class="{ recovery: needsAudioGesture || listeningError }"
+        :class="{ recovery: needsAudioGesture || listeningError || (preparingAudio && reducedMotion) }"
         :disabled="preparingAudio"
         :aria-busy="preparingAudio"
         :title="playbackLabel"
         :aria-label="playbackLabel"
         @click="togglePlay"
       >
+        <template v-if="preparingAudio && reducedMotion">
+          <span
+            class="listen-spinner static"
+            aria-hidden="true"
+          />
+          <span class="listen-preparing">Preparing audio…</span>
+        </template>
         <span
-          v-if="preparingAudio"
+          v-else-if="preparingAudio"
           class="listen-spinner"
           aria-hidden="true"
         />
@@ -1605,9 +1614,13 @@ h1 {
 @keyframes listen-spin {
   to { transform: rotate(360deg); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .listen-spinner { animation: none; }
+.listen-spinner.static {
+  border-style: dotted;
+  border-right-color: currentColor;
+  vertical-align: middle;
+  animation: none;
 }
+.listen-preparing { margin-left: 6px; vertical-align: middle; }
 .seek {
   width: 30px;
   height: 30px;

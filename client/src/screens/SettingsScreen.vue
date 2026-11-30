@@ -11,7 +11,7 @@ import { useSemanticIndex } from '../stores/semanticIndex'
 import { useTtsProvider } from '../stores/ttsProvider'
 import { useReadAloud } from '../composables/useReadAloud'
 import { useSttProvider } from '../stores/sttProvider'
-import { ACCENTS } from '../theme'
+import { ACCENTS, REDUCE_MOTION_OPTIONS } from '../theme'
 import {
   exportAll,
   legacyImportComplete,
@@ -833,6 +833,40 @@ async function rebuildSemanticIndex(): Promise<void> {
               @click="settings.setTheme(t)"
             >
               {{ t === 'paper' ? 'Paper' : 'Ink' }}
+            </button>
+          </div>
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <div
+              id="reduce-motion-label"
+              class="row-title"
+            >
+              Reduce motion
+            </div>
+            <div class="row-sub">
+              Stops animations and fades; helps e-ink screens
+            </div>
+          </div>
+          <div class="spacer" />
+          <div
+            class="segmented"
+            role="radiogroup"
+            aria-labelledby="reduce-motion-label"
+          >
+            <button
+              v-for="option in REDUCE_MOTION_OPTIONS"
+              :key="option.value"
+              class="seg"
+              role="radio"
+              :aria-checked="settings.reduceMotion === option.value"
+              :style="{
+                background: settings.reduceMotion === option.value ? 'var(--accent)' : 'transparent',
+                color: settings.reduceMotion === option.value ? 'var(--on-accent)' : 'var(--muted)'
+              }"
+              @click="settings.setReduceMotion(option.value)"
+            >
+              {{ option.label }}
             </button>
           </div>
         </div>

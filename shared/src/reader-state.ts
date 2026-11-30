@@ -20,6 +20,8 @@ export interface ReaderPreferences {
   defaultModuleName: string | null
   compareModuleNames: string[] | null
   commentaryModuleName: string | null
+  /** 'system' follows the OS (and motion-reducing themes); 'on'/'off' always/never reduce motion. */
+  reduceMotion: 'system' | 'on' | 'off'
 }
 
 export interface UserPreferences {
@@ -65,7 +67,8 @@ export function parsePreferences(value: unknown): Partial<ReaderPreferences> | n
     studyPartnerOpen: (input) => typeof input === 'boolean',
     defaultModuleName: (input) => input === null || validModuleName(input),
     compareModuleNames: (input) => input === null || (Array.isArray(input) && input.length <= 128 && input.every(validModuleName)),
-    commentaryModuleName: (input) => input === null || validModuleName(input)
+    commentaryModuleName: (input) => input === null || validModuleName(input),
+    reduceMotion: (input) => input === 'system' || input === 'on' || input === 'off'
   }
   for (const [key, validate] of Object.entries(validators)) {
     if (!Object.hasOwn(value, key)) continue
