@@ -205,25 +205,25 @@ export function parseCommentaryMarkup(raw: string, module: string): ParsedVerse 
   if (module.toLowerCase() !== 'geneva') return parseVerseMarkup(raw)
 
   // Keep offsets into the original ThML while hiding markup and structured notes.
-  // The first visible break separates the quotation from the explanations.
+  // A visible break separates the quotation from the explanations.
   const mask = (markup: string): string => ' '.repeat(markup.length)
-  let quoteEnd = -1
-  let bodyStart = 0
+  const breaks: Array<[start: number, end: number]> = []
   const visible = raw
     .replace(NOTE_DIV, mask)
     .replace(TITLE_DIV, mask)
     .replace(GBF_NOTE, mask)
     .replace(OSIS_NOTE_BLOCKS, mask)
     .replace(TAG, (tag, offset: number) => {
-      if (!/^<br\s*\/?>$/i.test(tag)) return mask(tag)
-      if (quoteEnd === -1) {
-        quoteEnd = offset
-        bodyStart = offset + tag.length
-      }
+      if (!/^<br\b[^>]*>$/i.test(tag)) return mask(tag)
+      breaks.push([offset, offset + tag.length])
       return '\n' + ' '.repeat(tag.length - 1)
     })
     .replace(/&(?:nbsp|#0*160|#x0*a0);/gi, mask)
-  if (quoteEnd === -1) return parseVerseMarkup(raw)
+    // Encoded closing quotes keep their width but read as quote characters.
+    .replace(/&(?:quot|apos|rdquo|rsquo|#0*(?:34|39|8217|8221)|#x0*(?:22|27|2019|201d));/gi, (entity) => '"'.repeat(entity.length))
+  if (breaks.length === 0) return parseVerseMarkup(raw)
+  // Prefer the first break that is directly followed by an explanation label.
+  const [quoteEnd, bodyStart] = breaks.find(([, end]) => /^\s*\(([a-z]|\d+)\)(?=\s)/.test(visible.slice(end))) ?? breaks[0]
 
   type Span = [start: number, end: number]
   const noteLabels = new Map<string, Span>()
@@ -239,24 +239,25 @@ export function parseCommentaryMarkup(raw: string, module: string): ParsedVerse 
 
   const markers: Span[] = []
   const pairedLabels = new Set<string>()
-  let depth = 0
-  let start = 0
-  let unmatchedClose = -2
   const quote = visible.slice(0, quoteEnd)
+  // Match braces with a stack so an unmatched opening brace does not hide later pairs.
+  const open: number[] = []
+  const pairs: Span[] = []
   for (const { 0: brace, index } of quote.matchAll(/[{}]/g)) {
-    if (brace === '{') {
-      if (depth === 0) start = index
-      depth++
-    } else if (depth === 0) {
-      unmatchedClose = index
-    } else {
-      depth--
-      if (depth !== 0 || start === unmatchedClose + 1 || quote[index + 1] === '}') continue
-      const label = /^\{([a-z]|\d+)\}$/.exec(quote.slice(start, index + 1))?.[1]
-      if (label && noteLabels.has(label)) {
-        markers.push([start, index + 1])
-        pairedLabels.add(label)
-      }
+    if (brace === '{') open.push(index)
+    else if (open.length > 0) pairs.push([open.pop()!, index + 1])
+  }
+  pairs.sort((a, b) => a[0] - b[0])
+  let enclosingEnd = -1
+  for (const [start, end] of pairs) {
+    if (start < enclosingEnd) continue
+    enclosingEnd = end
+    if (quote[start - 1] === '{' || quote[start - 1] === '}' || quote[end] === '}') continue
+    const label = /^\{([a-z]|\d+)\}$/.exec(quote.slice(start, end))?.[1]
+    // Only the first reference to a label is its marker; later copies are prose.
+    if (label && noteLabels.has(label) && !pairedLabels.has(label)) {
+      markers.push([start, end])
+      pairedLabels.add(label)
     }
   }
   for (const [label, span] of noteLabels) {
