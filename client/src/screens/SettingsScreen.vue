@@ -319,7 +319,32 @@ function resetPlan() {
   }
 }
 
+// Export only complete snapshots: both the notes and the highlights of this account must have loaded.
+const exportReady = computed(() => notes.loaded && reader.highlightsLoaded)
+const notesLoadError = computed(() => (!notes.loaded && !notes.loading ? notes.error : null))
+const highlightsLoadError = computed(() => (
+  !reader.highlightsLoaded && !reader.highlightsLoading ? reader.highlightsLoadError : null
+))
+const exportLoadFailed = computed(() => !exportReady.value
+  && !notes.loading && !reader.highlightsLoading
+  && (notesLoadError.value !== null || highlightsLoadError.value !== null))
+const exportLoadMessage = computed(() => {
+  const failed = [
+    notesLoadError.value !== null ? 'notes' : null,
+    highlightsLoadError.value !== null ? 'highlights' : null
+  ].filter(Boolean).join(' and ')
+  return `Couldn’t load your ${failed}: ${notesLoadError.value ?? highlightsLoadError.value}`
+})
+
+async function retryExportData() {
+  await Promise.allSettled([
+    notes.loaded ? null : notes.load(),
+    reader.highlightsLoaded || reader.highlightsLoading ? null : reader.loadHighlights()
+  ])
+}
+
 async function doExport() {
+  if (!exportReady.value || exporting.value) return
   exporting.value = true
   try {
     const highlights = Object.entries(reader.highlights).map(([key, color]) => ({ key, color }))
@@ -2202,14 +2227,36 @@ async function rebuildSemanticIndex(): Promise<void> {
             <div class="row-sub">
               Notes and highlights as Markdown + JSON — yours, portable
             </div>
+            <div
+              v-if="exportLoadFailed"
+              class="row-sub"
+              role="alert"
+            >
+              {{ exportLoadMessage }}
+            </div>
+            <div
+              v-else-if="!exportReady"
+              class="row-sub"
+              role="status"
+            >
+              Loading your notes and highlights…
+            </div>
           </div>
           <div class="spacer" />
           <button
+            v-if="exportLoadFailed"
             class="pill action hover-line"
-            :disabled="exporting"
+            @click="retryExportData"
+          >
+            Retry loading
+          </button>
+          <button
+            v-else
+            class="pill action hover-line"
+            :disabled="exporting || !exportReady"
             @click="doExport"
           >
-            {{ exporting ? 'Exporting…' : 'Export' }}
+            {{ exporting ? 'Exporting…' : exportReady ? 'Export' : 'Loading…' }}
           </button>
         </div>
       </div>

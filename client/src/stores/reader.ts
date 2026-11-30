@@ -19,6 +19,10 @@ interface ReaderState {
   rangeEnd: number | null
   highlights: Record<string, string>
   highlightError: string | null
+  // Whether the account's saved highlights have been fetched; `highlights` is incomplete until then.
+  highlightsLoaded: boolean
+  highlightsLoading: boolean
+  highlightsLoadError: string | null
   loadingChapter: boolean
   error: string | null
   ready: boolean
@@ -32,6 +36,9 @@ let readerGeneration = 0
 let moduleLoadGeneration = 0
 let chapterLoadGeneration = 0
 let highlightLoadGeneration = 0
+let latestHighlightLoad = 0
+// Keys changed by successful highlight edits while the latest highlight load is in flight.
+let touchedDuringLoad: Set<string> | null = null
 let referenceOpenGeneration = 0
 const positionSyncs = new WeakMap<object, AccountCache<ReadingCursor>>()
 const highlightMutations = new WeakMap<object, Promise<void>>()
@@ -82,6 +89,9 @@ export const useReader = defineStore('reader', {
     rangeEnd: null,
     highlights: {},
     highlightError: null,
+    highlightsLoaded: false,
+    highlightsLoading: false,
+    highlightsLoadError: null,
     loadingChapter: false,
     error: null,
     ready: false
@@ -219,13 +229,38 @@ export const useReader = defineStore('reader', {
       return initialResult
     },
     async loadHighlights(): Promise<void> {
+      const accountGeneration = readerGeneration
       const generation = ++highlightLoadGeneration
-      const all = await api.highlights()
-      if (generation !== highlightLoadGeneration) return
-      const map: Record<string, string> = {}
-      for (const h of all) map[h.key] = h.color
-      this.highlights = map
-      this.highlightError = null
+      latestHighlightLoad = generation
+      const owns = () => accountGeneration === readerGeneration && latestHighlightLoad === generation
+      const touched = new Set<string>()
+      touchedDuringLoad = touched
+      this.highlightsLoading = true
+      this.highlightsLoadError = null
+      try {
+        const all = await api.highlights()
+        const map: Record<string, string> = {}
+        for (const h of all) map[h.key] = h.color
+        if (generation !== highlightLoadGeneration) {
+          // A highlight edit superseded this response. Before the first complete load the local
+          // map holds only those edits, so merge them over the fetched set instead of dropping it.
+          if (!owns() || this.highlightsLoaded) return
+          for (const key of touched) {
+            const color = this.highlights[key]
+            if (color) map[key] = color
+            else delete map[key]
+          }
+        }
+        this.highlights = map
+        this.highlightError = null
+        this.highlightsLoaded = true
+      } catch (error) {
+        if (owns()) this.highlightsLoadError = (error as Error).message
+        throw error
+      } finally {
+        if (owns()) this.highlightsLoading = false
+        if (touchedDuringLoad === touched) touchedDuringLoad = null
+      }
     },
     async openRoute(
       target: PassageLocation,
@@ -525,6 +560,7 @@ export const useReader = defineStore('reader', {
           )
           if (generation !== readerGeneration) return
           highlightLoadGeneration += 1
+          for (const key of keys) touchedDuringLoad?.add(key)
           const next = { ...this.highlights }
           for (const key of keys) {
             if (allOn) delete next[key]
@@ -554,6 +590,7 @@ export const useReader = defineStore('reader', {
       highlightLoadGeneration += 1
       referenceOpenGeneration += 1
       highlightMutations.delete(this)
+      touchedDuringLoad = null
       this.activeUserId = userId
       this.moduleName = null
       this.books = []
@@ -564,6 +601,9 @@ export const useReader = defineStore('reader', {
       this.rangeEnd = null
       this.highlights = {}
       this.highlightError = null
+      this.highlightsLoaded = false
+      this.highlightsLoading = false
+      this.highlightsLoadError = null
       this.loadingChapter = false
       this.error = null
       this.ready = false
