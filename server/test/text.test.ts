@@ -59,6 +59,33 @@ describe('SWORD verse markup', () => {
     ], 'verse segments in reading order')
   })
 
+  it('keeps an inline note between escaped text in a rendered ordinary word', () => {
+    const markup = '<w class="strong:invalid"><hi>&lt;word&gt;</hi>' +
+      '<div class="sword-markup sword-note">See &amp;lt;.</div>&amp;lt;</w>, then.'
+    const expected = '<word> &lt;, then.'
+    const note = { label: 'a', text: 'See &lt;.' }
+    const parsed = parseVerseMarkup(markup)
+
+    assert.equal(stripMarkup(markup), expected, 'plain text')
+    assert.equal(parsed.text, expected, 'reading text')
+    assert.deepEqual(parsed.notes, [note], 'extracted notes')
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: '<word>' },
+      { kind: 'note', ...note },
+      { kind: 'text', text: '&lt;, then.' }
+    ])
+  })
+
+  it('decodes entities once in a word with a rendered Strong’s class', () => {
+    const markup = '<w class="strong:G3056"><hi>&lt;word&gt; &amp;lt;</hi></w>'
+    const expected = '<word> &lt;'
+    const parsed = parseVerseMarkup(markup)
+
+    assert.equal(stripMarkup(markup), expected, 'plain text')
+    assert.equal(parsed.text, expected, 'reading text')
+    assert.deepEqual(parsed.segments, [{ kind: 'word', text: expected, strongs: ['G3056'] }])
+  })
+
   it('separates cross-references from translator footnotes and verse text', () => {
     const parsed = parseVerseMarkup(
       'He said <div class="sword-markup sword-note">Translator note.</div> this ' +
