@@ -103,11 +103,23 @@ export interface ChapterPayload {
   crossReferenceAttribution?: CrossReferenceAttribution
 }
 
+export interface ComparePassage {
+  book: string
+  chapter: number
+  verseStart: number
+  verseEnd: number
+}
+
 export interface CompareRow {
   module: string
   hasStrongs: boolean
   license: string
-  verses: { n: number; text: string | null }[]
+  // same: read at the selected numbers; mapped: translated from the reading translation's
+  // versification; unavailable: no supported correspondence, so no text is shown.
+  status?: 'same' | 'mapped' | 'unavailable'
+  // This translation's own references, present only when its numbering differs.
+  passages?: ComparePassage[]
+  verses: { n: number; chapter?: number; text: string | null }[]
 }
 
 export interface StrongsPayload {
@@ -638,6 +650,8 @@ export const api = {
     )
   },
 
+  // The first module is the source translation: book/chapter/lo..hi are in its numbering, and
+  // the server maps them into each other translation's versification.
   async compare(book: string, chapter: number, lo: number, hi: number, modules: string[]) {
     const verse = lo === hi ? `${lo}` : `${lo}-${hi}`
     return getJson<{ translations: CompareRow[]; bookName: string }>(
