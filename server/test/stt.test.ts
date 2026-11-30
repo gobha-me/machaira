@@ -152,6 +152,99 @@ describe('STT configuration API', () => {
   })
 })
 
+describe('STT staged connection checks', () => {
+  for (const tier of ['local', 'cloud'] as const) {
+    it(`stages API key clearing for ${tier} without changing the saved endpoint`, async (t) => {
+      const dir = await mkdtemp(join(tmpdir(), 'machaira-stt-check-'))
+      const app = await buildApp({
+        databasePath: join(dir, 'machaira.sqlite'), secretKey: randomBytes(32), logger: false,
+        registerFeatureRoutes: false
+      })
+      t.after(async () => {
+        try {
+          await app.close()
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      })
+
+      const apiKey = randomBytes(32).toString('hex')
+      const replacementKey = randomBytes(32).toString('hex')
+      const knownHeaders = new Map([
+        [undefined, 'absent'],
+        [`Bearer ${apiKey}`, 'saved'],
+        [`Bearer ${replacementKey}`, 'replacement']
+      ])
+      const authorizations: string[] = []
+      const { provider, model } = tier === 'local' ? local : cloud
+      const upstream = await listen((request, response) => {
+        authorizations.push(knownHeaders.get(request.headers.authorization) ?? 'unexpected')
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ id: model }] }))
+      })
+      t.after(upstream.close)
+
+      const session = cookie(await app.inject({
+        method: 'POST', url: '/api/auth/bootstrap',
+        payload: { username: 'Owner', password: 'correct horse battery staple' }
+      }))
+      const headers = { cookie: session }
+      const endpoint = { provider, baseUrl: upstream.baseUrl, model }
+      const saved = await app.inject({
+        method: 'PUT', url: '/api/stt/config', headers,
+        payload: { order: [tier], [tier]: { ...endpoint, apiKey } }
+      })
+      assert.equal(saved.statusCode, 200)
+
+      const check = (staged?: typeof endpoint & { apiKey?: string; clearApiKey?: boolean }) =>
+        app.inject({ method: 'POST', url: '/api/stt/check', headers, payload: { tier, endpoint: staged } })
+
+      const cleared = await check({ ...endpoint, clearApiKey: true })
+      if (tier === 'local') {
+        assert.equal(cleared.statusCode, 200)
+        assert.equal(cleared.json().modelAvailable, true)
+        assert.deepEqual(authorizations.splice(0), ['absent'])
+      } else {
+        assert.equal(authorizations.length, 0, 'A cloud check without a key must stop before contacting the provider')
+        assert.equal(cleared.statusCode, 400)
+        assert.ok(cleared.json().error === 'The cloud STT provider needs an API key', 'Expected the missing API key error')
+      }
+
+      const current = await app.inject({ method: 'GET', url: '/api/stt/config', headers })
+      assert.equal(current.statusCode, 200)
+      assert.ok(!current.body.includes(apiKey), 'The configuration response must redact the saved API key')
+      const redacted = { ...endpoint, hasApiKey: true }
+      assert.deepEqual(current.json().config, {
+        order: [tier],
+        local: tier === 'local' ? redacted : null,
+        cloud: tier === 'cloud' ? redacted : null
+      })
+      for (const staged of [undefined, endpoint, { ...endpoint, clearApiKey: false }]) {
+        assert.equal((await check(staged)).statusCode, 200)
+        assert.deepEqual(authorizations.splice(0), ['saved'])
+      }
+
+      assert.equal((await check({ ...endpoint, apiKey: replacementKey })).statusCode, 200)
+      assert.deepEqual(authorizations.splice(0), ['replacement'])
+
+      const conflict = await check({ ...endpoint, apiKey: replacementKey, clearApiKey: true })
+      assert.equal(conflict.statusCode, 400)
+      assert.ok(conflict.json().error === 'Cannot replace and clear the API key together', 'Expected conflicting key input to be rejected')
+      assert.equal(authorizations.length, 0)
+
+      const otherUrl = { ...endpoint, baseUrl: `${upstream.baseUrl}/alternate` }
+      if (tier === 'local') {
+        assert.equal((await check(otherUrl)).statusCode, 200)
+        assert.deepEqual(authorizations, ['absent'])
+      } else {
+        assert.equal((await check(otherUrl)).statusCode, 400)
+        assert.equal((await check({ ...endpoint, provider: 'openai-compatible' })).statusCode, 400)
+        assert.equal(authorizations.length, 0)
+      }
+    })
+  }
+})
+
 describe('STT provider boundary', () => {
   it('checks models and transcribes normalized recorded audio without exposing keys', async () => {
     const requests: { url: string; authorization: string | undefined; body: Buffer }[] = []
