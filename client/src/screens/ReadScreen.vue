@@ -804,6 +804,37 @@ function menuNote() {
             </button>
           </div>
           <div
+            v-if="reader.selectedVerses.length"
+            class="word-card selection-card"
+            role="group"
+            :aria-label="`Actions for ${selectionLabel}`"
+          >
+            <div class="word-card-head">
+              <span class="word-card-label">Selected · {{ selectionLabel }}</span>
+            </div>
+            <div class="selection-actions">
+              <button
+                class="selection-act hover-soft"
+                @click="menuNote"
+              >
+                Note
+              </button>
+              <button
+                class="selection-act hover-soft"
+                @click="menuHighlight"
+              >
+                {{ selectionHighlighted ? 'Unhighlight' : 'Highlight' }}
+              </button>
+              <button
+                class="selection-act hover-soft"
+                @click="menuCompare"
+              >
+                Compare
+              </button>
+            </div>
+          </div>
+
+          <div
             v-if="compareOpen"
             class="word-card"
           >
@@ -1461,6 +1492,27 @@ h1 {
   line-height: 1.5;
   color: var(--accent);
   margin: 0;
+}
+.selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.selection-act {
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+}
+@media (max-width: 768px) {
+  .selection-act {
+    min-height: 44px;
+  }
 }
 .verse-note-marker { border: 0; background: transparent; color: var(--muted); font: 13px sans-serif; cursor: pointer; padding: 3px 5px; vertical-align: super; }
 .verse-note-marker:focus-visible { outline: 2px solid var(--accent); }
