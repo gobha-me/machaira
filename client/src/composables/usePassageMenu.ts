@@ -65,6 +65,16 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     return 'transparent'
   }
 
+  // Non-colour cues for the same states (#256): greyscale/e-ink panels and colour-blind readers
+  // can't tell the tints apart. The classes stack, so a verse that is both highlighted and
+  // selected shows the highlight underline inside the selection's dashed outline.
+  function verseClass(n: number): Record<string, boolean> {
+    return {
+      'is-highlighted': !!reader.highlightColor(n),
+      'is-selected': reader.selectedVerses.includes(n)
+    }
+  }
+
   function openAt(e: MouseEvent) {
     menuPos.value = { x: e.clientX, y: e.clientY }
     menuDismissed.value = false
@@ -223,6 +233,7 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     crossReferencesReason,
     verseOpacity,
     verseBg,
+    verseClass,
     onVerseClick,
     onVerseContext,
     onVerseKeydown,

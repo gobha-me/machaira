@@ -826,6 +826,7 @@ async function rebuildSemanticIndex(): Promise<void> {
               v-for="t in (['paper', 'ink'] as const)"
               :key="t"
               class="seg"
+              :aria-pressed="settings.theme === t"
               :style="{
                 background: settings.theme === t ? 'var(--accent)' : 'transparent',
                 color: settings.theme === t ? 'var(--on-accent)' : 'var(--muted)'
@@ -2293,6 +2294,14 @@ h1 {
   padding: 8px 16px;
   font-size: 12.5px;
   font-weight: 600;
+}
+/* The chosen theme carries a check and heavier weight, not only the fill (#256). */
+.seg[aria-pressed='true'] {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.seg[aria-pressed='true']::before {
+  content: '\2713\00a0';
 }
 .swatches {
   display: flex;
