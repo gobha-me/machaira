@@ -20,20 +20,35 @@ const ENTITIES: Record<string, string> = {
   '&nbsp;': ' '
 }
 
+// XML 1.0 `Char` production: tab, LF, CR, and the scalar ranges excluding
+// other C0 controls, surrogates, U+FFFE and U+FFFF.
+function isXmlChar(codePoint: number): boolean {
+  return codePoint === 0x9 || codePoint === 0xa || codePoint === 0xd
+    || (codePoint >= 0x20 && codePoint <= 0xd7ff)
+    || (codePoint >= 0xe000 && codePoint <= 0xfffd)
+    || (codePoint >= 0x10000 && codePoint <= 0x10ffff)
+}
+
 function decodeEntities(input: string): string {
   return input.replace(/&[a-z#0-9]+;/gi, (entity) => {
+    if (entity[1] !== '#') return ENTITIES[entity] ?? ' '
+    // Malformed or forbidden numeric references stay visible as literal text
+    // instead of being dropped, blanked, or decoded to invalid characters.
     const numeric = /^&#(x[0-9a-f]+|[0-9]+);$/i.exec(entity)
-    if (!numeric) return ENTITIES[entity] ?? ' '
+    if (!numeric) return entity
     const digits = numeric[1]
     const codePoint = digits[0].toLowerCase() === 'x'
       ? Number.parseInt(digits.slice(1), 16)
       : Number(digits)
-    // XML references must name a Unicode scalar, not NUL or a surrogate. Keep
-    // invalid references visible instead of dropping content or throwing.
-    if (!Number.isSafeInteger(codePoint) || codePoint < 1 || codePoint > 0x10ffff
-      || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return entity
+    if (!Number.isSafeInteger(codePoint) || !isXmlChar(codePoint)) return entity
     return String.fromCodePoint(codePoint)
   })
+}
+
+// Re-escape decoded text so a later tag-strip and decode pass reproduces it
+// exactly, without creating tags, entities, or parser tokens.
+function encodeText(input: string): string {
+  return input.replace(/[&<>\uE000]/g, (c) => `&#${c.codePointAt(0)};`)
 }
 
 // Stripping tags leaves spaces before punctuation (e.g. `</w> ,`). Tighten those and
@@ -156,8 +171,13 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const takeWord = (attrs: string, inner: string): string => {
     const strongs = parseLemma(attrs)
     // No Strong's key → let it fall through as ordinary (non-tappable) text.
-    // Keep raw markup here so the common path decodes entities only once.
-    if (strongs.length === 0) return ` ${inner} `
+    // Ordinary words keep their historical extra pass over named entities
+    // (`&amp;quot;` reads as a quote), while numeric references decode once.
+    // The result is re-escaped so the common path below decodes it exactly.
+    if (strongs.length === 0) {
+      const plain = stripInline(inner).replace(/&[a-z][a-z0-9]*;/gi, (e) => ENTITIES[e] ?? ' ')
+      return ` ${encodeText(plain)} `
+    }
     const innerText = stripInline(inner)
     const j = wordTokens.length
     wordTokens.push({ text: innerText, strongs })
