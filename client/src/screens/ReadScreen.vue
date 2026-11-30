@@ -16,7 +16,7 @@ import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
-import { segLead } from '../utils/text'
+import { isLineBreak, segLead } from '../utils/text'
 import PassageActions from '../components/PassageActions.vue'
 import TextSelectionActions from '../components/TextSelectionActions.vue'
 import StrongsCard from '../components/StrongsCard.vue'
@@ -725,7 +725,9 @@ function menuNote() {
                     :title="seg.text"
                   >{{ seg.label }}</sup><template
                     v-else-if="seg.kind === 'note'"
-                  /><span
+                  /><br
+                    v-else-if="isLineBreak(seg)"
+                  ><span
                     v-else
                     :data-strongs="seg.kind === 'word' ? seg.strongs.join(' ') : undefined"
                   >{{ segLead(v.segments, i) + seg.text }}</span></template></template><template v-else>{{ v.text }}</template></span><button

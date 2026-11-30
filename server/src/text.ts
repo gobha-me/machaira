@@ -31,8 +31,12 @@ function tighten(input: string): string {
   return input.replace(/\s+([,.;:!?)\]”’])/g, '$1').replace(/([([“‘])\s+/g, '$1')
 }
 
+// Some modules (e.g. LSV) mark poetry line breaks inside verse text with a literal `||`.
+// It is lineation, never prose, so it must not reach readers as text.
+const POETRY_BREAK = /\s*\|{2,}\s*/g
+
 function stripInline(input: string): string {
-  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(/\s+/g, ' ')).trim()
+  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(POETRY_BREAK, ' ').replace(/\s+/g, ' ')).trim()
 }
 
 // Skip entire quoted attribute values when looking for an actual attribute, so
@@ -74,7 +78,7 @@ export function stripMarkup(input: string): string {
         .replace(GBF_NOTE, ' ')
         .replace(OSIS_NOTE_BLOCKS, ' ')
         .replace(TAG, ' ')
-    ).replace(/\s+/g, ' ')
+    ).replace(POETRY_BREAK, ' ').replace(/\s+/g, ' ')
   ).trim()
 }
 
@@ -101,6 +105,13 @@ export interface ParsedVerse {
 // tag-stripping and can't collide.
 const SENT = String.fromCharCode(0xe000)
 const WSENT = String.fromCharCode(0xe001)
+// U+E002 marks a poetry line break in the working string.
+const BSENT = String.fromCharCode(0xe002)
+/**
+ * Text of the segment that stands for a poetry line break in `segments`. It is an ordinary
+ * text segment so older clients still render it as whitespace; `text` keeps a single space.
+ */
+export const LINE_BREAK = '\n'
 const NOTE_TOKEN = new RegExp(`^${SENT}(\\d+)${SENT}$`)
 const WORD_TOKEN = new RegExp(`^${WSENT}(\\d+)${WSENT}$`)
 
@@ -157,19 +168,31 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   s = s.replace(TITLE_DIV, ' ')
   s = s.replace(GBF_NOTE, (_m, inner: string) => take(inner))
   s = s.replace(W_TAG, (_m, attrs: string, inner: string) => takeWord(attrs, inner))
-  s = tighten(decodeEntities(s.replace(TAG, ' ')).replace(/\s+/g, ' ')).trim()
+  s = tighten(decodeEntities(s.replace(TAG, ' ')).replace(POETRY_BREAK, ` ${BSENT} `).replace(/\s+/g, ' ')).trim()
 
   const notes: VerseNote[] = noteTexts.map((text, i) => ({ label: noteLabel(i), text }))
   const segments: VerseSegment[] = []
   let text = ''
   const append = (t: string): string => (text ? `${text} ${t}` : t)
-  const parts = s.split(new RegExp(`(${SENT}\\d+${SENT}|${WSENT}\\d+${WSENT})`))
+  // Only a break between two pieces of prose is lineation; leading, trailing and repeated
+  // markers collapse away. The break is emitted right before the next visible segment.
+  let pendingBreak = false
+  const pushVisible = (segment: VerseSegment): void => {
+    if (pendingBreak) segments.push({ kind: 'text', text: LINE_BREAK })
+    pendingBreak = false
+    segments.push(segment)
+  }
+  const parts = s.split(new RegExp(`(${SENT}\\d+${SENT}|${WSENT}\\d+${WSENT}|${BSENT})`))
   for (const part of parts) {
+    if (part === BSENT) {
+      if (text) pendingBreak = true
+      continue
+    }
     const wm = part.match(WORD_TOKEN)
     if (wm) {
       const w = wordTokens[Number(wm[1])]
       if (w && w.text) {
-        segments.push({ kind: 'word', text: w.text, strongs: w.strongs })
+        pushVisible({ kind: 'word', text: w.text, strongs: w.strongs })
         text = append(w.text)
       }
       continue
@@ -182,7 +205,7 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
     }
     const t = tighten(part.replace(/\s+/g, ' ')).trim()
     if (t) {
-      segments.push({ kind: 'text', text: t })
+      pushVisible({ kind: 'text', text: t })
       text = append(t)
     }
   }
