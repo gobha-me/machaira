@@ -1,32 +1,21 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { IncomingMessage } from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import Database from 'better-sqlite3'
 import { buildApp } from '../src/app.ts'
+import type { ChatConversation } from '../src/chat.ts'
 import { openDatabase } from '../src/database.ts'
+import { anthropicMessageStop, anthropicTextDelta, listen } from './fixtures/provider-stream.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
   const value = Array.isArray(header) ? header[0] : header
   assert.ok(value)
   return value.split(';', 1)[0]
-}
-
-async function listen(handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>) {
-  const server = createServer((request, response) => {
-    void Promise.resolve(handler(request, response)).catch((error: Error) => response.destroy(error))
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const address = server.address()
-  assert.ok(address && typeof address === 'object')
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}/v1`,
-    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
-  }
 }
 
 async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -209,6 +198,88 @@ describe('AI provider API', () => {
 })
 
 describe('AI provider streaming', () => {
+  it('persists failed Anthropic replies with only valid text and allows the owner to retry', async (t) => {
+    let frames = ''
+    const upstream = await listen((request, response) => {
+      request.resume()
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(frames)
+    })
+    t.after(upstream.close)
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+    })
+    t.after(() => app.close())
+    const headers = { cookie: cookie(await app.inject({
+      method: 'POST', url: '/api/auth/bootstrap',
+      payload: { username: 'Owner', password: 'correct horse battery staple' }
+    })) }
+    const provider = await app.inject({
+      method: 'PUT', url: '/api/ai/provider', headers,
+      payload: { kind: 'anthropic', baseUrl: upstream.baseUrl, model: 'claude-test', apiKey: 'fake-key' }
+    })
+    assert.equal(provider.statusCode, 200)
+
+    const member = { username: 'Reader', password: 'reader secure password' }
+    assert.equal((await app.inject({
+      method: 'POST', url: '/api/users', headers, payload: { ...member, role: 'member' }
+    })).statusCode, 201)
+    const memberHeaders = { cookie: cookie(await app.inject({
+      method: 'POST', url: '/api/auth/login', payload: member
+    })) }
+
+    for (const prefix of ['', 'Partial']) {
+      const created = await app.inject({ method: 'POST', url: '/api/ai/conversations', headers })
+      assert.equal(created.statusCode, 201)
+      const { conversation } = created.json<{ conversation: ChatConversation }>()
+      const url = `/api/ai/conversations/${conversation.id}`
+      frames = (prefix ? anthropicTextDelta(prefix) : '') + anthropicTextDelta(42) + anthropicMessageStop
+      const result = await app.inject({ method: 'POST', url: `${url}/messages`, headers, payload: chatPayload })
+      assert.equal(result.statusCode, 200)
+      assert.match(String(result.headers['content-type']), /^text\/event-stream\b/)
+      const events = Array.from(result.body.matchAll(/^event: (\w+)\ndata: (.+)$/gm))
+      assert.deepEqual(events.map(([, event]) => event), prefix ? ['accepted', 'delta', 'error'] : ['accepted', 'error'])
+
+      const saved = await app.inject({ method: 'GET', url, headers })
+      assert.equal(saved.statusCode, 200)
+      const { messages } = saved.json<{ conversation: ChatConversation }>().conversation
+      assert.equal(messages.length, 2)
+      const [question, failed] = messages
+      const error = 'Provider sent a malformed stream event'
+      assert.equal(failed.role, 'assistant')
+      assert.equal(failed.content, prefix)
+      assert.equal(failed.status, 'failed')
+      assert.equal(failed.error, error)
+      assert.deepEqual(JSON.parse(events[events.length - 1][2]), { message: error, assistantMessage: failed })
+      assert.deepEqual(events.filter(([, event]) => event === 'delta').map(([, , data]) => JSON.parse(data)),
+        prefix ? [{ messageId: failed.id, text: prefix }] : [])
+
+      const retryUrl = `${url}/messages/${failed.id}/retry`
+      assert.equal((await app.inject({ method: 'GET', url, headers: memberHeaders })).statusCode, 404)
+      assert.equal((await app.inject({ method: 'POST', url: retryUrl, headers: memberHeaders, payload: {} })).statusCode, 404)
+
+      const nonTextDelta = 'data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}"}}\n\n'
+      frames = nonTextDelta + anthropicTextDelta('') + anthropicTextDelta('Recovered') + anthropicMessageStop
+      const retry = await app.inject({ method: 'POST', url: retryUrl, headers, payload: {} })
+      assert.equal(retry.statusCode, 200)
+      const retryEvents = Array.from(retry.body.matchAll(/^event: (\w+)\ndata: (.+)$/gm))
+      assert.deepEqual(retryEvents.map(([, event]) => event), ['accepted', 'delta', 'done'])
+      const recovered = await app.inject({ method: 'GET', url, headers })
+      assert.equal(recovered.statusCode, 200)
+      const attempts = recovered.json<{ conversation: ChatConversation }>().conversation.messages
+      assert.equal(attempts.length, 3)
+      assert.deepEqual(attempts.slice(0, 2), [question, failed])
+      const reply = attempts[2]
+      assert.equal(reply.role, 'assistant')
+      assert.equal(reply.replyToMessageId, question.id)
+      assert.equal(reply.content, 'Recovered')
+      assert.equal(reply.status, 'completed')
+      assert.equal(reply.error, null)
+      assert.deepEqual(JSON.parse(retryEvents[1][2]), { messageId: reply.id, text: 'Recovered' })
+      assert.deepEqual(JSON.parse(retryEvents[2][2]), { assistantMessage: reply })
+    }
+  })
+
   it('persists partial replies as failed when upstream closes without completion', async () => {
     const upstream = await listen((request, response) => {
       response.writeHead(200, { 'content-type': 'text/event-stream' })
