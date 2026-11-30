@@ -130,6 +130,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       root: options.clientPath,
       prefix: '/'
     })
+    // Browsers request /favicon.ico by default; answer it with the SVG icon
+    // Vite copies from client/public instead of a 404.
+    app.get('/favicon.ico', (_request, reply) => reply.sendFile('favicon.svg'))
   }
 
   return app
