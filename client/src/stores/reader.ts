@@ -3,6 +3,7 @@ import { bookCode, parseReadingCursor, type ReadingCursor, type ScriptureTarget 
 import { AccountCache } from '../services/accountCache'
 import { api, type BookEntry, type ChapterPayload } from '../services/api'
 import { formatPassageRef } from '../utils/passageRef'
+import { adjacentChapter, type ChapterLocation } from '../utils/chapterNav'
 import { moduleLabel } from '../utils/moduleLabel'
 import { useLibrary } from './library'
 import { useSettings } from './settings'
@@ -110,6 +111,13 @@ export const useReader = defineStore('reader', {
     },
     bookName(): string {
       return this.currentBook?.name ?? this.book ?? ''
+    },
+    // Sequential chapter neighbours in the current translation's own book list; null at the ends.
+    previousChapter(state): ChapterLocation | null {
+      return adjacentChapter(state.books, state.book, state.chapter, -1)
+    },
+    nextChapter(state): ChapterLocation | null {
+      return adjacentChapter(state.books, state.book, state.chapter, 1)
     },
     selectionBounds(state): { lo: number; hi: number } | null {
       if (state.selectedVerse == null) return null
@@ -441,6 +449,14 @@ export const useReader = defineStore('reader', {
       this.error = null
       this.persistPos()
       return { ok: true }
+    },
+    // Move to the previous (-1) or next (1) chapter, crossing book boundaries. No-op at the ends.
+    async stepChapter(direction: -1 | 1): Promise<void> {
+      const target = direction === 1 ? this.nextChapter : this.previousChapter
+      if (!target) return
+      this.book = target.book
+      this.chapter = target.chapter
+      await this.loadChapter()
     },
     async setChapter(n: number): Promise<void> {
       this.chapter = n
