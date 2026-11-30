@@ -371,20 +371,32 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
         </div>
 
         <div class="results">
-          <button
+          <template
             v-for="(h, i) in scriptureHits"
             :key="'s' + i"
-            type="button"
-            class="result hover-line"
-            @click="openHit(h)"
           >
-            <span class="result-head">
-              <span class="rref">{{ h.kind === 'scripture' ? `${h.bookName} ${h.chapter}:${h.verse}` : h.title }}</span>
-              <span class="badge">{{ h.module }}</span>
-            </span>
-            <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line -- highlight escapes content before adding mark tags; escapeHtml handles other results. Keep the tag on one line for a local suppression. -->
-            <span class="rtext serif" v-html="mode === 'exact' || relatedFallback ? highlight(h.content) : escapeHtml(h.content)" />
-          </button>
+            <button
+              type="button"
+              class="result hover-line"
+              @click="openHit(h)"
+            >
+              <span class="result-head">
+                <span class="rref">{{ h.kind === 'scripture' ? `${h.bookName} ${h.chapter}:${h.verse}` : h.title }}</span>
+                <span class="badge">{{ h.module }}</span>
+              </span>
+              <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line -- highlight escapes content before adding mark tags; escapeHtml handles other results. Keep the tag on one line for a local suppression. -->
+              <span class="rtext serif" v-html="mode === 'exact' || relatedFallback ? highlight(h.content) : escapeHtml(h.content)" />
+            </button>
+            <button
+              v-if="h.kind === 'general-book'"
+              type="button"
+              class="open-entry"
+              :aria-label="`Read ${h.title} in ${h.module}`"
+              @click="ui.openGeneralBook(h.module, h.key)"
+            >
+              Read in book →
+            </button>
+          </template>
 
           <button
             v-for="n in (showNotes ? noteHits : [])"
@@ -565,6 +577,18 @@ h1 {
 .entry-dialog{position:relative;width:min(700px,92vw);max-height:82vh;box-sizing:border-box;overflow:auto;padding:28px;border-radius:14px;background:var(--paper);box-shadow:0 20px 60px #0004}.entry-dialog>button{position:absolute;right:16px;top:12px;border:0;background:none;color:var(--muted);font-size:26px;cursor:pointer}.entry-dialog h2{margin:14px 0 3px}.entry-key{color:var(--muted);font-size:11px}.entry-text{white-space:pre-wrap;font-size:16px;line-height:1.7}
 .note-result {
   border-left: 3px solid var(--gold);
+}
+.open-entry {
+  align-self: flex-end;
+  margin-top: -6px;
+  min-height: 32px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
 }
 .result-head {
   display: flex;

@@ -22,7 +22,13 @@ export const useUi = defineStore('ui', () => {
   )
   const settingsSection = ref<'semantic-search' | null>(null)
   function go(next: ScreenId): void {
-    if (router && next !== screen.value) void router.push({ name: next })
+    // The general-book reader is outside the rail and reports 'read' as its screen,
+    // but the Read tab must still leave it.
+    if (router && (next !== screen.value || router.currentRoute.value.name === 'book')) void router.push({ name: next })
+  }
+  function openGeneralBook(module: string, entry?: string): void {
+    if (!router || !module) return
+    void router.push({ name: 'book', params: { module }, query: entry ? { entry } : {} })
   }
   function openSemanticSettings(): void {
     settingsSection.value = 'semantic-search'
@@ -32,5 +38,5 @@ export const useUi = defineStore('ui', () => {
     const query = phrase.trim()
     if (router && query) void router.push({ name: 'search', query: { related: query } })
   }
-  return { screen, settingsSection, go, openSemanticSettings, findRelated }
+  return { screen, settingsSection, go, openGeneralBook, openSemanticSettings, findRelated }
 })
