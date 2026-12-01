@@ -115,6 +115,61 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+describe('reader chapter navigation', () => {
+  const nehemiah: BookEntry = { code: 'Neh', name: 'Nehemiah', section: 'ot', chapters: 13 }
+  const tobit: BookEntry = { code: 'Tob', name: 'Tobit', section: 'apocrypha', chapters: 14 }
+  const esther: BookEntry = { code: 'Esth', name: 'Esther', section: 'ot', chapters: 10 }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.restoreAllMocks()
+    prepareLibrary('APOC', 'KJV')
+    mockReaderApi({
+      APOC: [nehemiah, { code: 'Jdt', name: 'Judith', section: 'apocrypha', chapters: 0 }, tobit, esther],
+      KJV: [nehemiah, esther]
+    })
+  })
+
+  it('steps within a book and across book boundaries in the order supplied by the translation', async () => {
+    const reader = useReader()
+    await reader.setModule('APOC')
+    await reader.openRef('APOC', 'Neh', 12)
+    vi.mocked(api.chapter).mockClear()
+
+    await reader.stepChapter(1)
+    await reader.stepChapter(1)
+    await reader.stepChapter(-1)
+    await reader.stepChapter(-1)
+
+    expect(vi.mocked(api.chapter).mock.calls).toEqual([
+      ['APOC', 'Neh', 13],
+      ['APOC', 'Tob', 1],
+      ['APOC', 'Neh', 13],
+      ['APOC', 'Neh', 12]
+    ])
+    expect(reader.data).toMatchObject({ module: 'APOC', book: 'Neh', chapter: 12 })
+  })
+
+  it('uses the new translation’s neighbours after switching at the same passage', async () => {
+    const reader = useReader()
+    await reader.setModule('APOC')
+    await reader.openRef('APOC', 'Esth', 1)
+    vi.mocked(api.chapter).mockClear()
+
+    await reader.stepChapter(-1)
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('APOC', 'Tob', 14)
+    expect(reader.data).toMatchObject({ module: 'APOC', book: 'Tob', chapter: 14 })
+
+    await reader.stepChapter(1)
+    await reader.setModule('KJV')
+    vi.mocked(api.chapter).mockClear()
+
+    await reader.stepChapter(-1)
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('KJV', 'Neh', 13)
+    expect(reader.data).toMatchObject({ module: 'KJV', book: 'Neh', chapter: 13 })
+  })
+})
+
 describe('reader position', () => {
   afterEach(() => useReader().activateUser(null))
 

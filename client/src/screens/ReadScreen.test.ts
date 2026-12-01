@@ -98,6 +98,105 @@ describe('translation picker labels', () => {
   })
 })
 
+describe('chapter navigation', () => {
+  beforeEach(() => {
+    const reader = useReader()
+    reader.books[0].chapters = 2
+    const passage = reader.data!
+    vi.spyOn(api, 'chapter').mockImplementation(async (_module, _book, chapter) => ({ ...passage, chapter }))
+  })
+
+  function chapterTouch(type: 'touchstart' | 'touchend' | 'touchcancel', x: number, y: number) {
+    const target = wrapper.get('[data-selection-text]').element
+    const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y })
+    target.dispatchEvent(new TouchEvent(type, {
+      bubbles: true,
+      touches: type === 'touchstart' ? [touch] : [],
+      changedTouches: [touch]
+    }))
+  }
+
+  it('places controls above and below the passage and disables the unavailable direction at both ends', async () => {
+    const controls = wrapper.findAll('nav[aria-label="Chapter navigation"]')
+    const verse = wrapper.get('[data-selection-text]').element
+    expect(controls).toHaveLength(2)
+    const [top, bottom] = controls
+    expect(top.element.compareDocumentPosition(verse)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(bottom.element.compareDocumentPosition(verse)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
+
+    for (const nav of controls) {
+      expect(nav.get('button[aria-label="Previous chapter"]').element).toHaveProperty('disabled', true)
+      expect(nav.get('button[aria-label="Next chapter: John 2"]').element).toHaveProperty('disabled', false)
+    }
+    const scroller = wrapper.get<HTMLElement>('.body').element
+    scroller.scrollTop = 400
+    await top.get('button[aria-label="Next chapter: John 2"]').trigger('click')
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(1, 'KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 2')
+    expect(scroller.scrollTop).toBe(0)
+
+    for (const nav of controls) {
+      expect(nav.get('button[aria-label="Previous chapter: John 1"]').element).toHaveProperty('disabled', false)
+      expect(nav.get('button[aria-label="Next chapter"]').element).toHaveProperty('disabled', true)
+    }
+    await bottom.get('button[aria-label="Previous chapter: John 1"]').trigger('click')
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(2, 'KJV', 'John', 1)
+    expect(api.chapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('h1').text()).toBe('John 1')
+  })
+
+  it('turns left swipes into next chapters and right swipes into previous chapters', async () => {
+    chapterTouch('touchstart', 100, 100)
+    chapterTouch('touchend', 220, 110)
+    await flushPromises()
+    expect(api.chapter).not.toHaveBeenCalled()
+
+    chapterTouch('touchstart', 220, 100)
+    chapterTouch('touchend', 100, 110)
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(1, 'KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 2')
+
+    chapterTouch('touchstart', 220, 100)
+    chapterTouch('touchend', 100, 110)
+    await flushPromises()
+    expect(api.chapter).toHaveBeenCalledTimes(1)
+
+    chapterTouch('touchstart', 100, 100)
+    chapterTouch('touchend', 220, 110)
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(2, 'KJV', 'John', 1)
+    expect(api.chapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('h1').text()).toBe('John 1')
+  })
+
+  it.each([
+    { gesture: 'a short drag', x: 190, y: 105, cancel: false },
+    { gesture: 'a mostly vertical drag', x: 120, y: 280, cancel: false },
+    { gesture: 'a cancelled swipe', x: 100, y: 110, cancel: true }
+  ])('keeps the current chapter after $gesture', async ({ x, y, cancel }) => {
+    chapterTouch('touchstart', 220, 100)
+    if (cancel) chapterTouch('touchcancel', x, y)
+    chapterTouch('touchend', x, y)
+    await flushPromises()
+    expect(api.chapter).not.toHaveBeenCalled()
+    expect(wrapper.get('h1').text()).toBe('John 1')
+  })
+
+  it('keeps the current chapter when a swipe-like drag selects verse text', async () => {
+    const text = firstText(wrapper.get('[data-selection-text]').element)
+    chapterTouch('touchstart', 220, 100)
+    await selectText(text, 0, text, 6)
+    expect(window.getSelection()?.toString()).toBe('In the')
+    chapterTouch('touchend', 100, 110)
+    await flushPromises()
+    expect(api.chapter).not.toHaveBeenCalled()
+    expect(window.getSelection()?.toString()).toBe('In the')
+  })
+})
+
 describe('word and phrase selection actions', () => {
   it('cancels a pending tagged-word lookup for double-click selection, Escape, and navigation', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
