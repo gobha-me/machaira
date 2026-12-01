@@ -105,6 +105,14 @@ async function navigate(app: VueWrapper, label: string) {
   await flushPromises()
 }
 
+async function signIn(app: VueWrapper) {
+  const form = app.get('form.auth-card')
+  await form.get('[autocomplete="username"]').setValue(user.username)
+  await form.get('[autocomplete="current-password"]').setValue('example-password')
+  await form.trigger('submit')
+  await flushPromises()
+}
+
 describe('global Study partner', () => {
   it('keeps a single stateful toolbar toggle through repeated opens, shortcut closes and navigation', async () => {
     const app = await startApp()
@@ -320,6 +328,45 @@ describe('hash navigation and passage URLs', () => {
     const app = await startApp('/')
     expect(app.get('.read h1').text()).toBe('Genesis 4')
     expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/4')
+  })
+
+  it('opens the member’s saved passage after the admin signs out from Settings in the same browser', async () => {
+    const admin = { id: 'admin', username: 'Admin', role: 'admin' as const }
+    vi.mocked(api.authStatus).mockResolvedValue({ state: 'authenticated', user: admin })
+    vi.mocked(api.readingCursor)
+      .mockResolvedValueOnce({ moduleName: 'WEB', book: 'Gen', chapter: 2, updated_at: 10 })
+      .mockResolvedValueOnce({ moduleName: 'WEB', book: 'Gen', chapter: 4, updated_at: 10 })
+    vi.spyOn(api, 'users').mockResolvedValue([])
+    vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    vi.spyOn(api, 'login').mockResolvedValue(user)
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+
+    const app = await startApp('/read', createWebHashHistory())
+    expect(app.get('.read h1').text()).toBe('Genesis 2')
+    await navigate(app, 'Settings')
+    await app.findAll('button').find((button) => button.text() === 'Sign out')!.trigger('click')
+    await flushPromises()
+    expect(window.location.hash).toBe('#/settings')
+
+    await signIn(app)
+
+    expect(window.location.hash).toBe('#/read/WEB/Gen/4')
+    expect(app.get('.read h1').text()).toBe('Genesis 4')
+    expect(useReader().activeUserId).toBe(user.id)
+  })
+
+  it('ignores a leftover passage hash when signing in after an anonymous startup', async () => {
+    vi.mocked(api.authStatus).mockResolvedValue({ state: 'anonymous' })
+    vi.mocked(api.readingCursor).mockResolvedValue({ moduleName: 'WEB', book: 'Gen', chapter: 4, updated_at: 10 })
+    vi.spyOn(api, 'login').mockResolvedValue(user)
+    const app = await startApp('/read/WEB/Gen/2/3', createWebHashHistory())
+    expect(window.location.hash).toBe('#/read/WEB/Gen/2/3')
+
+    await signIn(app)
+
+    expect(window.location.hash).toBe('#/read/WEB/Gen/4')
+    expect(app.get('.read h1').text()).toBe('Genesis 4')
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 4)
   })
 
   it('lets an explicit translation and verse win over a different saved translation', async () => {
