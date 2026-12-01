@@ -391,6 +391,54 @@ describe('hash navigation and passage URLs', () => {
     expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 4)
   })
 
+  it.each([
+    { book: { code: 'Ps', name: 'Psalms', section: 'ot', chapters: 150 }, chapter: 23 },
+    { book: { code: 'Jude', name: 'Jude', section: 'nt', chapters: 1 }, chapter: 1 }
+  ] as const)('opens $book.name $chapter in one picker pass and returns directly to John 3', async ({ book: target, chapter: targetChapter }) => {
+    const books = [
+      { code: 'John', name: 'John', section: 'nt', chapters: 21 },
+      target
+    ] as const
+    const cursorKey = 'sword.reader.pos.v2:reader'
+    const from = { moduleName: 'WEB', book: 'John', chapter: 3 }
+    const destination = deferred<ChapterPayload>()
+    vi.mocked(api.books).mockResolvedValue([...books])
+    vi.mocked(api.readingCursor).mockResolvedValue({ ...from, updated_at: 10 })
+    const loadChapter = vi.mocked(api.chapter).mockImplementation(async (module, book, chapter) => {
+      if (book === target.code && chapter === targetChapter) return destination.promise
+      return { ...passage(chapter, module), book, bookName: books.find((entry) => entry.code === book)!.name }
+    })
+    const app = await startApp('/read/WEB/John/3', createWebHashHistory())
+    loadChapter.mockClear()
+
+    await app.get('[aria-controls="reader-book-picker"]').trigger('click')
+    const picker = app.get('#reader-book-picker')
+    await picker.findAll('button.book-item').find((button) => button.text() === target.name)!.trigger('click')
+    const chapters = picker.findAll('button.chapter-cell')
+    expect(chapters).toHaveLength(target.chapters)
+    expect(app.get('.read h1').text()).toBe('John 3')
+    expect(router.currentRoute.value.path).toBe('/read/WEB/John/3')
+    expect(loadChapter).not.toHaveBeenCalled()
+
+    await chapters.find((button) => button.text() === String(targetChapter))!.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(localStorage.getItem(cursorKey)!)).toMatchObject(from)
+
+    destination.resolve({ ...passage(targetChapter), book: target.code, bookName: target.name })
+    await flushPromises()
+    expect(loadChapter).toHaveBeenCalledExactlyOnceWith('WEB', target.code, targetChapter)
+    expect(JSON.parse(localStorage.getItem(cursorKey)!)).toMatchObject({
+      moduleName: 'WEB', book: target.code, chapter: targetChapter
+    })
+    expect(app.get('.read h1').text()).toBe(`${target.name} ${targetChapter}`)
+    expect(app.find('#reader-book-picker').exists()).toBe(false)
+    expect(window.location.hash).toBe(`#/read/WEB/${target.code}/${targetChapter}`)
+
+    window.history.back()
+    await vi.waitFor(() => expect(app.get('.read h1').text()).toBe('John 3'))
+    expect(window.location.hash).toBe('#/read/WEB/John/3')
+  })
+
   it('returns Back and Forward through screens and chapter changes without extra history entries', async () => {
     const app = await startApp('/read', createWebHashHistory())
     await navigate(app, 'Search')
