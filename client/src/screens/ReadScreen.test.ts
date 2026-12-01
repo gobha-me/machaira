@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
+import { within } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
+import JournalScreen from './JournalScreen.vue'
 import ReadScreen from './ReadScreen.vue'
 import { parseVerseMarkup } from '../../../server/src/text'
 import { useLibrary } from '../stores/library'
@@ -412,6 +414,95 @@ describe('reader keyboard accessibility', () => {
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('Chapter unavailable')
     expect(wrapper.find('button.vnum').exists()).toBe(false)
+  })
+})
+
+describe('verse selection actions in Passage tools', () => {
+  function passageTools() {
+    return within(wrapper.get('aside[aria-label="Passage tools"]').element as HTMLElement)
+  }
+
+  async function selectRange() {
+    await wrapper.get('[aria-label="Select verse 1"]').trigger('click')
+    await wrapper.get('[aria-label="Select verse 2"]').trigger('click', { shiftKey: true })
+    return within(passageTools().getByRole('group', { name: 'Actions for John 1:1–2' }))
+  }
+
+  it('saves a note from the selected verse and displays its text and reference in Journal', async () => {
+    const reference = 'John 1:2 · KJV'
+    const body = 'A note from the reader'
+    const create = vi.spyOn(api, 'createNote').mockImplementation(async (seed) => ({
+      id: 'verse-note', title: '', body: '', tags: [], refs: [], createdAt: 1, updatedAt: 1, ...seed
+    }))
+    vi.spyOn(api, 'books').mockResolvedValue(useReader().books)
+    const go = vi.spyOn(useUi(), 'go')
+    const rail = wrapper.get('aside[aria-label="Passage tools"]')
+    expect(passageTools().queryByRole('group', { name: /^Actions for / })).toBeNull()
+
+    await wrapper.get('[aria-label="Select verse 2"]').trigger('click')
+    await flushPromises()
+    expect(rail.classes()).toContain('open')
+    const actions = within(passageTools().getByRole('group', { name: 'Actions for John 1:2' }))
+    actions.getByRole('button', { name: 'Note', exact: true }).click()
+    await flushPromises()
+    expect(wrapper.get('.note-anchor').text()).toBe(reference)
+    await wrapper.get('[aria-label="Note body"]').setValue(body)
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+
+    expect(create).toHaveBeenCalledExactlyOnceWith({ title: reference, body, tags: [], refs: [reference] })
+    const confirmation = within(wrapper.get('.inline-confirmation').element as HTMLElement)
+    confirmation.getByRole('link', { name: 'Open in Journal' }).click()
+    expect(go).toHaveBeenCalledExactlyOnceWith('journal')
+
+    const journal = mount(JournalScreen, { global: { plugins: [getActivePinia()!] } })
+    try {
+      await flushPromises()
+      expect(journal.get('button.item[aria-pressed="true"]').text()).toContain(reference)
+      expect(journal.get('[aria-label="Note Markdown"]').element).toHaveProperty('value', body)
+      expect(journal.get('.refchip').text()).toContain(reference)
+    } finally {
+      journal.unmount()
+    }
+  })
+
+  it('highlights and unhighlights both verses in a selected range from the rail', async () => {
+    const update = vi.spyOn(api, 'updateHighlights').mockResolvedValue()
+    const actions = await selectRange()
+
+    actions.getByRole('button', { name: 'Highlight', exact: true }).click()
+    await flushPromises()
+    expect(update).toHaveBeenNthCalledWith(1, [
+      { key: 'KJV/John/1/1', color: expect.any(String) },
+      { key: 'KJV/John/1/2', color: expect.any(String) }
+    ], [])
+
+    actions.getByRole('button', { name: 'Unhighlight', exact: true }).click()
+    await flushPromises()
+    expect(update).toHaveBeenNthCalledWith(2, [], ['KJV/John/1/1', 'KJV/John/1/2'])
+    expect(actions.queryByRole('button', { name: 'Highlight', exact: true })).not.toBeNull()
+  })
+
+  it('compares the full selected range from the rail', async () => {
+    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', installed: true })
+    const compare = vi.spyOn(api, 'compare').mockResolvedValue({
+      bookName: 'John',
+      translations: [{
+        module: 'WEB', hasStrongs: false, license: '',
+        verses: [{ n: 1, text: 'First comparison verse' }, { n: 2, text: 'Second comparison verse' }]
+      }]
+    })
+    const actions = await selectRange()
+
+    expect(compare).not.toHaveBeenCalled()
+    actions.getByRole('button', { name: 'Compare', exact: true }).click()
+    await flushPromises()
+
+    expect(compare).toHaveBeenCalledExactlyOnceWith('John', 1, 1, 2, ['KJV', 'WEB'])
+    const rail = passageTools()
+    expect(rail.getByText('Compare · John 1:1–2')).toBeDefined()
+    expect(rail.getByText('First comparison verse')).toBeDefined()
+    expect(rail.getByText('Second comparison verse')).toBeDefined()
   })
 })
 
