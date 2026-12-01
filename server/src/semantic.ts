@@ -4,7 +4,7 @@ import type { CrossReferenceMapNode, CrossReferenceMapEdge, CrossReferenceMapSim
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
 import { parseDeploymentProvider, type DeploymentProviderConfig } from './deployment-providers.js'
-import { bookCode, bookReferenceNames, isDeuterocanonicalBook } from '@machaira/scripture'
+import { bookCode, bookReferenceNames, isDeuterocanonicalBook, localProviderEndpoint } from '@machaira/scripture'
 import { parseSearchScope, scopeIncludesKind } from './search-scope.js'
 import {
   getModuleBooks,
@@ -298,7 +298,8 @@ export class EmbeddingProviderService {
     }
 
     const identityChanged = existing !== null
-      && (existing.kind !== kind || (kind === 'local' && existing.baseUrl !== baseUrl))
+      && (existing.kind !== kind
+        || (kind === 'local' && localProviderEndpoint(existing.baseUrl) !== localProviderEndpoint(baseUrl)))
     const willHaveKey = apiKey !== undefined
       || (!identityChanged && body.clearApiKey !== true && existing?.hasApiKey === true)
     if (kind === 'openai-compatible' && !willHaveKey) {

@@ -1,3 +1,4 @@
+import { localProviderEndpoint } from '@machaira/scripture'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
 
@@ -105,7 +106,8 @@ export class AiProviderService {
 
     const existing = this.get(userId)
     const identityChanged = existing !== null
-      && (existing.kind !== kind || (kind === 'local' && existing.baseUrl !== baseUrl))
+      && (existing.kind !== kind
+        || (kind === 'local' && localProviderEndpoint(existing.baseUrl) !== localProviderEndpoint(baseUrl)))
     const willHaveKey = apiKey !== undefined
       || (!identityChanged && body.clearApiKey !== true && existing?.hasApiKey === true)
     if (kind !== 'local' && !willHaveKey) {
