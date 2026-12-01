@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { getByRole, within } from '@testing-library/dom'
 import { createPinia, setActivePinia } from 'pinia'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
@@ -77,6 +78,7 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
+  delete document.documentElement.dataset.motion
   document.body.innerHTML = ''
   wrapper = undefined
   useNotes().resetPersonalData()
@@ -104,6 +106,78 @@ async function navigate(app: VueWrapper, label: string) {
   await app.findAll('.rail-btn').find((button) => button.text() === label)!.trigger('click')
   await flushPromises()
 }
+
+describe('Reduce motion', () => {
+  function mockReducedMotionDevice() {
+    const media = Object.assign(new EventTarget(), {
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn()
+    })
+    vi.spyOn(window, 'matchMedia').mockReturnValue(media)
+    return media
+  }
+
+  it('follows live device changes and labels the static app loader', async () => {
+    const status = deferred<Awaited<ReturnType<typeof api.authStatus>>>()
+    vi.mocked(api.authStatus).mockReturnValueOnce(status.promise)
+    const media = mockReducedMotionDevice()
+    const app = await startApp()
+    const root = document.documentElement
+
+    expect(window.matchMedia).toHaveBeenCalledWith(media.media)
+    expect(root.dataset.motion).toBe('reduce')
+    expect(app.get('.loading-page [role="status"]').text()).toBe('Loading…')
+    expect(app.get('.loading-mark').classes()).toContain('static')
+
+    media.matches = false
+    media.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(root.hasAttribute('data-motion')).toBe(false)
+    expect(app.find('.loading-page [role="status"]').exists()).toBe(false)
+    expect(app.get('.loading-mark').classes()).not.toContain('static')
+
+    status.resolve({ state: 'authenticated', user })
+    await flushPromises()
+  })
+
+  it('persists choices per member and lets an explicit choice override the device', async () => {
+    mockReducedMotionDevice()
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const app = await startApp('/settings')
+    document.body.append(app.element)
+    const root = document.documentElement
+    const option = (name: string) => within(getByRole(app.element, 'radiogroup', { name: 'Reduce motion' }))
+      .getByRole('radio', { name })
+
+    expect(option('Follow device').getAttribute('aria-checked')).toBe('true')
+    expect(root.dataset.motion).toBe('reduce')
+    option('Always off').click()
+    await flushPromises()
+    expect(option('Always off').getAttribute('aria-checked')).toBe('true')
+    expect(root.dataset.motion).toBe('full')
+
+    useAuth().user = { ...user, id: 'different-reader' }
+    await flushPromises()
+    expect(option('Follow device').getAttribute('aria-checked')).toBe('true')
+    expect(root.dataset.motion).toBe('reduce')
+    option('Always on').click()
+    await flushPromises()
+    expect(option('Always on').getAttribute('aria-checked')).toBe('true')
+
+    useAuth().user = user
+    await flushPromises()
+    expect(option('Always off').getAttribute('aria-checked')).toBe('true')
+    expect(root.dataset.motion).toBe('full')
+    useAuth().user = { ...user, id: 'different-reader' }
+    await flushPromises()
+    expect(option('Always on').getAttribute('aria-checked')).toBe('true')
+    expect(root.dataset.motion).toBe('reduce')
+  })
+})
 
 describe('global Study partner', () => {
   it('keeps a single stateful toolbar toggle through repeated opens, shortcut closes and navigation', async () => {

@@ -98,6 +98,18 @@ describe('account-synced reader contracts', () => {
     }
   })
 
+  it('round-trips each motion preference and rejects invalid values without breaking older preferences', () => {
+    for (const reduceMotion of ['system', 'on', 'off']) {
+      const saved = { preferences: { reduceMotion }, updated_at: 42 }
+      assert.deepEqual(parseUserPreferences(saved), saved)
+    }
+    for (const reduceMotion of [undefined, null, false, 1, '', 'ON', 'auto', {}]) {
+      assert.equal(parsePreferences({ theme: 'paper', reduceMotion }), null)
+    }
+    const older = { preferences: { theme: 'paper' }, updated_at: 42 }
+    assert.deepEqual(parseUserPreferences(older), older)
+  })
+
   it('accepts inclusive finite text-scale bounds without rounding values', () => {
     for (const textScale of [0.9, 1, 1.125, 1.4]) {
       assert.deepEqual(parsePreferences({ textScale }), { textScale })
