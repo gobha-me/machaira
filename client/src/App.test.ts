@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
-import { api, type ChapterPayload } from './services/api'
+import { api, type ChapterPayload, type Highlight, type Note } from './services/api'
 import { readingPlanDb } from './services/db'
 import * as db from './services/db'
 import { useAuth } from './stores/auth'
@@ -580,6 +580,136 @@ function expectRead(app: VueWrapper) {
   expect(app.find('.personal-error-page').exists()).toBe(false)
   expect(app.find('.loading-page').exists()).toBe(false)
 }
+
+const exportNote: Note = {
+  id: 'journal-note', title: 'Genesis reflection', body: 'Remember the beginning.',
+  tags: ['study'], refs: ['Gen.1.1'], createdAt: 1, updatedAt: 1
+}
+const exportHighlight: Highlight = { key: 'WEB/Gen/1/2', color: 'yellow' }
+
+function exportRow(app: VueWrapper) {
+  const row = app.findAll('.row').find((candidate) => (
+    candidate.element.querySelector('.row-title')?.textContent?.trim() === 'Export everything'
+  ))
+  expect(row).toBeDefined()
+  return row!
+}
+
+function captureJournalDownloads() {
+  const blobs = new Map<string, Blob>()
+  const downloads: { filename: string; blob: Blob | undefined }[] = []
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+    if (!(value instanceof Blob)) throw new Error('Expected a journal file blob')
+    const url = `blob:journal-${blobs.size}`
+    blobs.set(url, value)
+    return url
+  })
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push({ filename: this.download, blob: blobs.get(this.href) })
+  })
+  return downloads
+}
+
+async function downloadJournal(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+  const button = exportRow(app).get('button')
+  expect(button.text()).toBe('Export')
+  expect(button.element.disabled).toBe(false)
+  await button.trigger('click')
+  await flushPromises()
+
+  expect(downloads.map(({ filename }) => filename).sort()).toEqual(['sword-journal.json', 'sword-journal.md'])
+  const markdown = downloads.find(({ filename }) => filename === 'sword-journal.md')?.blob
+  const json = downloads.find(({ filename }) => filename === 'sword-journal.json')?.blob
+  return { markdown: await markdown!.text(), json: JSON.parse(await json!.text()) as unknown }
+}
+
+function holdJournalRequest<T>(request: () => Promise<T>, records: T) {
+  const pending = deferred<T>()
+  vi.mocked(request).mockReturnValueOnce(pending.promise)
+  return () => pending.resolve(records)
+}
+
+describe('Settings journal export', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+    vi.mocked(api.notes).mockResolvedValue([exportNote])
+    vi.mocked(api.highlights).mockResolvedValue([exportHighlight])
+  })
+
+  describe.each(['notes', 'highlights'] as const)('when %s are unavailable', (dataset) => {
+    function holdDataset() {
+      return dataset === 'notes'
+        ? holdJournalRequest(api.notes, [exportNote])
+        : holdJournalRequest(api.highlights, [exportHighlight])
+    }
+
+    async function expectLoading(app: VueWrapper) {
+      const row = exportRow(app)
+      expect(row.get('[role="status"]').text()).toContain('Loading your notes and highlights')
+      const button = row.get('button')
+      expect(button.element.disabled).toBe(true)
+      button.element.click()
+      await flushPromises()
+    }
+
+    async function expectCompleteDownload(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+      const { markdown, json } = await downloadJournal(app, downloads)
+      expect(markdown).toContain(`# ${exportNote.title}`)
+      expect(markdown).toContain(exportNote.body)
+      expect(json).toMatchObject({ notes: [exportNote], highlights: [exportHighlight] })
+    }
+
+    it('blocks export until the initial request succeeds', async () => {
+      const finish = holdDataset()
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+
+      await expectLoading(app)
+      expect(downloads).toHaveLength(0)
+
+      finish()
+      await flushPromises()
+      await expectCompleteDownload(app, downloads)
+    })
+
+    it('offers a retry after failure and exports both datasets after recovery', async () => {
+      vi.mocked(api[dataset]).mockRejectedValueOnce(new Error('Journal service offline'))
+      const finishRetry = holdDataset()
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+
+      const row = exportRow(app)
+      expect(row.get('[role="alert"]').text()).toContain(`${dataset}: Journal service offline`)
+      const retry = row.get('button')
+      expect(retry.text()).toBe('Retry loading')
+      expect(downloads).toHaveLength(0)
+      await retry.trigger('click')
+
+      await expectLoading(app)
+      expect(downloads).toHaveLength(0)
+      expect(api[dataset]).toHaveBeenCalledTimes(2)
+      expect(api[dataset === 'notes' ? 'highlights' : 'notes']).toHaveBeenCalledOnce()
+
+      finishRetry()
+      await flushPromises()
+      expect(app.find('.feature-errors').exists()).toBe(false)
+      await expectCompleteDownload(app, downloads)
+    })
+  })
+
+  it('exports a successfully loaded empty journal', async () => {
+    vi.mocked(api.notes).mockResolvedValue([])
+    vi.mocked(api.highlights).mockResolvedValue([])
+    const downloads = captureJournalDownloads()
+    const app = await startApp('/settings')
+
+    const { markdown, json } = await downloadJournal(app, downloads)
+    expect(markdown).toBe('')
+    expect(json).toMatchObject({ notes: [], highlights: [] })
+  })
+})
 
 describe('startup failure isolation', () => {
   it('keeps a damaged journal draft warning visible across routed screens', async () => {
