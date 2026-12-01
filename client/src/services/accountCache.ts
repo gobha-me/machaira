@@ -13,7 +13,7 @@ export class AccountCache<T extends { updated_at: number }> {
     get: () => Promise<T | null>
     put: (value: T) => Promise<T>
     apply: (value: T) => void
-    reconcileSave?: (current: T, submitted: T) => T
+    reconcileSave?: (current: T, submitted: T, remote: T) => T
   }) {}
 
   activate(userId: string | null): void {
@@ -94,8 +94,9 @@ export class AccountCache<T extends { updated_at: number }> {
       // A pending response must not roll back edits made while its request was in flight.
       if (remote.updated_at >= this.current.updated_at) {
         this.accept(remote)
-      } else if (reconcileSave && remote.updated_at >= submitted.updated_at) {
-        this.current = reconcileSave(this.current, submitted)
+      } else if (reconcileSave && remote.updated_at === submitted.updated_at) {
+        // A later server revision can mean the submitted write lost the timestamp guard.
+        this.current = reconcileSave(this.current, submitted, remote)
         this.cache()
       }
     } catch {

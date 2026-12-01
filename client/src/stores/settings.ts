@@ -48,12 +48,18 @@ function savePreferences(value: CachedPreferences): Promise<UserPreferences> {
   return api.savePreferences({ preferences, updated_at: value.updated_at })
 }
 
-function acknowledgeTypography(current: CachedPreferences, submitted: CachedPreferences): CachedPreferences {
+function acknowledgeTypography(
+  current: CachedPreferences, submitted: CachedPreferences, remote: UserPreferences
+): CachedPreferences {
   const { pendingTypography, ...preferences } = current.preferences
   if (!pendingTypography || !submitted.preferences.pendingTypography) return current
   const remaining = { ...pendingTypography }
   for (const field of READER_TYPOGRAPHY_FIELDS) {
-    if (remaining[field] === submitted.preferences.pendingTypography[field]) delete remaining[field]
+    const revision = submitted.preferences.pendingTypography[field]
+    if (revision !== undefined && remaining[field] === revision &&
+        remote.preferences[field] === submitted.preferences[field]) {
+      delete remaining[field]
+    }
   }
   return {
     ...current,
