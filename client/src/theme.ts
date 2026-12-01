@@ -1,6 +1,14 @@
 // Design tokens transcribed from the Sword.dc.html prototype (applyVars()).
 
-export type ThemeId = 'paper' | 'ink'
+export type ThemeId = 'paper' | 'ink' | 'cream' | 'softBlue'
+
+/** Settings order and labels. Cream and soft blue are reading-comfort background tints. */
+export const THEMES: readonly { id: ThemeId; label: string }[] = [
+  { id: 'paper', label: 'Paper' },
+  { id: 'cream', label: 'Cream' },
+  { id: 'softBlue', label: 'Soft blue' },
+  { id: 'ink', label: 'Ink' }
+]
 
 export interface Palette {
   paper: string
@@ -30,6 +38,24 @@ export const PALETTES: Record<ThemeId, Palette> = {
     line: '#2F2820',
     soft: '#241E17',
     gold: '#C9A75A'
+  },
+  cream: {
+    paper: '#F7EED3',
+    card: '#FBF5E3',
+    ink: '#2A2316',
+    muted: '#6B604B',
+    line: '#E6DABA',
+    soft: '#F0E5C6',
+    gold: '#8F6F22'
+  },
+  softBlue: {
+    paper: '#E4ECF4',
+    card: '#F0F4F9',
+    ink: '#1D2430',
+    muted: '#56606E',
+    line: '#CAD5E2',
+    soft: '#D8E2ED',
+    gold: '#86681F'
   }
 }
 

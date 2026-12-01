@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { getByRole, within } from '@testing-library/dom'
 import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
+import readScreenSource from './screens/ReadScreen.vue?raw'
 import { api, type ChapterPayload } from './services/api'
 import { readingPlanDb } from './services/db'
 import * as db from './services/db'
@@ -176,6 +178,60 @@ describe('Reduce motion', () => {
     await flushPromises()
     expect(option('Always on').getAttribute('aria-checked')).toBe('true')
     expect(root.dataset.motion).toBe('reduce')
+  })
+})
+
+describe('reading comfort', () => {
+  it('applies each appearance choice and keeps Scripture left-aligned at every reader text size and spacing', async () => {
+    const themes = [
+      { name: 'Paper', background: '#F6F2EA' },
+      { name: 'Cream', background: '#F7EED3' },
+      { name: 'Soft blue', background: '#E4ECF4' },
+      { name: 'Ink', background: '#171310' }
+    ]
+    vi.mocked(api.chapter).mockResolvedValue({
+      ...passage(1), verses: [
+        { n: 1, text: 'In the beginning, God created the heavens and the earth.', segments: [], notes: [], crossReferences: [] }
+      ]
+    })
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+    // Vitest stubs component CSS. Load the reader stylesheet to exercise the cascade.
+    const source = new DOMParser().parseFromString(readScreenSource, 'text/html')
+    const style = document.createElement('style')
+    style.textContent = source.querySelector('style[scoped]')!.textContent
+    document.head.append(style)
+    try {
+      const app = await startApp('/settings')
+      document.body.append(app.element)
+      const themeButton = (name: string) => getByRole(app.element as HTMLElement, 'button', { name })
+      expect(themeButton('Paper').getAttribute('aria-pressed')).toBe('true')
+
+      for (const { name, background } of themes) {
+        themeButton(name).click()
+        await nextTick()
+        for (const choice of themes) {
+          expect(themeButton(choice.name).getAttribute('aria-pressed')).toBe(String(choice.name === name))
+        }
+        expect(document.documentElement.style.getPropertyValue('--paper')).toBe(background)
+
+        await router.push('/read')
+        await flushPromises()
+        const prose = app.get('[data-selection-text]').element
+        expect(prose.textContent).toContain('In the beginning')
+        for (let percent = 90; percent <= 140; percent += 5) {
+          for (const extraSpacing of [false, true]) {
+            useSettings().$patch({ textScale: percent / 100, extraSpacing })
+            await nextTick()
+            expect(getComputedStyle(prose).textAlign, `${name}, ${percent}%, extra spacing ${extraSpacing}`).toBe('left')
+          }
+        }
+        await router.push('/settings')
+        await flushPromises()
+      }
+    } finally {
+      style.remove()
+    }
   })
 })
 

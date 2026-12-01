@@ -110,6 +110,13 @@ describe('account-synced reader contracts', () => {
     assert.deepEqual(parseUserPreferences(older), older)
   })
 
+  it('preserves cream and soft blue in the synced preferences envelope', () => {
+    for (const theme of ['cream', 'softBlue']) {
+      const value = { preferences: { theme, extraSpacing: true }, updated_at: 100 }
+      assert.deepEqual(parseUserPreferences(value), value)
+    }
+  })
+
   it('accepts inclusive finite text-scale bounds without rounding values', () => {
     for (const textScale of [0.9, 1, 1.125, 1.4]) {
       assert.deepEqual(parsePreferences({ textScale }), { textScale })
