@@ -11,6 +11,10 @@ const validCases = [
   ['numeric angle brackets', '&#60;Word&#x3E;', '<Word>'],
   ['numeric angle brackets in an ordinary word', '<w>&#60;Word&#62;</w>', '<Word>'],
   ['escaped numeric reference in an ordinary word', '<w>&#38;#87;ord</w>', '&#87;ord'],
+  ['numeric ampersands before known entity names in an ordinary word',
+    '<w>&#38;quot;Tag&#38;quot;</w>', '&quot;Tag&quot;'],
+  ['numeric ampersand before an unknown entity name in an ordinary word',
+    '<w>A&#38;copy;B</w>', 'A&copy;B'],
   ['mixed named and numeric references inside formatting',
     '<q><w>&#8220;<hi>Light</hi>&#x201D;</w></q> &amp; life', '“Light” & life'],
   ['private-use text in an ordinary word', '<w>&#057344;0&#xE000;</w>', '\uE0000\uE000'],
@@ -47,6 +51,17 @@ for (const [name, readText] of readers) {
 describe('numeric XML references in structured verse markup', () => {
   it('preserves existing nested named-entity decoding in ordinary words', () => {
     assert.equal(parseVerseMarkup('<w>&amp;quot;Tag&amp;quot;</w>').text, '"Tag"')
+  })
+
+  it('preserves the inline note segment inside an ordinary word', () => {
+    const parsed = parseVerseMarkup('<w>Word<div class="sword-note">Footnote</div></w>')
+
+    assert.equal(parsed.text, 'Word')
+    assert.deepEqual(parsed.notes, [{ label: 'a', text: 'Footnote' }])
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: 'Word' },
+      { kind: 'note', label: 'a', text: 'Footnote' }
+    ])
   })
 
   it('keeps numeric private-use characters beside genuine notes and words as text', () => {
