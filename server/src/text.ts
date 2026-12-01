@@ -200,6 +200,108 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   }
 }
 
+type GenevaMarker = { label: string; start: number; end: number }
+type GenevaExplanation = GenevaMarker & { startsWithCapital: boolean }
+type GenevaMatch = {
+  explanation: GenevaExplanation
+  previous: GenevaMatch | undefined
+  count: number
+  capitalCount: number
+}
+
+const GENEVA_SENTENCE_END = /[.!?]["'”’)\]]*(?=\s|$)/g
+
+function genevaReferences(quote: string): GenevaMarker[] {
+  // Complete outer brace expressions are literal. An incomplete outer brace
+  // can still contain a valid reference later in the quotation.
+  const open: number[] = []
+  const pairs: Array<[start: number, end: number]> = []
+  for (const { 0: brace, index } of quote.matchAll(/[{}]/g)) {
+    if (brace === '{') open.push(index)
+    else if (open.length > 0) pairs.push([open.pop()!, index + 1])
+  }
+
+  const sentenceEnds = quote.matchAll(GENEVA_SENTENCE_END)
+  let nextSentenceEnd = sentenceEnds.next()
+  let sentence = 0
+  let enclosingEnd = -1
+  const references: Array<GenevaMarker & { sentence: number }> = []
+  const referenceSentences = new Map<string, Set<number>>()
+  for (const [start, end] of pairs.sort((a, b) => a[0] - b[0])) {
+    if (start < enclosingEnd) continue
+    enclosingEnd = end
+    if (quote[start - 1] === '{' || quote[start - 1] === '}' || quote[end] === '}') continue
+    const label = /^\{([a-z]|\d+)\}$/.exec(quote.slice(start, end))?.[1]
+    if (!label) continue
+
+    while (!nextSentenceEnd.done && nextSentenceEnd.value.index < start) {
+      sentence++
+      nextSentenceEnd = sentenceEnds.next()
+    }
+    references.push({ label, start, end, sentence })
+    // Geneva puts references before the words they annotate. When the same
+    // token stands alone in another sentence, preserve that occurrence as prose.
+    if (/^\s*[\p{L}\p{N}]/u.test(quote.slice(end))) {
+      let sentences = referenceSentences.get(label)
+      if (!sentences) referenceSentences.set(label, (sentences = new Set()))
+      sentences.add(sentence)
+    }
+  }
+
+  return references.filter(({ label, sentence }) => referenceSentences.get(label)?.has(sentence) ?? true)
+}
+
+function betterGenevaMatch(candidate: GenevaMatch, current: GenevaMatch | undefined): boolean {
+  if (!current) return true
+  if (candidate.count !== current.count) return candidate.count > current.count
+  return candidate.capitalCount > current.capitalCount
+}
+
+function genevaExplanationLabels(references: GenevaMarker[], explanations: GenevaExplanation[]): GenevaMarker[] {
+  const order = new Map<string, number>()
+  for (const { label } of references) {
+    if (!order.has(label)) order.set(label, order.size)
+  }
+
+  // Find the longest sequence of explanations in quotation order. A duplicate
+  // can be literal prose, especially if the words after it continue a sentence.
+  const matches: Array<GenevaMatch | undefined> = []
+  const candidates = new Map<string, GenevaExplanation[]>()
+  let best: GenevaMatch | undefined
+  for (const explanation of explanations) {
+    const rank = order.get(explanation.label)
+    if (rank === undefined) continue
+    let sameLabel = candidates.get(explanation.label)
+    if (!sameLabel) candidates.set(explanation.label, (sameLabel = []))
+    sameLabel.push(explanation)
+
+    let previous: GenevaMatch | undefined
+    for (let i = 0; i < rank; i++) {
+      const match = matches[i]
+      if (match && betterGenevaMatch(match, previous)) previous = match
+    }
+    const match = {
+      explanation,
+      previous,
+      count: (previous?.count ?? 0) + 1,
+      capitalCount: (previous?.capitalCount ?? 0) + Number(explanation.startsWithCapital)
+    }
+    if (betterGenevaMatch(match, matches[rank])) matches[rank] = match
+    if (betterGenevaMatch(match, best)) best = match
+  }
+
+  const paired = new Map<string, GenevaMarker>()
+  for (let match = best; match; match = match.previous) {
+    paired.set(match.explanation.label, match.explanation)
+  }
+  // Use reference order to resolve duplicates, while accepting a unique
+  // explanation even when the module lists its notes out of order.
+  for (const [label, occurrences] of candidates) {
+    if (occurrences.length === 1) paired.set(label, occurrences[0])
+  }
+  return Array.from(paired.values()).sort((a, b) => a.start - b.start)
+}
+
 /** Parse commentary while keeping module-specific conventions out of Scripture text. */
 export function parseCommentaryMarkup(raw: string, module: string): ParsedVerse {
   if (module.toLowerCase() !== 'geneva') return parseVerseMarkup(raw)
@@ -222,51 +324,35 @@ export function parseCommentaryMarkup(raw: string, module: string): ParsedVerse 
     // Encoded closing quotes keep their width but read as quote characters.
     .replace(/&(?:quot|apos|rdquo|rsquo|#0*(?:34|39|8217|8221)|#x0*(?:22|27|2019|201d));/gi, (entity) => '"'.repeat(entity.length))
   if (breaks.length === 0) return parseVerseMarkup(raw)
-  // Prefer the first break that is directly followed by an explanation label.
-  const [quoteEnd, bodyStart] = breaks.find(([, end]) => /^\s*\(([a-z]|\d+)\)(?=\s)/.test(visible.slice(end))) ?? breaks[0]
 
-  type Span = [start: number, end: number]
-  const noteLabels = new Map<string, Span>()
-  const body = visible.slice(bodyStart)
-  // A label starts an explanation at the start of the body, after a break, or
-  // after a sentence. Later prose may repeat a label that has already been used.
-  for (const match of body.matchAll(/(?:^|\n|[.!?]["'”’)\]]*(?=\s))\s*(\(([a-z]|\d+)\))(?=\s)/g)) {
+  const explanations: GenevaExplanation[] = []
+  for (const match of visible.matchAll(/(?:\n|[.!?]["'”’)\]]*(?=\s))\s*(\(([a-z]|\d+)\))(?=\s)/g)) {
     const [prefixAndMarker, marker, label] = match
-    if (noteLabels.has(label)) continue
-    const end = bodyStart + match.index + prefixAndMarker.length
-    noteLabels.set(label, [end - marker.length, end])
+    const end = match.index + prefixAndMarker.length
+    const startsWithCapital = /^\s+["'“‘([]*\p{Lu}/u.test(visible.slice(end))
+    explanations.push({ label, start: end - marker.length, end, startsWithCapital })
   }
 
-  const markers: Span[] = []
-  const pairedLabels = new Set<string>()
-  const quote = visible.slice(0, quoteEnd)
-  // Match braces with a stack so an unmatched opening brace does not hide later pairs.
-  const open: number[] = []
-  const pairs: Span[] = []
-  for (const { 0: brace, index } of quote.matchAll(/[{}]/g)) {
-    if (brace === '{') open.push(index)
-    else if (open.length > 0) pairs.push([open.pop()!, index + 1])
-  }
-  pairs.sort((a, b) => a[0] - b[0])
-  let enclosingEnd = -1
-  for (const [start, end] of pairs) {
-    if (start < enclosingEnd) continue
-    enclosingEnd = end
-    if (quote[start - 1] === '{' || quote[start - 1] === '}' || quote[end] === '}') continue
-    const label = /^\{([a-z]|\d+)\}$/.exec(quote.slice(start, end))?.[1]
-    // Only the first reference to a label is its marker; later copies are prose.
-    if (label && noteLabels.has(label) && !pairedLabels.has(label)) {
-      markers.push([start, end])
-      pairedLabels.add(label)
-    }
-  }
-  for (const [label, span] of noteLabels) {
-    if (pairedLabels.has(label)) markers.push(span)
+  let markers: GenevaMarker[] = []
+  let pairCount = 0
+  let startsWithExplanation = false
+  for (const [quoteEnd, bodyStart] of breaks) {
+    const references = genevaReferences(visible.slice(0, quoteEnd))
+    const labels = genevaExplanationLabels(references, explanations.filter(({ start }) => start >= bodyStart))
+    if (labels.length === 0 || labels.length < pairCount) continue
+    const direct = !/\S/.test(visible.slice(bodyStart, labels[0].start))
+    // An internal break can precede a literal label. Prefer the boundary with
+    // the most distinct pairs, then one followed directly by an explanation.
+    if (labels.length === pairCount && (!direct || startsWithExplanation)) continue
+    const paired = new Set(labels.map(({ label }) => label))
+    markers = references.filter(({ label }) => paired.has(label)).concat(labels)
+    pairCount = labels.length
+    startsWithExplanation = direct
   }
 
   let cleaned = ''
   let offset = 0
-  for (const [start, end] of markers) {
+  for (const { start, end } of markers) {
     cleaned += raw.slice(offset, start)
     offset = end
   }
