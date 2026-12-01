@@ -11,7 +11,7 @@ import { useSemanticIndex } from '../stores/semanticIndex'
 import { useTtsProvider } from '../stores/ttsProvider'
 import { useReadAloud } from '../composables/useReadAloud'
 import { useSttProvider } from '../stores/sttProvider'
-import { ACCENTS } from '../theme'
+import { ACCENTS, THEMES } from '../theme'
 import {
   exportAll,
   legacyImportComplete,
@@ -842,22 +842,23 @@ async function rebuildSemanticIndex(): Promise<void> {
               Theme
             </div>
             <div class="row-sub">
-              Paper for daylight, ink for evenings
+              Paper for daylight, ink for evenings, cream or soft blue for a gentler tint
             </div>
           </div>
           <div class="spacer" />
           <div class="segmented">
             <button
-              v-for="t in (['paper', 'ink'] as const)"
-              :key="t"
+              v-for="t in THEMES"
+              :key="t.id"
               class="seg"
+              :aria-pressed="settings.theme === t.id"
               :style="{
-                background: settings.theme === t ? 'var(--accent)' : 'transparent',
-                color: settings.theme === t ? 'var(--on-accent)' : 'var(--muted)'
+                background: settings.theme === t.id ? 'var(--accent)' : 'transparent',
+                color: settings.theme === t.id ? 'var(--on-accent)' : 'var(--muted)'
               }"
-              @click="settings.setTheme(t)"
+              @click="settings.setTheme(t.id)"
             >
-              {{ t === 'paper' ? 'Paper' : 'Ink' }}
+              {{ t.label }}
             </button>
           </div>
         </div>
