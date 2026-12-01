@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from 'vue'
 import { api, ApiError, type TtsConfig, type TtsTier } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
-import { splitSpeechText } from '../utils/speechChunks'
+import { speechWordAt, splitSpeechText } from '../utils/speechChunks'
 
 export interface SpokenVerse {
   n: number
@@ -549,16 +549,19 @@ export function createReadAloudController(
         let start = Math.floor(event.charIndex)
         if (!Number.isFinite(start) || start < 0 || start >= text.length) return
         while (start < text.length && /\s/.test(text[start]!)) start += 1
-        const reported = event.charLength && event.charLength > 0
+        const reported = event.charLength && Number.isFinite(event.charLength) && event.charLength > 0
           ? text.slice(start, start + event.charLength).trim()
           : ''
-        const spoken = reported || (/^\S+/.exec(text.slice(start))?.[0] ?? '')
-        if (!spoken) return
+        const word = reported ? { index: start, segment: reported } : speechWordAt(text, start)
+        if (!word) {
+          currentWord.value = null
+          return
+        }
         currentWord.value = {
           verse,
-          start: offset + start,
-          end: offset + start + spoken.length,
-          text: spoken
+          start: offset + word.index,
+          end: offset + word.index + word.segment.length,
+          text: word.segment
         }
       }
       utterance.onend = () => finish()

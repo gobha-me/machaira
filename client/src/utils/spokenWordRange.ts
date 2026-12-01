@@ -10,6 +10,12 @@ export interface SpokenWordLocation {
   text: string
 }
 
+export interface SpokenWordFragment {
+  before: string
+  word: string
+  after: string
+}
+
 interface HighlightRegistry {
   set(name: string, highlight: unknown): unknown
   delete(name: string): boolean
@@ -30,28 +36,16 @@ function occurrenceBefore(haystack: string, needle: string, end: number): number
 }
 
 /**
- * Locate the spoken word inside a rendered verse. Rendered prose can differ from the
+ * Locate the spoken word inside rendered verse text. Rendered prose can differ from the
  * engine text (footnote markers, segment joins), so the word is matched by its
- * occurrence count rather than a raw character offset. Footnote markers are skipped.
+ * occurrence count rather than a raw character offset.
  */
-export function spokenWordRange(root: Element, word: SpokenWordLocation): Range | null {
+export function spokenWordOffsets(flat: string, word: SpokenWordLocation): { start: number; end: number } | null {
   const spoken = word.text.trim()
   if (!spoken) return null
   const occurrence = occurrenceBefore(normalize(word.verseText), spoken, word.start)
 
-  const doc = root.ownerDocument
-  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */)
-  const nodes: Text[] = []
-  const starts: number[] = []
-  let flat = ''
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement?.closest('[data-selection-ignore]')) continue
-    const text = node as Text
-    nodes.push(text)
-    starts.push(flat.length)
-    flat += text.data
-  }
-  // Map each normalized character back to its position in the flat DOM text.
+  // Map each normalized character back to its position in the rendered text.
   let normalized = ''
   const positions: number[] = []
   let pendingSpace = false
@@ -72,6 +66,24 @@ export function spokenWordRange(root: Element, word: SpokenWordLocation): Range 
   let at = normalized.indexOf(spoken)
   for (let seen = 0; at >= 0 && seen < occurrence; seen += 1) at = normalized.indexOf(spoken, at + 1)
   if (at < 0) return null
+  return { start: positions[at]!, end: positions[at + spoken.length - 1]! + 1 }
+}
+
+export function spokenWordRange(root: Element, word: SpokenWordLocation): Range | null {
+  const doc = root.ownerDocument
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */)
+  const nodes: Text[] = []
+  const starts: number[] = []
+  let flat = ''
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest('[data-selection-ignore]')) continue
+    const text = node as Text
+    nodes.push(text)
+    starts.push(flat.length)
+    flat += text.data
+  }
+  const offsets = spokenWordOffsets(flat, word)
+  if (!offsets) return null
 
   // A start lies before a node's last character; an end lies after its first.
   const locate = (flatIndex: number, isEnd: boolean): [Text, number] | null => {
@@ -84,8 +96,8 @@ export function spokenWordRange(root: Element, word: SpokenWordLocation): Range 
     }
     return null
   }
-  const startPoint = locate(positions[at]!, false)
-  const endPoint = locate(positions[at + spoken.length - 1]! + 1, true)
+  const startPoint = locate(offsets.start, false)
+  const endPoint = locate(offsets.end, true)
   if (!startPoint || !endPoint) return null
   const range = doc.createRange()
   range.setStart(startPoint[0], startPoint[1])
@@ -94,16 +106,15 @@ export function spokenWordRange(root: Element, word: SpokenWordLocation): Range 
 }
 
 /**
- * Paint (or clear, with null) the spoken-word highlight. Uses the CSS Custom Highlight
- * API so the prose DOM, selection and word buttons are untouched. Returns false when
- * the browser lacks the API; follow-along then remains verse-level.
+ * Use the CSS Custom Highlight API when available to paint without splitting text nodes.
  */
-export function paintSpokenWord(range: Range | null): boolean {
+export function createSpokenWordPainter(): ((range: Range | null) => void) | null {
   const css = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS
   const Highlight = (globalThis as { Highlight?: HighlightConstructor }).Highlight
   const registry = css?.highlights
-  if (!registry || typeof Highlight !== 'function') return false
-  if (range) registry.set(SPOKEN_WORD_HIGHLIGHT, new Highlight(range))
-  else registry.delete(SPOKEN_WORD_HIGHLIGHT)
-  return true
+  if (!registry || typeof Highlight !== 'function') return null
+  return (range) => {
+    if (range) registry.set(SPOKEN_WORD_HIGHLIGHT, new Highlight(range))
+    else registry.delete(SPOKEN_WORD_HIGHLIGHT)
+  }
 }
