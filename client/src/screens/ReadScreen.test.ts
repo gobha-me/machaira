@@ -81,6 +81,24 @@ function textAction(label: string) {
 }
 
 describe('translation picker labels', () => {
+  it('marks only the active translation as current after a switch', async () => {
+    const reader = useReader()
+    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', description: 'World English Bible', installed: true })
+    vi.spyOn(api, 'books').mockResolvedValue(reader.books)
+    vi.spyOn(api, 'chapter').mockResolvedValue({ ...reader.data!, module: 'WEB' })
+
+    const control = wrapper.get('[aria-controls="reader-translation-picker"]')
+    const currentOptions = () => wrapper.findAll('#reader-translation-picker button[aria-current="true"]')
+      .map((option) => option.attributes('title')?.split(' — ')[0])
+    await control.trigger('click')
+    expect(currentOptions()).toEqual(['KJV'])
+
+    await wrapper.get('#reader-translation-picker button[title="WEB — World English Bible"]').trigger('click')
+    await flushPromises()
+    await control.trigger('click')
+    expect(currentOptions()).toEqual(['WEB'])
+  })
+
   it('shows a friendly label with missing metadata and still selects the original module ID', async () => {
     const module = { ...pathologicalModule, name: 'enggnv1599eb', description: '', abbreviation: '', installed: true }
     useLibrary().modules = [module]
@@ -487,6 +505,28 @@ describe('read-aloud listening bar', () => {
     expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
     expect(wrapper.get('button.play').attributes('aria-label')).toBe('Replay chapter')
     expect(audios[0]!.play).toHaveBeenCalledTimes(3) // unlock and two verses
+  })
+
+  it('keeps selection, saved highlight, and read-aloud markers on the same verse', async () => {
+    await configureLocalAudio()
+    vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    const reader = useReader()
+    reader.highlights = { 'KJV/John/1/1': '#ffcc00' }
+    await wrapper.get('.verse[data-verse="1"] .vnum').trigger('click')
+    const first = wrapper.get('.verse[data-verse="1"]')
+    const second = wrapper.get('.verse[data-verse="2"]')
+    expect(first.classes()).toEqual(expect.arrayContaining(['is-highlighted', 'is-selected']))
+    expect(first.classes()).not.toContain('is-reading')
+
+    await wrapper.get('button.listen').trigger('click')
+    await flushPromises()
+    expect(first.classes()).toEqual(expect.arrayContaining(['is-highlighted', 'is-selected', 'is-reading']))
+    expect(second.classes()).toEqual(['verse'])
+
+    useSettings().followAlong = false
+    await flushPromises()
+    expect(first.classes()).toEqual(expect.arrayContaining(['is-highlighted', 'is-selected']))
+    expect(first.classes()).not.toContain('is-reading')
   })
 
   it('shows chapter counts and a spinner before audio, then timeout and Retry, then pause after playback starts', async () => {
