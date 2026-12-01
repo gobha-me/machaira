@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
 import ReadScreen from './ReadScreen.vue'
 import { parseVerseMarkup } from '../../../server/src/text'
+import { lsvPoetryVerse } from '../../../server/test/fixtures/verse-markup'
 import { useLibrary } from '../stores/library'
 import { useReader } from '../stores/reader'
 import { useSettings } from '../stores/settings'
@@ -538,6 +539,24 @@ describe('read-aloud listening bar', () => {
 })
 
 describe('reader verse spacing', () => {
+  it('renders the LSV Psalm 23 poetry marker as a line break between the two lines', async () => {
+    const reader = useReader()
+    reader.moduleName = 'LSV'
+    reader.book = 'Ps'
+    reader.chapter = 23
+    reader.data = {
+      module: 'LSV', book: 'Ps', bookName: 'Psalms', chapter: 23,
+      verses: [{ n: 2, ...parseVerseMarkup(lsvPoetryVerse.markup) }]
+    }
+    await flushPromises()
+
+    const prose = wrapper.get('[data-verse="2"] [data-selection-text]').element.cloneNode(true) as HTMLElement
+    const breaks = prose.querySelectorAll('br')
+    expect(breaks).toHaveLength(1)
+    breaks[0]!.replaceWith('\n')
+    expect(prose.textContent).toBe(lsvPoetryVerse.lines.join('\n'))
+  })
+
   it.each([
     [true, true], [true, false], [false, true], [false, false]
   ])('preserves quotes and brackets with Strong’s=%s and footnotes=%s', async (strongs, footnotes) => {

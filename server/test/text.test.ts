@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { parseVerseMarkup, stripMarkup } from '../src/text.ts'
-import { spacingCases } from './fixtures/verse-markup.ts'
+import { lsvPoetryVerse, spacingCases } from './fixtures/verse-markup.ts'
 import { parseDisplayTargets, parseOsisTargets } from '../src/scripture-reference.ts'
 
 describe('SWORD verse markup', () => {
@@ -12,6 +12,30 @@ describe('SWORD verse markup', () => {
       assert.equal(parseVerseMarkup(markup).text, expected, 'reading text')
     })
   }
+
+  it('preserves LSV poetry lineation in segments and flattens it for plain text', () => {
+    const { markup, lines } = lsvPoetryVerse
+    const parsed = parseVerseMarkup(markup)
+
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: lines[0] },
+      { kind: 'text', text: '\n' },
+      { kind: 'text', text: lines[1] }
+    ])
+    assert.equal(parsed.text, lines.join(' '))
+    assert.equal(stripMarkup(markup), lines.join(' '))
+  })
+
+  it('collapses repeated poetry markers and keeps a tagged word at the start of a new line', () => {
+    const { text, segments } = parseVerseMarkup('|| First line. || || <w lemma="strong:H4325">Water</w> ||')
+
+    assert.equal(text, 'First line. Water')
+    assert.deepEqual(segments, [
+      { kind: 'text', text: 'First line.' },
+      { kind: 'text', text: '\n' },
+      { kind: 'word', text: 'Water', strongs: ['H4325'] }
+    ])
+  })
 
   it('detects actual rendered Strong’s attributes without treating all word wrappers as tagged', () => {
     // The native binding rewrites OSIS lemma= to class= (including KJV). Both carry
