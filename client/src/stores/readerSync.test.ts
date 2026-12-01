@@ -60,6 +60,30 @@ afterEach(() => {
 })
 
 describe('account reader sync', () => {
+  it('restores cream and soft blue from separate member caches when accounts switch', async () => {
+    const { settings } = await login('first')
+    settings.setTheme('cream')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ theme: 'cream' })
+    }))
+
+    await login('second')
+    expect(settings.theme).toBe('paper')
+    settings.setTheme('softBlue')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ theme: 'softBlue' })
+    }))
+
+    settings.activateUser(null)
+    expect(settings.theme).toBe('paper')
+    await login('first')
+    expect(settings.theme).toBe('cream')
+    await login('second')
+    expect(settings.theme).toBe('softBlue')
+  })
+
   it('restores the newest server translation, chapter and settings in a second browser', async () => {
     let remoteCursor: ReadingCursor | null = null
     let remotePreferences: UserPreferences | null = null
