@@ -39,6 +39,22 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
       assert.deepEqual((await put(ownerCookie, { ...changed, updated_at: 102 })).json(), { ...changed, updated_at: 102 })
       assert.deepEqual((await app.inject({ url, headers: { cookie: memberCookie } })).json(), { ...changed, updated_at: 101 })
     }
+
+    const url = '/api/me/preferences'
+    const accountTints = [
+      { cookie: ownerCookie, saved: { preferences: { theme: 'cream' }, updated_at: 103 } },
+      { cookie: memberCookie, saved: { preferences: { theme: 'softBlue' }, updated_at: 103 } }
+    ]
+    for (const { cookie, saved } of accountTints) {
+      const response = await app.inject({ method: 'PUT', url, headers: { cookie }, payload: saved })
+      assert.equal(response.statusCode, 200)
+      assert.deepEqual(response.json(), saved)
+    }
+    for (const { cookie, saved } of accountTints) {
+      const response = await app.inject({ url, headers: { cookie } })
+      assert.equal(response.statusCode, 200)
+      assert.deepEqual(response.json(), saved)
+    }
   } finally { await app.close() }
 })
 
