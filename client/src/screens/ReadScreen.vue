@@ -17,6 +17,7 @@ import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
 import { segLead } from '../utils/text'
+import { paintSpokenWord, spokenWordRange } from '../utils/spokenWordRange'
 import PassageActions from '../components/PassageActions.vue'
 import TextSelectionActions from '../components/TextSelectionActions.vue'
 import StrongsCard from '../components/StrongsCard.vue'
@@ -118,6 +119,7 @@ const {
   preparationTarget,
   preparationProgress,
   currentVerse: spokenVerse,
+  currentWord: spokenWord,
   completed: listeningComplete,
   error: listeningError,
   notice: listeningNotice,
@@ -153,6 +155,24 @@ function verseBg(n: number): string {
   }
   return baseVerseBg(n)
 }
+
+// Word-level follow-along when the engine reports word timings (browser speech boundary
+// events). Without timings, or without CSS highlights, the verse highlight above remains.
+watch(
+  () => [spokenWord.value, settings.followAlong] as const,
+  async ([word, follow]) => {
+    if (!word || !follow) {
+      paintSpokenWord(null)
+      return
+    }
+    await nextTick()
+    if (spokenWord.value !== word) return
+    const prose = selectionRoot.value?.querySelector(`[data-verse="${word.verse}"] [data-selection-text]`)
+    const verseText = reader.data?.verses.find((v) => v.n === word.verse)?.text ?? ''
+    paintSpokenWord(prose ? spokenWordRange(prose, { verseText, start: word.start, text: word.text }) : null)
+  }
+)
+onBeforeUnmount(() => paintSpokenWord(null))
 
 // Footnotes pulled out of each verse, collected under the chapter (keyed by verse+label).
 const chapterNotes = computed(() => {
