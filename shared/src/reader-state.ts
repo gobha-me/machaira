@@ -7,7 +7,8 @@ export interface ReadingCursor {
 }
 
 export interface ReaderPreferences {
-  theme: 'paper' | 'ink'
+  /** `cream` and `softBlue` are light reading-comfort tints; `paper` and `ink` are the base themes. */
+  theme: 'paper' | 'ink' | 'cream' | 'softBlue'
   accent: string
   textScale: number
   extraSpacing: boolean
@@ -53,7 +54,7 @@ export function parsePreferences(value: unknown): Partial<ReaderPreferences> | n
   if (!record(value)) return null
   const result: Record<string, unknown> = {}
   const validators: Record<keyof ReaderPreferences, (input: unknown) => boolean> = {
-    theme: (input) => input === 'paper' || input === 'ink',
+    theme: (input) => input === 'paper' || input === 'ink' || input === 'cream' || input === 'softBlue',
     accent: (input) => typeof input === 'string' && (input === '' || /^#[0-9a-fA-F]{6}$/.test(input)),
     textScale: (input) => typeof input === 'number' && Number.isFinite(input) && input >= 0.9 && input <= 1.4,
     extraSpacing: (input) => typeof input === 'boolean',
