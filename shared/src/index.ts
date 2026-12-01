@@ -165,14 +165,17 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+const WORD_CHARACTER = /[\p{L}\p{N}_]/u
 const DISPLAY_BOOKS = bookReferenceNames().map(escapeRegex).join('|')
+// An attached verse ("4:2") ends the range. With spaces on both sides of the colon,
+// a recognized numbered book and chapter can start a separate reference ("4 : 2 John 1").
+const DISPLAY_RANGE_ENDPOINT =
+  `(?:\\s*:|\\s+:\\s+(?!(?:${DISPLAY_BOOKS})\\s+\\d+(?!${WORD_CHARACTER.source})))` +
+  `(\\d+)(?!${WORD_CHARACTER.source})`
 const DISPLAY_REFERENCE = new RegExp(
-  // Group 5 captures a cross-chapter endpoint verse ("4:2" or "4 : 2") so the whole unsupported
-  // range is consumed; a colon followed by whitespace ("4: 2") is ordinary punctuation instead.
-  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+)(?:(?:\\s+:\\s*|:)(\\d+))?)?)?`,
+  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+)(?:${DISPLAY_RANGE_ENDPOINT})?)?)?`,
   'giu'
 )
-const WORD_CHARACTER = /[\p{L}\p{N}_]/u
 
 /** Find explicit display references while retaining their exact source spans for rendering. */
 export function findDisplayReferences(value: string): ScriptureReferenceMatch[] {
