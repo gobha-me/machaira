@@ -98,6 +98,18 @@ describe('account-synced reader contracts', () => {
     }
   })
 
+  it('round-trips each motion preference and rejects invalid values without breaking older preferences', () => {
+    for (const reduceMotion of ['system', 'on', 'off']) {
+      const saved = { preferences: { reduceMotion }, updated_at: 42 }
+      assert.deepEqual(parseUserPreferences(saved), saved)
+    }
+    for (const reduceMotion of [undefined, null, false, 1, '', 'ON', 'auto', {}]) {
+      assert.equal(parsePreferences({ theme: 'paper', reduceMotion }), null)
+    }
+    const older = { preferences: { theme: 'paper' }, updated_at: 42 }
+    assert.deepEqual(parseUserPreferences(older), older)
+  })
+
   it('preserves cream and soft blue in the synced preferences envelope', () => {
     for (const theme of ['cream', 'softBlue']) {
       const value = { preferences: { theme, extraSpacing: true }, updated_at: 100 }

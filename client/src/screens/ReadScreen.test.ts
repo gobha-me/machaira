@@ -460,6 +460,25 @@ describe('read-aloud listening bar', () => {
     expect(signals.every((signal) => signal.aborted)).toBe(true)
   })
 
+  it('shows a static, text-labelled indicator while preparing audio in reduced motion', async () => {
+    await configureLocalAudio()
+    vi.spyOn(api, 'ttsSpeech').mockImplementation(() => new Promise<Blob>(() => {}))
+    useSettings().setReduceMotion('on')
+    await wrapper.get('button.listen').trigger('click')
+
+    const control = wrapper.get('button.play')
+    expect(control.attributes('aria-label')).toBe('Preparing audio')
+    expect(control.attributes('aria-busy')).toBe('true')
+    expect(control.get('.listen-spinner').classes()).toContain('static')
+    expect(control.text()).toBe('Preparing audio…')
+
+    useSettings().setReduceMotion('off')
+    await flushPromises()
+    expect(control.get('.listen-spinner').classes()).not.toContain('static')
+    expect(control.text()).toBe('')
+    await wrapper.get('[aria-label="Close read-aloud"]').trigger('click')
+  })
+
   it('moves the verse highlight with audio and stops at chapter end', async () => {
     const audios: ListeningAudio[] = []
     await configureLocalAudio()

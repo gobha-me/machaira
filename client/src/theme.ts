@@ -70,6 +70,26 @@ export const TEXT_SCALE_MIN = 0.9
 export const TEXT_SCALE_MAX = 1.4
 export const TEXT_SCALE_STEP = 0.05
 
+// Themes whose display redraws slowly (e-ink) and so reduce motion unless the member opts out.
+// The E-ink theme (#255) joins this set when it lands; current themes keep motion by default.
+const MOTION_REDUCING_THEMES: ReadonlySet<string> = new Set(['eink'])
+
+export type ReduceMotion = 'system' | 'on' | 'off'
+
+// Reduce motion choices offered in Settings → Appearance.
+export const REDUCE_MOTION_OPTIONS: readonly { value: ReduceMotion; label: string }[] = [
+  { value: 'system', label: 'Follow device' },
+  { value: 'on', label: 'Always on' },
+  { value: 'off', label: 'Always off' }
+]
+
+/** Resolve the Reduce motion preference: 'on'/'off' win; 'system' follows the theme, then the OS. */
+export function motionReduced(setting: ReduceMotion, theme: string, osPrefersReduced: boolean): boolean {
+  if (setting === 'on') return true
+  if (setting === 'off') return false
+  return MOTION_REDUCING_THEMES.has(theme) || osPrefersReduced
+}
+
 // Foreground used on accent-filled buttons in the prototype.
 export const ON_ACCENT = '#FBF7EF'
 
