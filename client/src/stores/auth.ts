@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { api, onUnauthorized, type AuthUser } from '../services/api'
+import { api, invalidateAccountRequests, onPasswordChangeRequired, onUnauthorized, type AuthUser } from '../services/api'
 
 type AuthState = 'loading' | 'error' | 'bootstrap' | 'anonymous' | 'authenticated'
 
@@ -20,6 +20,16 @@ export const useAuth = defineStore('auth', {
       onUnauthorized(() => {
         this.user = null
         this.state = 'anonymous'
+      })
+      onPasswordChangeRequired(async () => {
+        const user = this.user
+        const status = await api.authStatus().catch(() => null)
+        if (this.user !== user || status?.state !== 'authenticated' || !status.user.mustChangePassword) return
+        // Keep an in-flight password submission associated with the same user.
+        if (user?.id === status.user.id && user.mustChangePassword) return
+        invalidateAccountRequests()
+        this.user = status.user
+        this.state = 'authenticated'
       })
       try {
         const status = await api.authStatus()

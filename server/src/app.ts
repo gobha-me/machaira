@@ -61,6 +61,7 @@ const PUBLIC_API_PATHS = new Set([
 
 const PASSWORD_CHANGE_API_PATHS = new Set([
   '/api/auth/status',
+  '/api/auth/login',
   '/api/auth/logout',
   '/api/auth/password',
   '/api/health'
