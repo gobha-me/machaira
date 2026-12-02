@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
+import { validModuleName } from '@machaira/scripture'
 import {
   ensureRepoConfig,
   refreshRepoConfig,
@@ -61,6 +62,7 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
 
   app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req, reply) => {
     if (req.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
+    if (!validModuleName(req.params.module)) return reply.code(400).send({ error: 'Invalid module' })
     await uninstallModule(req.params.module)
     return { ok: true }
   })
