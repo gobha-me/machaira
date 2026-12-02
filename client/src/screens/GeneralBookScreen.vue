@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useLibrary } from '../stores/library'
 import { useUi } from '../stores/ui'
 import { api, type GeneralBookEntry } from '../services/api'
 
 const route = useRoute()
-const router = useRouter()
 const library = useLibrary()
 const ui = useUi()
 
@@ -18,7 +17,7 @@ const textEl = ref<HTMLElement | null>(null)
 let generation = 0
 
 const moduleName = computed(() => (route.name === 'book' && typeof route.params.module === 'string' ? route.params.module : ''))
-const requestedEntry = computed(() => (typeof route.query.entry === 'string' ? route.query.entry : null))
+const requestedEntry = computed(() => (typeof route.query.entry === 'string' ? route.query.entry.trim() : null))
 const module = computed(() => library.installedGeneralBooks.find((candidate) => candidate.name === moduleName.value))
 const installed = computed(() => library.loaded && !!module.value)
 
@@ -71,8 +70,7 @@ watch(() => current.value?.key, () => { textEl.value?.scrollTo?.({ top: 0 }) })
 
 function goToEntry(key: string): void {
   if (!moduleName.value || key === current.value?.key) return
-  // Entry navigation belongs in Back/Forward history, like Bible chapter navigation.
-  void router.push({ name: 'book', params: { module: moduleName.value }, query: { entry: key } })
+  ui.openGeneralBook(moduleName.value, key)
 }
 
 function step(delta: number): void {
@@ -87,11 +85,6 @@ function pickBook(name: string): void {
 function entryLabel(entry: GeneralBookEntry): string {
   return `${'\u2003'.repeat(Math.min(entry.depth, 6))}${entry.title}`
 }
-
-function leave(): void {
-  if (window.history.state?.back) router.back()
-  else ui.go('library')
-}
 </script>
 
 <template>
@@ -101,7 +94,7 @@ function leave(): void {
         class="leave"
         type="button"
         aria-label="Close book"
-        @click="leave"
+        @click="ui.closeGeneralBook()"
       >
         ← <span class="leave-label">Close book</span>
       </button>

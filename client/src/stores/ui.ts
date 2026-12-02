@@ -28,7 +28,20 @@ export const useUi = defineStore('ui', () => {
   }
   function openGeneralBook(module: string, entry?: string): void {
     if (!router || !module) return
-    void router.push({ name: 'book', params: { module }, query: entry ? { entry } : {} })
+    // Keep entry and book changes in Back/Forward history while remembering
+    // how far Close book needs to go to reach the screen that opened it.
+    const previousSteps = router.options.history.state.bookHistorySteps
+    const bookHistorySteps = router.currentRoute.value.name !== 'book' ? 1
+      : typeof previousSteps === 'number' && previousSteps > 0 ? previousSteps + 1 : 0
+    void router.push({
+      name: 'book', params: { module }, query: entry ? { entry } : {}, state: { bookHistorySteps }
+    })
+  }
+  function closeGeneralBook(): void {
+    if (!router || router.currentRoute.value.name !== 'book') return
+    const steps = router.options.history.state.bookHistorySteps
+    if (typeof steps === 'number' && steps > 0) router.go(-steps)
+    else void router.replace({ name: 'library' })
   }
   function openSemanticSettings(): void {
     settingsSection.value = 'semantic-search'
@@ -38,5 +51,5 @@ export const useUi = defineStore('ui', () => {
     const query = phrase.trim()
     if (router && query) void router.push({ name: 'search', query: { related: query } })
   }
-  return { screen, settingsSection, go, openGeneralBook, openSemanticSettings, findRelated }
+  return { screen, settingsSection, go, openGeneralBook, closeGeneralBook, openSemanticSettings, findRelated }
 })

@@ -222,7 +222,7 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
           class="coverage-note"
           role="note"
         >
-          Only the writings listed here are available from your configured SWORD repositories. 1–3 Meqabyan and other remaining Ethiopian-canon books are not published there, so Sword does not offer a complete English Ethiopian canon.
+          1–3 Meqabyan are not published in your configured SWORD repositories. A complete English Ethiopian canon is unavailable from those sources.
         </p>
         <div
           v-if="!library.filteredModules.length"
