@@ -359,6 +359,64 @@ describe('authentication API', () => {
     assert.deepEqual(afterReset.json(), { user: resetUser })
     assert.deepEqual((await status(cookie(afterReset))).json(), { state: 'authenticated', user: resetUser })
   })
+
+  it('lets a member who must change the password sign in fresh on another device', async (t) => {
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+    })
+    t.after(() => app.close())
+
+    const owner = await app.inject({
+      method: 'POST', url: '/api/auth/bootstrap',
+      payload: { username: 'Owner', password: 'owner bootstrap password' }
+    })
+    assert.equal(owner.statusCode, 201)
+
+    const credentials = { username: 'Reader', password: 'temporary reader password' }
+    const created = await app.inject({
+      method: 'POST', url: '/api/users', headers: { cookie: cookie(owner) },
+      payload: { ...credentials, role: 'member' }
+    })
+    assert.equal(created.statusCode, 201)
+    const memberId = created.json().user.id as string
+    assert.ok(memberId)
+    const user = { id: memberId, username: credentials.username, role: 'member', mustChangePassword: true, setupCompleted: false }
+
+    const freshLogin = (payload: typeof credentials) => app.inject({ method: 'POST', url: '/api/auth/login', payload })
+    const deviceA = await freshLogin(credentials)
+    assert.equal(deviceA.statusCode, 200, 'device A should sign in with the temporary password')
+    const deviceACookie = cookie(deviceA)
+
+    const deviceB = await freshLogin(credentials)
+    assert.equal(deviceB.statusCode, 200, 'device B should sign in without a session cookie')
+    assert.deepEqual(deviceB.json(), { user })
+    const deviceBCookie = cookie(deviceB)
+    assert.notEqual(deviceBCookie, deviceACookie)
+
+    const blocked = await app.inject({ url: '/api/me/preferences', headers: { cookie: deviceBCookie } })
+    assert.equal(blocked.statusCode, 403)
+    assert.deepEqual(blocked.json(), { error: 'Password change required' })
+    for (const sessionCookie of [deviceBCookie, deviceACookie]) {
+      const status = await app.inject({ url: '/api/auth/status', headers: { cookie: sessionCookie } })
+      assert.equal(status.statusCode, 200)
+      assert.deepEqual(status.json(), { state: 'authenticated', user })
+    }
+
+    const wrongPassword = await freshLogin({ ...credentials, password: 'incorrect temporary password' })
+    assert.equal(wrongPassword.statusCode, 401)
+    assert.deepEqual(wrongPassword.json(), { error: 'Invalid username or password' })
+    assert.equal(wrongPassword.headers['set-cookie'], undefined)
+    const unknownUser = await freshLogin({ ...credentials, username: 'Unknown reader' })
+    assert.equal(unknownUser.statusCode, 401)
+    assert.deepEqual(unknownUser.json(), wrongPassword.json())
+    assert.equal(unknownUser.headers['set-cookie'], undefined)
+
+    const changed = await app.inject({
+      method: 'POST', url: '/api/auth/password', headers: { cookie: deviceBCookie },
+      payload: { currentPassword: credentials.password, newPassword: 'permanent reader password' }
+    })
+    assert.equal(changed.statusCode, 204)
+  })
 })
 
 describe('authentication storage', () => {
