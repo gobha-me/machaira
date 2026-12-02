@@ -30,8 +30,8 @@ const pending = new Map<string, PendingSave>()
 let generation = 0
 let activeLoad: Promise<void> | null = null
 let reloadRequested = false
-// Notes acknowledged by the server after the in-flight list request was sent.
-const createdDuringLoad = new Set<string>()
+// Keep acknowledgements in order so each list request can capture its starting position.
+const createdDuringLoad: string[] = []
 
 function cancelPending(): void {
   generation += 1
@@ -39,7 +39,7 @@ function cancelPending(): void {
   pending.clear()
   activeLoad = null
   reloadRequested = false
-  createdDuringLoad.clear()
+  createdDuringLoad.length = 0
 }
 
 export const useNotes = defineStore('notes', {
@@ -105,41 +105,48 @@ export const useNotes = defineStore('notes', {
       this.error = null
       const run = (async () => {
         try {
-          let notes: Note[]
+          let latest: { notes: Note[]; creationOffset: number } | undefined
+          let refreshFailure: { error: unknown } | undefined
           for (;;) {
             reloadRequested = false
-            createdDuringLoad.clear()
+            const creationOffset = createdDuringLoad.length
             try {
-              notes = await api.notes()
+              latest = { notes: await api.notes(), creationOffset }
             } catch (error) {
-              if (activeGeneration === generation && reloadRequested) continue
-              throw error
+              if (activeGeneration !== generation) return
+              if (reloadRequested) continue
+              if (!latest) throw error
+              // Reconcile the last successful response before reporting the refresh failure.
+              refreshFailure = { error }
+              break
             }
             if (activeGeneration !== generation) return
             if (!reloadRequested) break
           }
+          const { notes, creationOffset } = latest
+          const created = new Set(createdDuringLoad.slice(creationOffset))
           const returned = new Set(notes.map((note) => note.id))
           const local = new Map(this.list.map((note) => [note.id, note]))
           this.list = [
-            // Keep creations acknowledged after this request was sent; a later load reconciles them.
             ...this.list.filter((note) => this.dirty[note.id]
-              || (createdDuringLoad.has(note.id) && !returned.has(note.id))),
+              || (created.has(note.id) && !returned.has(note.id))),
             ...notes.filter((note) => !this.dirty[note.id] && !this.deleted.some((item) => item.id === note.id)).map((note) => {
               const existing = local.get(note.id)
               return existing && existing.updatedAt > note.updatedAt ? existing : note
             })
           ].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-          createdDuringLoad.clear()
           if (!this.currentId || !this.list.some((note) => note.id === this.currentId)) {
             this.currentId = this.list[0]?.id ?? null
           }
           this.loaded = true
+          if (refreshFailure) throw refreshFailure.error
         } catch (error) {
           if (activeGeneration !== generation) return
           this.error = (error as Error).message
           throw error
         } finally {
           if (activeGeneration === generation) {
+            createdDuringLoad.length = 0
             this.loading = false
             activeLoad = null
           }
@@ -159,7 +166,7 @@ export const useNotes = defineStore('notes', {
           refs: seed?.refs ?? []
         })
         if (activeGeneration !== generation) return
-        if (this.loading) createdDuringLoad.add(note.id)
+        if (this.loading) createdDuringLoad.push(note.id)
         this.list = [note, ...this.list]
         this.currentId = note.id
         return note
