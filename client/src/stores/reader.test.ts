@@ -239,6 +239,26 @@ describe('reader chapter navigation', () => {
     expect(reader).toMatchObject({ moduleName: 'KJV', book: 'Neh', chapter: 13 })
     expect(reader.data).toEqual(passage)
   })
+
+  it('discards a pending step after the chapter picker leaves and returns to its starting chapter', async () => {
+    const reader = useReader()
+    await reader.openRef('APOC', 'Neh', 13)
+    const pendingChapter = deferred<ChapterPayload>()
+    vi.mocked(api.chapter).mockClear().mockReturnValueOnce(pendingChapter.promise)
+
+    const stepping = reader.stepChapter(1)
+    await reader.setChapter(12)
+    await reader.setChapter(13)
+    pendingChapter.resolve(chapterWithVerses('APOC', 'Tob', 1, [1]))
+
+    expect(await stepping).toBe(false)
+    expect(vi.mocked(api.chapter).mock.calls).toEqual([
+      ['APOC', 'Tob', 1],
+      ['APOC', 'Neh', 12],
+      ['APOC', 'Neh', 13]
+    ])
+    expect(reader.data).toMatchObject({ module: 'APOC', book: 'Neh', chapter: 13 })
+  })
 })
 
 describe('reader position', () => {

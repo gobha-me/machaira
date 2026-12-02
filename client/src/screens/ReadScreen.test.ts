@@ -106,8 +106,12 @@ describe('chapter navigation', () => {
     vi.spyOn(api, 'chapter').mockImplementation(async (_module, _book, chapter) => ({ ...passage, chapter }))
   })
 
-  function chapterTouch(type: 'touchstart' | 'touchend' | 'touchcancel', x: number, y: number) {
-    const target = wrapper.get('[data-selection-text]').element
+  function chapterTouch(
+    type: 'touchstart' | 'touchend' | 'touchcancel',
+    x: number,
+    y: number,
+    target = wrapper.get('[data-selection-text]').element
+  ) {
     const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y })
     target.dispatchEvent(new TouchEvent(type, {
       bubbles: true,
@@ -145,6 +149,31 @@ describe('chapter navigation', () => {
     expect(api.chapter).toHaveBeenNthCalledWith(2, 'KJV', 'John', 1)
     expect(api.chapter).toHaveBeenCalledTimes(2)
     expect(wrapper.get('h1').text()).toBe('John 1')
+  })
+
+  it('keeps the reading position on a failed chapter load and lets the reader retry', async () => {
+    vi.mocked(api.chapter).mockRejectedValueOnce(new ApiError(503, { error: 'Temporarily unavailable' }))
+    const scroller = wrapper.get<HTMLElement>('.body').element
+    const next = wrapper.findAll('nav[aria-label="Chapter navigation"]')[1]
+      .get('button[aria-label="Next chapter: John 2"]')
+    const verse = wrapper.get('[data-selection-text]').text()
+    scroller.scrollTop = 400
+
+    await next.trigger('click')
+    await flushPromises()
+
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 1')
+    expect(wrapper.get('[data-selection-text]').text()).toBe(verse)
+    expect(scroller.scrollTop).toBe(400)
+    expect(next.element).toHaveProperty('disabled', false)
+
+    await next.trigger('click')
+    await flushPromises()
+
+    expect(api.chapter).toHaveBeenNthCalledWith(2, 'KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 2')
+    expect(scroller.scrollTop).toBe(0)
   })
 
   it('turns left swipes into next chapters and right swipes into previous chapters', async () => {
@@ -194,6 +223,26 @@ describe('chapter navigation', () => {
     await flushPromises()
     expect(api.chapter).not.toHaveBeenCalled()
     expect(window.getSelection()?.toString()).toBe('In the')
+  })
+
+  it('keeps the selected verse when a verse-number long press ends with horizontal movement', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const number = wrapper.get('button[aria-label="Select verse 1"]')
+    const pointer = { pointerType: 'touch', pointerId: 1 }
+    await number.trigger('pointerdown', { ...pointer, clientX: 220, clientY: 100 })
+    chapterTouch('touchstart', 220, 100, number.element)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(document.querySelector('.passage-actions')).not.toBeNull()
+    expect(useReader().selectedVerses).toEqual([1])
+
+    await number.trigger('pointermove', { ...pointer, clientX: 100, clientY: 110 })
+    await number.trigger('pointerup', { ...pointer, clientX: 100, clientY: 110 })
+    chapterTouch('touchend', 100, 110, number.element)
+    await flushPromises()
+
+    expect(api.chapter).not.toHaveBeenCalled()
+    expect(wrapper.get('h1').text()).toBe('John 1')
+    expect(useReader().selectedVerses).toEqual([1])
   })
 })
 
