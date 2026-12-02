@@ -8,7 +8,7 @@ import type { Note } from '../services/api'
 // Note-taking capability shared by Read and Study: a quick-capture composer anchored to the
 // current passage (verse, range, or chapter) plus the list of notes on that passage. Extracted
 // so both surfaces build the capability once rather than keeping divergent copies.
-export function useNotes() {
+export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
   const reader = useReader()
   const notes = useNotesStore()
   const ui = useUi()
@@ -23,12 +23,12 @@ export function useNotes() {
   const selectedAnchor = ref<string | null>(null)
   const anchor = computed(() => selectedAnchor.value ?? reader.currentRef)
   // Pin the current passage on first input unless an action already anchored the composer.
-  // Clearing both fields ends the draft and returns the composer to the current selection.
+  // Read uses the anchor to position its inline composer even while the fields are empty.
   watch(
     () => Boolean(body.value.trim() || title.value.trim()),
     (hasDraft) => {
       if (!hasDraft) {
-        selectedAnchor.value = null
+        if (!retainAnchorWhileEmpty) selectedAnchor.value = null
       } else if (selectedAnchor.value === null) {
         selectedAnchor.value = reader.currentRef
       }
@@ -73,6 +73,7 @@ export function useNotes() {
       savedNote.value = created
       if (title.value === originalTitle) title.value = ''
       if (body.value === originalBody) body.value = ''
+      if (!body.value && !title.value && selectedAnchor.value === originalAnchor) selectedAnchor.value = null
       saved.value = true
       savedTimer = setTimeout(() => (saved.value = false), 1800)
     } catch (cause) {

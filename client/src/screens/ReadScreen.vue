@@ -323,7 +323,7 @@ const {
   anchor: noteAnchor, anchorPassage, anchorSelection: anchorNoteSelection,
   title: noteTitle, body: noteBody, savedNote, error: noteError, saving: noteSaving,
   save: saveNote, openNote
-} = useNotes()
+} = useNotes({ retainAnchorWhileEmpty: true })
 const composerOpen = ref(false)
 const composer = ref<InstanceType<typeof NoteComposer> | null>(null)
 // Keep one editor mounted in a detached Teleport host. Moving this host into the
