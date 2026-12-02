@@ -59,7 +59,8 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     return { modules: await listInstalledModules() }
   })
 
-  app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req) => {
+  app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req, reply) => {
+    if (req.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     await uninstallModule(req.params.module)
     return { ok: true }
   })
