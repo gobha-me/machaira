@@ -121,8 +121,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // CORS can answer preflight before later hooks, so check temporary sessions first.
   app.decorateRequest('authUser', null)
   app.addHook('onRequest', async (request, reply) => {
-    const path = request.url.split('?', 1)[0]
-    if (!path.startsWith('/api/')) return
+    const path = apiPath(request)
+    if (path === null) return
     const user = auth.authenticate(request.cookies[SESSION_COOKIE])
     if (user?.mustChangePassword && !PASSWORD_CHANGE_API_PATHS.has(path)) {
       return reply.code(403).send({ error: 'Password change required' })
@@ -136,8 +136,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   })
   app.addHook('onRequest', async (request, reply) => {
     if (request.authUser || request.method === 'OPTIONS') return
-    const path = request.url.split('?', 1)[0]
-    if (path.startsWith('/api/') && !PUBLIC_API_PATHS.has(path)) {
+    const path = apiPath(request)
+    if (path === null) return
+    if (!PUBLIC_API_PATHS.has(path)) {
       return reply.code(401).send({ error: 'Authentication required' })
     }
   })
