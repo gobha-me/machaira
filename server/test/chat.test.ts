@@ -8,6 +8,7 @@ import Database from 'better-sqlite3'
 import { buildApp } from '../src/app.ts'
 import { ChatConflictError, ChatConversationService } from '../src/chat.ts'
 import { openDatabase } from '../src/database.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -34,14 +35,7 @@ describe('chat conversation API', () => {
         method: 'POST', url: '/api/auth/bootstrap',
         payload: { username: 'Owner', password: 'correct horse battery staple' }
       }))
-      await app.inject({
-        method: 'POST', url: '/api/users', headers: { cookie: ownerCookie },
-        payload: { username: 'Reader', password: 'reader secure password', role: 'member' }
-      })
-      const memberCookie = cookie(await app.inject({
-        method: 'POST', url: '/api/auth/login',
-        payload: { username: 'Reader', password: 'reader secure password' }
-      }))
+      const memberCookie = await provisionMemberSession(app, ownerCookie)
 
       const created = await app.inject({
         method: 'POST', url: '/api/ai/conversations', headers: { cookie: ownerCookie }
@@ -178,7 +172,7 @@ describe('chat conversation storage', () => {
     const db = openDatabase(filename)
     try {
       assert.equal((db.prepare('SELECT MAX(version) AS version FROM schema_migrations')
-        .get() as { version: number }).version, 12)
+        .get() as { version: number }).version, 13)
       const chats = new ChatConversationService(db)
       const conversation = chats.create('user-1')
       const started = chats.startTurn('user-1', conversation.id, turn('Persist me'))
