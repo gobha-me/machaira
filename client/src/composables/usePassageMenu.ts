@@ -14,10 +14,8 @@ interface UsePassageMenuOptions {
   onWordTap?: (verse: number, strongs: string[], target: HTMLElement) => void | Promise<void>
 }
 
-// Verse-selection gestures, their presentation ("bring the passage forward"), and the floating
-// action menu they open. Extracted so Read and Study share one implementation instead of two
-// copies that drift — the drift is what left Study without dimming and with its own click
-// semantics (#24). Reader-coupled: the selection lives in the store, not here.
+// Read and Study share verse-selection gestures, visual markers, and the floating action menu.
+// The reader store owns the selection.
 export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   const reader = useReader()
 
@@ -51,13 +49,7 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
       }.`
   )
 
-  // Bring the selected passage forward by dimming the rest, whenever a selection is active.
-  function verseOpacity(n: number): number {
-    if (reader.selectedVerse == null) return 1
-    return reader.selectedVerses.includes(n) ? 1 : 0.7
-  }
-
-  // A highlight wins over the selection tint; the tint marks the brought-forward range.
+  // A highlight wins over the selection tint.
   function verseBg(n: number): string {
     const hl = reader.highlightColor(n)
     if (hl) return hl
@@ -231,7 +223,6 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     selectionCrossReferences,
     crossReferencesAvailable,
     crossReferencesReason,
-    verseOpacity,
     verseBg,
     verseClass,
     onVerseClick,

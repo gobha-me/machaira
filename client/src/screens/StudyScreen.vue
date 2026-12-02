@@ -151,7 +151,6 @@ const {
   menuOpen,
   selectionLabel,
   selectionHighlighted,
-  verseOpacity,
   verseBg,
   verseClass,
   onVerseClick,
@@ -285,7 +284,7 @@ function menuNote() {
           class="cverse"
           :class="verseClass(v.n)"
           :data-verse="v.n"
-          :style="{ background: cverseBg(v.n), opacity: verseOpacity(v.n) }"
+          :style="{ background: cverseBg(v.n) }"
           @mousedown="onVerseMouseDown"
           @pointerdown="onVersePointerDown(v.n, $event)"
           @pointermove="onVersePointerMove"
