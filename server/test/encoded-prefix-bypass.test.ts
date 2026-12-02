@@ -25,7 +25,9 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
 register(`data:text/javascript,${encodeURIComponent(`
   export async function resolve(s, c, n) { const r = await n(s, c); return r.url === ${JSON.stringify(swordUrl)} ? { url: ${JSON.stringify(mockSwordUrl)}, shortCircuit: true } : r }
 `)}`)
-const swordCalls = (): string[] => ((globalThis as any).__aegisSwordCalls ??= [])
+const swordCalls = (): string[] => (
+  (globalThis as typeof globalThis & { __aegisSwordCalls?: string[] }).__aegisSwordCalls ??= []
+)
 const { buildApp } = await import('../src/app.js')
 
 let app: FastifyInstance
