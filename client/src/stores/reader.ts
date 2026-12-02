@@ -464,12 +464,14 @@ export const useReader = defineStore('reader', {
       if (!this.moduleName || !this.book) return
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
+      const moduleGeneration = moduleLoadGeneration
       const loadGeneration = ++chapterLoadGeneration
       const moduleName = this.moduleName
       const book = this.book
       const chapter = this.chapter
       const stale = () =>
         readerLoadGeneration !== readerGeneration ||
+        moduleGeneration !== moduleLoadGeneration ||
         loadGeneration !== chapterLoadGeneration ||
         this.activeUserId !== userId ||
         this.moduleName !== moduleName ||
@@ -489,7 +491,7 @@ export const useReader = defineStore('reader', {
         this.data = null
         this.error = (e as Error).message
       } finally {
-        if (loadGeneration === chapterLoadGeneration) this.loadingChapter = false
+        if (!stale()) this.loadingChapter = false
       }
     },
     async restorePosition(): Promise<void> {
