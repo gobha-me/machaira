@@ -137,6 +137,7 @@ const {
 } = useReadAloud({
   verses: () => reader.data?.verses ?? [],
   startVerse: () => reader.selectedVerse,
+  browserVoice: () => settings.browserVoiceURI ?? null,
   onComplete: () => {
     // Only a natural end marks the chapter read; cancellation and synthesis errors do not.
     if (plan.enabled && reader.book) plan.markChapterRead(reader.book, reader.chapter)

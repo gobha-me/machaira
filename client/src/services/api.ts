@@ -218,9 +218,11 @@ export interface AuthUser {
   id: string
   username: string
   role: UserRole
+  mustChangePassword: boolean
+  setupCompleted: boolean
 }
 
-export interface ManagedUser extends AuthUser {
+export interface ManagedUser extends Pick<AuthUser, 'id' | 'username' | 'role'> {
   disabled: boolean
   createdAt: number
 }
@@ -957,6 +959,10 @@ export const api = {
 
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
     return requestVoid('/api/auth/password', json('POST', { currentPassword, newPassword }))
+  },
+
+  async completeSetup(): Promise<void> {
+    return requestVoid('/api/auth/setup-complete', json('POST'))
   },
 
   async users(): Promise<ManagedUser[]> {

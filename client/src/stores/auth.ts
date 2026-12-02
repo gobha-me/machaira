@@ -39,6 +39,17 @@ export const useAuth = defineStore('auth', {
       this.user = await api.login(username, password)
       this.state = 'authenticated'
     },
+    async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+      const user = this.user
+      await api.changePassword(currentPassword, newPassword)
+      // Only update the account whose replacement session the server just issued.
+      if (user && this.user === user) this.user = { ...user, mustChangePassword: false }
+    },
+    async completeSetup(): Promise<void> {
+      const user = this.user
+      await api.completeSetup()
+      if (user && this.user === user) this.user = { ...user, setupCompleted: true }
+    },
     async logout(): Promise<void> {
       try {
         await api.logout()

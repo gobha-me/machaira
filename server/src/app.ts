@@ -59,6 +59,13 @@ const PUBLIC_API_PATHS = new Set([
   '/api/auth/login'
 ])
 
+const PASSWORD_CHANGE_API_PATHS = new Set([
+  '/api/auth/status',
+  '/api/auth/logout',
+  '/api/auth/password',
+  '/api/health'
+])
+
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const defaults = parseDeploymentProviders(JSON.stringify(options.deploymentProviders ?? {}))
   const app = Fastify({ logger: options.logger ?? true })
@@ -90,19 +97,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await app.register(multipart, {
     limits: { fields: 2, files: 1, parts: 3, fileSize: 8 * 1024 * 1024, fieldSize: 200 }
   })
-  await app.register(cors, {
-    origin: options.origin ? [options.origin] : false,
-    credentials: true
-  })
-
+  // CORS can answer preflight before later hooks, so check temporary sessions first.
   app.decorateRequest('authUser', null)
   app.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?', 1)[0]
     if (!path.startsWith('/api/')) return
-    if (request.method === 'OPTIONS' || PUBLIC_API_PATHS.has(path)) return
     const user = auth.authenticate(request.cookies[SESSION_COOKIE])
-    if (!user) return reply.code(401).send({ error: 'Authentication required' })
+    if (user?.mustChangePassword && !PASSWORD_CHANGE_API_PATHS.has(path)) {
+      return reply.code(403).send({ error: 'Password change required' })
+    }
     request.authUser = user
+  })
+
+  await app.register(cors, {
+    origin: options.origin ? [options.origin] : false,
+    credentials: true
+  })
+  app.addHook('onRequest', async (request, reply) => {
+    if (request.authUser || request.method === 'OPTIONS') return
+    const path = request.url.split('?', 1)[0]
+    if (path.startsWith('/api/') && !PUBLIC_API_PATHS.has(path)) {
+      return reply.code(401).send({ error: 'Authentication required' })
+    }
   })
 
   app.get('/api/health', async () => ({ ok: true }))
