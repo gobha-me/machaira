@@ -148,10 +148,22 @@ const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start aud
 // The verse being read aloud outranks both the highlight and the selection tint; everything
 // else is the shared selection presentation (usePassageMenu).
 function verseBg(n: number): string {
-  if (settings.followAlong && spokenVerse.value === n) {
+  if (isSpoken(n)) {
     return 'color-mix(in oklab, var(--accent) 18%, transparent)'
   }
   return baseVerseBg(n)
+}
+
+function isSpoken(n: number): boolean {
+  return settings.followAlong && spokenVerse.value === n
+}
+
+// Tint precedence is follow-along > highlight > selection, but each state also carries its own
+// non-colour marker so all three stay legible in greyscale/e-ink, even on one verse (#256):
+// follow-along = left bar + inverted verse number, highlight = thick underline,
+// selection = dashed outline + boxed verse number.
+function verseClass(n: number): Record<string, boolean> {
+  return { ...baseVerseClass(n), 'is-reading': isSpoken(n) }
 }
 
 // Footnotes pulled out of each verse, collected under the chapter (keyed by verse+label).
@@ -431,8 +443,8 @@ const {
   menuOpen,
   selectionLabel,
   selectionHighlighted,
-  verseOpacity,
   verseBg: baseVerseBg,
+  verseClass: baseVerseClass,
   onVerseClick,
   onVerseContext,
   onVerseKeydown,
@@ -572,6 +584,7 @@ function menuNote() {
             class="trans-item hover-soft"
             :title="`${m.name} — ${m.description}`"
             :aria-label="`${m.label}: ${m.description}`"
+            :aria-current="reader.moduleName === m.name ? 'true' : undefined"
             @click="pickModule(m.name)"
           >
             <span
@@ -686,8 +699,9 @@ function menuNote() {
                 <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Prose gestures supplement the native verse-number and word buttons. -->
                 <span
                   class="verse"
+                  :class="verseClass(v.n)"
                   :data-verse="v.n"
-                  :style="{ background: verseBg(v.n), opacity: verseOpacity(v.n) }"
+                  :style="{ background: verseBg(v.n) }"
                   @mousedown="onVerseMouseDown"
                   @pointerdown="onVersePointerDown(v.n, $event)"
                   @pointermove="onVersePointerMove"
@@ -1206,6 +1220,25 @@ function menuNote() {
   flex-shrink: 0;
   margin-top: 6px;
 }
+/* The current translation is marked by a check and bolder name, not only the dot's fill. */
+.trans-item[aria-current='true'] .trans-mark {
+  width: auto;
+  height: auto;
+  margin-top: 0;
+  border-radius: 0;
+  background: transparent !important;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.trans-item[aria-current='true'] .trans-mark::before {
+  content: '\2713';
+}
+.trans-item[aria-current='true'] .trans-name {
+  color: var(--ink);
+  font-weight: 600;
+}
 .trans-tag {
   font-size: 13px;
   font-weight: 700;
@@ -1355,6 +1388,35 @@ h1 {
   font-weight: 600;
   margin-right: 4px;
   font-family: 'Instrument Sans', sans-serif;
+}
+/* Non-colour state markers (#256); they stack when states overlap on one verse. */
+.verse.is-highlighted {
+  text-decoration: underline;
+  text-decoration-thickness: 3px;
+  text-decoration-color: color-mix(in oklab, var(--gold) 70%, var(--ink));
+  text-underline-offset: 4px;
+  text-decoration-skip-ink: none;
+}
+.verse.is-selected {
+  outline: 1.5px dashed var(--ink);
+  outline-offset: 1px;
+}
+.verse.is-selected .vnum {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+  border-radius: 3px;
+}
+.verse.is-reading {
+  box-shadow: inset 4px 0 0 var(--ink);
+  padding-left: 7px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.verse.is-reading .vnum {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 800;
+  border-radius: 3px;
 }
 .noteref {
   font-size: 0.62em;

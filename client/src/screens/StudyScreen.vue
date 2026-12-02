@@ -151,8 +151,8 @@ const {
   menuOpen,
   selectionLabel,
   selectionHighlighted,
-  verseOpacity,
   verseBg,
+  verseClass,
   onVerseClick,
   onVerseContext,
   onVerseKeydown,
@@ -282,8 +282,9 @@ function menuNote() {
           v-for="v in focusedVerses"
           :key="v.n"
           class="cverse"
+          :class="verseClass(v.n)"
           :data-verse="v.n"
-          :style="{ background: cverseBg(v.n), opacity: verseOpacity(v.n) }"
+          :style="{ background: cverseBg(v.n) }"
           @mousedown="onVerseMouseDown"
           @pointerdown="onVersePointerDown(v.n, $event)"
           @pointermove="onVersePointerMove"
@@ -655,6 +656,23 @@ function menuNote() {
   cursor: text;
   border-radius: 3px;
   padding: 1px 2px;
+}
+/* Non-colour state markers shared with Read (#256). */
+.cverse.is-highlighted {
+  text-decoration: underline;
+  text-decoration-thickness: 3px;
+  text-decoration-color: color-mix(in oklab, var(--gold) 70%, var(--ink));
+  text-underline-offset: 4px;
+  text-decoration-skip-ink: none;
+}
+.cverse.is-selected {
+  outline: 1.5px dashed var(--ink);
+  outline-offset: 1px;
+}
+.cverse.is-selected .cvnum {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+  border-radius: 3px;
 }
 .wtap {
   user-select: text;
