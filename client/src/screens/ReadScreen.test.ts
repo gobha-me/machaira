@@ -443,7 +443,7 @@ describe('verse selection actions in Passage tools', () => {
     await flushPromises()
     expect(rail.classes()).toContain('open')
     const actions = within(passageTools().getByRole('group', { name: 'Actions for John 1:2' }))
-    actions.getByRole('button', { name: 'Note', exact: true }).click()
+    actions.getByRole('button', { name: 'Note' }).click()
     await flushPromises()
     expect(wrapper.get('.note-anchor').text()).toBe(reference)
     await wrapper.get('[aria-label="Note body"]').setValue(body)
@@ -466,24 +466,86 @@ describe('verse selection actions in Passage tools', () => {
     }
   })
 
+  it('removes the Note action when the keyboard clears a selection and offers it for the next verse', async () => {
+    const user = userEvent.setup()
+    const rail = passageTools()
+    const first = wrapper.get<HTMLButtonElement>('[aria-label="Select verse 1"]').element
+    first.focus()
+    await user.keyboard('{Enter}')
+    const firstActions = within(rail.getByRole('group', { name: 'Actions for John 1:1' }))
+    expect(firstActions.getByRole('button', { name: 'Note' })).toBeDefined()
+
+    await user.keyboard(' ')
+    expect(rail.queryByRole('group', { name: /^Actions for / })).toBeNull()
+
+    const second = wrapper.get<HTMLButtonElement>('[aria-label="Select verse 2"]').element
+    second.focus()
+    await user.keyboard('{Enter}')
+    const secondActions = within(rail.getByRole('group', { name: 'Actions for John 1:2' }))
+    secondActions.getByRole('button', { name: 'Note' }).focus()
+    await user.keyboard('{Enter}')
+    expect(wrapper.get('.note-anchor').text()).toBe('John 1:2 · KJV')
+    expect(document.activeElement).toBe(wrapper.get('[aria-label="Note body"]').element)
+  })
+
+  it('retries a failed range note against the original verses after the selection changes', async () => {
+    const reference = 'John 1:1–2 · KJV'
+    const body = 'Notes on the opening verses'
+    const create = vi.spyOn(api, 'createNote')
+      .mockRejectedValueOnce(new Error('Note service unavailable'))
+      .mockImplementationOnce(async (seed) => ({
+        id: 'range-note', title: '', body: '', tags: [], refs: [], createdAt: 1, updatedAt: 1, ...seed
+      }))
+
+    await wrapper.get('[aria-label="Select verse 2"]').trigger('click')
+    await wrapper.get('[aria-label="Select verse 1"]').trigger('click', { shiftKey: true })
+    const actions = within(passageTools().getByRole('group', { name: 'Actions for John 1:1–2' }))
+    actions.getByRole('button', { name: 'Note' }).click()
+    await flushPromises()
+    expect(wrapper.get('.note-anchor').text()).toBe(reference)
+    await wrapper.get('[aria-label="Note body"]').setValue(body)
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+
+    const payload = { title: reference, body, tags: [], refs: [reference] }
+    expect(create).toHaveBeenCalledExactlyOnceWith(payload)
+    expect(wrapper.get('.note-composer [role="alert"]').text()).toContain('Note service unavailable')
+    expect(wrapper.find('.inline-confirmation').exists()).toBe(false)
+    expect(useNotes().list).toHaveLength(0)
+
+    await wrapper.get('[aria-label="Select verse 1"]').trigger('click')
+    expect(passageTools().getByRole('group', { name: 'Actions for John 1:1' })).toBeDefined()
+    expect(wrapper.get('.note-anchor').text()).toBe(reference)
+    expect(wrapper.get('[aria-label="Note body"]').element).toHaveProperty('value', body)
+    expect(wrapper.get('button.note-save').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenLastCalledWith(payload)
+    expect(useNotes().list).toMatchObject([{ id: 'range-note', body, refs: [reference] }])
+    expect(wrapper.get('.inline-confirmation').text()).toContain(reference)
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+  })
+
   it('highlights and unhighlights both verses in a selected range from the rail', async () => {
     const update = vi.spyOn(api, 'updateHighlights').mockResolvedValue()
     const actions = await selectRange()
 
-    actions.getByRole('button', { name: 'Highlight', exact: true }).click()
+    actions.getByRole('button', { name: 'Highlight' }).click()
     await flushPromises()
     expect(update).toHaveBeenNthCalledWith(1, [
       { key: 'KJV/John/1/1', color: expect.any(String) },
       { key: 'KJV/John/1/2', color: expect.any(String) }
     ], [])
 
-    actions.getByRole('button', { name: 'Unhighlight', exact: true }).click()
+    actions.getByRole('button', { name: 'Unhighlight' }).click()
     await flushPromises()
     expect(update).toHaveBeenNthCalledWith(2, [], ['KJV/John/1/1', 'KJV/John/1/2'])
-    expect(actions.queryByRole('button', { name: 'Highlight', exact: true })).not.toBeNull()
+    expect(actions.queryByRole('button', { name: 'Highlight' })).not.toBeNull()
   })
 
-  it('compares the full selected range from the rail', async () => {
+  it('returns the tools rail to the top and compares the full selected range', async () => {
     useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', installed: true })
     const compare = vi.spyOn(api, 'compare').mockResolvedValue({
       bookName: 'John',
@@ -493,11 +555,15 @@ describe('verse selection actions in Passage tools', () => {
       }]
     })
     const actions = await selectRange()
+    const cards = wrapper.get<HTMLElement>('.rail-cards').element
+    cards.scrollTop = 160
+    expect(cards.scrollTop).toBe(160)
 
     expect(compare).not.toHaveBeenCalled()
-    actions.getByRole('button', { name: 'Compare', exact: true }).click()
+    actions.getByRole('button', { name: 'Compare' }).click()
     await flushPromises()
 
+    expect(cards.scrollTop).toBe(0)
     expect(compare).toHaveBeenCalledExactlyOnceWith('John', 1, 1, 2, ['KJV', 'WEB'])
     const rail = passageTools()
     expect(rail.getByText('Compare · John 1:1–2')).toBeDefined()
