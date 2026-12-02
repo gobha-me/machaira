@@ -481,7 +481,7 @@ export function readChapter(
     if (inBook.length === 0) return null
     return {
       verses: inBook.map((v) => {
-        const parsed = parseVerseMarkup(v.content)
+        const parsed = parseVerseMarkup(v.content, module)
         return {
           n: v.verseNr,
           text: parsed.text,
@@ -572,7 +572,7 @@ export function compareRange(
       const verses = chapterVerses
         .filter((v) => v.verseNr >= lo && v.verseNr <= hi)
         .sort((a, b) => a.verseNr - b.verseNr)
-        .map((v) => ({ n: v.verseNr, text: stripMarkup(v.content) as string | null }))
+        .map((v) => ({ n: v.verseNr, text: stripMarkup(v.content, module) as string | null }))
       const local = nsi.getLocalModule(module)
       return {
         module,
@@ -670,7 +670,7 @@ export function readPlainChapter(
       bookName: bookInfo(book).name,
       chapter,
       verse: verse.verseNr,
-      content: stripMarkup(verse.content).trim()
+      content: stripMarkup(verse.content, module).trim()
     }))
     .filter((verse) => verse.content.length > 0))
 }
@@ -718,7 +718,7 @@ export function searchModules(
           bookName: bookInfo(h.bibleBookShortTitle).name,
           chapter: h.chapter,
           verse: h.verseNr,
-          content: stripMarkup(h.content)
+          content: stripMarkup(h.content, module)
         })
       }
     }

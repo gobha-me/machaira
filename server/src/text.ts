@@ -31,12 +31,16 @@ function tighten(input: string): string {
   return input.replace(/\s+([,.;:!?)\]”’])/g, '$1').replace(/([([“‘])\s+/g, '$1')
 }
 
-// Some modules (e.g. LSV) mark poetry line breaks inside verse text with a literal `||`.
-// It is lineation, never prose, so it must not reach readers as text.
+// LSV encodes poetry line breaks as literal `||` in verse text.
 const POETRY_BREAK = /\s*\|{2,}\s*/g
 
-function stripInline(input: string): string {
-  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(POETRY_BREAK, ' ').replace(/\s+/g, ' ')).trim()
+function replacePoetryBreaks(text: string, module: string | undefined, replacement: string): string {
+  return module === 'LSV' ? text.replace(POETRY_BREAK, replacement) : text
+}
+
+function stripInline(input: string, module: string | undefined): string {
+  const text = decodeEntities(input.replace(TAG, ' '))
+  return tighten(replacePoetryBreaks(text, module, ' ').replace(/\s+/g, ' ')).trim()
 }
 
 // Skip entire quoted attribute values when looking for an actual attribute, so
@@ -69,17 +73,16 @@ const CROSS_REF_DIV = renderedDiv('sword-note', true)
 const CROSS_REF_OSIS =
   /<note\b(?=[^>]*\btype\s*=\s*["']crossReference["'])[^>]*>([\s\S]*?)<\/note>/gi
 
-export function stripMarkup(input: string): string {
-  return tighten(
-    decodeEntities(
-      input
-        .replace(NOTE_DIV, ' ')
-        .replace(TITLE_DIV, ' ')
-        .replace(GBF_NOTE, ' ')
-        .replace(OSIS_NOTE_BLOCKS, ' ')
-        .replace(TAG, ' ')
-    ).replace(POETRY_BREAK, ' ').replace(/\s+/g, ' ')
-  ).trim()
+export function stripMarkup(input: string, module?: string): string {
+  const text = decodeEntities(
+    input
+      .replace(NOTE_DIV, ' ')
+      .replace(TITLE_DIV, ' ')
+      .replace(GBF_NOTE, ' ')
+      .replace(OSIS_NOTE_BLOCKS, ' ')
+      .replace(TAG, ' ')
+  )
+  return tighten(replacePoetryBreaks(text, module, ' ').replace(/\s+/g, ' ')).trim()
 }
 
 export interface VerseNote {
@@ -132,11 +135,11 @@ function noteLabel(i: number): string {
   return String.fromCharCode(97 + (i % 26))
 }
 
-export function parseVerseMarkup(raw: string): ParsedVerse {
+export function parseVerseMarkup(raw: string, module?: string): ParsedVerse {
   const crossReferences: string[] = []
   const crossReferenceTargets: ScriptureTarget[] = []
   const takeCrossReference = (markup: string, inner: string): string => {
-    const text = stripInline(inner)
+    const text = stripInline(inner, module)
     if (text) {
       crossReferences.push(text)
       crossReferenceTargets.push(...parseCrossReferenceTargets(markup, text))
@@ -147,13 +150,13 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const noteTexts: string[] = []
   const take = (inner: string): string => {
     const i = noteTexts.length
-    noteTexts.push(stripInline(inner))
+    noteTexts.push(stripInline(inner, module))
     return ` ${SENT}${i}${SENT} `
   }
 
   const wordTokens: { text: string; strongs: string[] }[] = []
   const takeWord = (attrs: string, inner: string): string => {
-    const innerText = stripInline(inner)
+    const innerText = stripInline(inner, module)
     const strongs = parseLemma(attrs)
     // No Strong's key → let it fall through as ordinary (non-tappable) text.
     if (strongs.length === 0) return ` ${innerText} `
@@ -168,7 +171,8 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   s = s.replace(TITLE_DIV, ' ')
   s = s.replace(GBF_NOTE, (_m, inner: string) => take(inner))
   s = s.replace(W_TAG, (_m, attrs: string, inner: string) => takeWord(attrs, inner))
-  s = tighten(decodeEntities(s.replace(TAG, ' ')).replace(POETRY_BREAK, ` ${BSENT} `).replace(/\s+/g, ' ')).trim()
+  s = replacePoetryBreaks(decodeEntities(s.replace(TAG, ' ')), module, ` ${BSENT} `)
+  s = tighten(s.replace(/\s+/g, ' ')).trim()
 
   const notes: VerseNote[] = noteTexts.map((text, i) => ({ label: noteLabel(i), text }))
   const segments: VerseSegment[] = []
