@@ -94,8 +94,9 @@ it('applies default and customized typography to the rendered passage', async ()
     expect(reading.style.maxWidth).toBe('620px')
     expect(passage.style.fontSize).toMatch(/^calc\(20px\s*\*\s*var\(--vs\)\)$/)
     expect(passage.style.lineHeight).toBe('1.85')
-    expect(passage.style.letterSpacing).toBe('normal')
-    expect(passage.style.wordSpacing).toBe('normal')
+    // Happy DOM omits the normal values for both inline spacing properties.
+    expect(passage.style.letterSpacing).toBe('')
+    expect(passage.style.wordSpacing).toBe('')
     for (const verse of verses) expect(getComputedStyle(verse).display).not.toBe('block')
 
     const settings = useSettings()

@@ -300,6 +300,54 @@ describe('account reader sync', () => {
     expect(JSON.parse(localStorage.getItem(prefsKey('reader'))!).preferences.theme).toBe('paper')
   })
 
+  it('carries unconfirmed typography into the next save after an unrelated server revision', async () => {
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: { theme: 'paper', lineHeight: 1.85 }, updated_at: 50 })
+    const { settings } = await login('reader')
+    const firstSave = deferred<UserPreferences>()
+    const savePreferences = vi.mocked(api.savePreferences).mockReturnValueOnce(firstSave.promise)
+
+    vi.setSystemTime(100)
+    settings.setLineHeight(2.2)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(savePreferences).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      preferences: expect.objectContaining({ lineHeight: 2.2 }), updated_at: 100
+    }))
+
+    vi.setSystemTime(200)
+    settings.setMaxLineWidth(480)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(savePreferences).toHaveBeenCalledTimes(1)
+
+    // The server kept its earlier line height when an unrelated write won at revision 150.
+    firstSave.resolve({ preferences: { theme: 'ink', lineHeight: 1.85 }, updated_at: 150 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(savePreferences).toHaveBeenCalledTimes(2)
+    expect(savePreferences).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      preferences: expect.objectContaining({ lineHeight: 2.2, maxLineWidth: 480 }), updated_at: 200
+    }))
+    expect(settings.$state).toMatchObject({ lineHeight: 2.2, maxLineWidth: 480 })
+  })
+
+  it('keeps a rejected typography save queued for retry on restore', async () => {
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: { maxLineWidth: 620 }, updated_at: 50 })
+    const { settings } = await login('reader')
+    const savePreferences = vi.mocked(api.savePreferences).mockRejectedValueOnce(new Error('offline'))
+
+    vi.setSystemTime(100)
+    settings.setMaxLineWidth(480)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(savePreferences).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      preferences: expect.objectContaining({ maxLineWidth: 480 }), updated_at: 100
+    }))
+    expect(settings.maxLineWidth).toBe(480)
+
+    await settings.restore()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(savePreferences).toHaveBeenCalledTimes(2)
+    expect(savePreferences).toHaveBeenNthCalledWith(2, savePreferences.mock.calls[0][0])
+    expect(settings.maxLineWidth).toBe(480)
+  })
+
   it('uses defaults for corrupt caches and keeps reading when browser storage is blocked', async () => {
     localStorage.setItem(cursorKey('reader'), '{invalid')
     localStorage.setItem(prefsKey('reader'), '{"preferences":{"theme":false},"updated_at":20}')
