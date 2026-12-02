@@ -39,6 +39,8 @@ function sessionCookies(response: LightMyRequestResponse): Record<string, string
 
 describe('DELETE /api/sources/:module', () => {
   const request = { method: 'DELETE', url: '/api/sources/WEB' } as const
+  const unknownModule = 'NotInstalledFixture'
+  const unknownRequest = { method: 'DELETE', url: `/api/sources/${unknownModule}` } as const
   let app: FastifyInstance
   let uninstallModule: Mock<(moduleName: string) => Promise<void>>
   let adminCookies: Record<string, string>
@@ -103,5 +105,33 @@ describe('DELETE /api/sources/:module', () => {
     assert.equal(response.statusCode, 401)
     assert.deepEqual(response.json(), { error: 'Authentication required' })
     assert.equal(uninstallModule.mock.callCount(), 0)
+  })
+
+  it('rejects a garbage session cookie without uninstalling the module', async () => {
+    const response = await app.inject({ ...request, cookies: { [SESSION_COOKIE]: 'invalid-session-fixture' } })
+    assert.equal(response.statusCode, 401)
+    assert.deepEqual(response.json(), { error: 'Authentication required' })
+    assert.equal(uninstallModule.mock.callCount(), 0)
+  })
+
+  it('returns success when SWORD resolves an administrator uninstall of an unknown module', async () => {
+    const response = await app.inject({ ...unknownRequest, cookies: adminCookies })
+    assert.equal(response.statusCode, 200)
+    assert.deepEqual(response.json(), { ok: true })
+    assert.deepEqual(uninstallModule.mock.calls.map((call) => call.arguments), [[unknownModule]])
+  })
+
+  it('returns the Fastify error when SWORD rejects an administrator uninstall of an unknown module', async () => {
+    const failure = new Error(`Failed to remove /fixture/sword/${unknownModule}`)
+    uninstallModule.mock.mockImplementationOnce(async () => { throw failure })
+
+    const response = await app.inject({ ...unknownRequest, cookies: adminCookies })
+    assert.equal(response.statusCode, 500)
+    assert.deepEqual(response.json(), {
+      statusCode: 500,
+      error: 'Internal Server Error',
+      message: failure.message
+    })
+    assert.deepEqual(uninstallModule.mock.calls.map((call) => call.arguments), [[unknownModule]])
   })
 })
