@@ -309,6 +309,8 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
+      // Chapter navigation needs the active translation's book list.
+      if (name !== this.moduleName) this.books = []
       this.moduleName = name
       this.error = null
       let books: BookEntry[]
@@ -359,7 +361,9 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
-      if (module !== this.moduleName) {
+      // A reference opened during a switch supersedes the pending book list request.
+      if (module !== this.moduleName || this.books.length === 0) {
+        this.books = []
         this.moduleName = module
         try {
           const books = await api.books(module)
