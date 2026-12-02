@@ -2,8 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
+import { getByRole } from '@testing-library/dom'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
+import readScreenSource from './screens/ReadScreen.vue?raw'
 import { api, type ChapterPayload } from './services/api'
 import { readingPlanDb } from './services/db'
 import * as db from './services/db'
@@ -104,6 +107,68 @@ async function navigate(app: VueWrapper, label: string) {
   await app.findAll('.rail-btn').find((button) => button.text() === label)!.trigger('click')
   await flushPromises()
 }
+
+async function signIn(app: VueWrapper) {
+  const form = app.get('form.auth-card')
+  await form.get('[autocomplete="username"]').setValue(user.username)
+  await form.get('[autocomplete="current-password"]').setValue('example-password')
+  await form.trigger('submit')
+  await flushPromises()
+}
+
+describe('reading comfort', () => {
+  it('applies each appearance choice and keeps Scripture left-aligned at every reader text size and spacing', async () => {
+    const themes = [
+      { name: 'Paper', background: '#F6F2EA' },
+      { name: 'Cream', background: '#F7EED3' },
+      { name: 'Soft blue', background: '#E4ECF4' },
+      { name: 'Ink', background: '#171310' }
+    ]
+    vi.mocked(api.chapter).mockResolvedValue({
+      ...passage(1), verses: [
+        { n: 1, text: 'In the beginning, God created the heavens and the earth.', segments: [], notes: [], crossReferences: [] }
+      ]
+    })
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+    // Vitest stubs component CSS. Load the reader stylesheet to exercise the cascade.
+    const source = new DOMParser().parseFromString(readScreenSource, 'text/html')
+    const style = document.createElement('style')
+    style.textContent = source.querySelector('style[scoped]')!.textContent
+    document.head.append(style)
+    try {
+      const app = await startApp('/settings')
+      document.body.append(app.element)
+      const themeButton = (name: string) => getByRole(app.element as HTMLElement, 'button', { name })
+      expect(themeButton('Paper').getAttribute('aria-pressed')).toBe('true')
+
+      for (const { name, background } of themes) {
+        themeButton(name).click()
+        await nextTick()
+        for (const choice of themes) {
+          expect(themeButton(choice.name).getAttribute('aria-pressed')).toBe(String(choice.name === name))
+        }
+        expect(document.documentElement.style.getPropertyValue('--paper')).toBe(background)
+
+        await router.push('/read')
+        await flushPromises()
+        const prose = app.get('[data-selection-text]').element
+        expect(prose.textContent).toContain('In the beginning')
+        for (let percent = 90; percent <= 140; percent += 5) {
+          for (const extraSpacing of [false, true]) {
+            useSettings().$patch({ textScale: percent / 100, extraSpacing })
+            await nextTick()
+            expect(getComputedStyle(prose).textAlign, `${name}, ${percent}%, extra spacing ${extraSpacing}`).toBe('left')
+          }
+        }
+        await router.push('/settings')
+        await flushPromises()
+      }
+    } finally {
+      style.remove()
+    }
+  })
+})
 
 describe('global Study partner', () => {
   it('keeps a single stateful toolbar toggle through repeated opens, shortcut closes and navigation', async () => {
@@ -320,6 +385,45 @@ describe('hash navigation and passage URLs', () => {
     const app = await startApp('/')
     expect(app.get('.read h1').text()).toBe('Genesis 4')
     expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/4')
+  })
+
+  it('opens the member’s saved passage after the admin signs out from Settings in the same browser', async () => {
+    const admin = { id: 'admin', username: 'Admin', role: 'admin' as const }
+    vi.mocked(api.authStatus).mockResolvedValue({ state: 'authenticated', user: admin })
+    vi.mocked(api.readingCursor)
+      .mockResolvedValueOnce({ moduleName: 'WEB', book: 'Gen', chapter: 2, updated_at: 10 })
+      .mockResolvedValueOnce({ moduleName: 'WEB', book: 'Gen', chapter: 4, updated_at: 10 })
+    vi.spyOn(api, 'users').mockResolvedValue([])
+    vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    vi.spyOn(api, 'login').mockResolvedValue(user)
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+
+    const app = await startApp('/read', createWebHashHistory())
+    expect(app.get('.read h1').text()).toBe('Genesis 2')
+    await navigate(app, 'Settings')
+    await app.findAll('button').find((button) => button.text() === 'Sign out')!.trigger('click')
+    await flushPromises()
+    expect(window.location.hash).toBe('#/settings')
+
+    await signIn(app)
+
+    expect(window.location.hash).toBe('#/read/WEB/Gen/4')
+    expect(app.get('.read h1').text()).toBe('Genesis 4')
+    expect(useReader().activeUserId).toBe(user.id)
+  })
+
+  it('ignores a leftover passage hash when signing in after an anonymous startup', async () => {
+    vi.mocked(api.authStatus).mockResolvedValue({ state: 'anonymous' })
+    vi.mocked(api.readingCursor).mockResolvedValue({ moduleName: 'WEB', book: 'Gen', chapter: 4, updated_at: 10 })
+    vi.spyOn(api, 'login').mockResolvedValue(user)
+    const app = await startApp('/read/WEB/Gen/2/3', createWebHashHistory())
+    expect(window.location.hash).toBe('#/read/WEB/Gen/2/3')
+
+    await signIn(app)
+
+    expect(window.location.hash).toBe('#/read/WEB/Gen/4')
+    expect(app.get('.read h1').text()).toBe('Genesis 4')
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 4)
   })
 
   it('lets an explicit translation and verse win over a different saved translation', async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
 import ReadScreen from './ReadScreen.vue'
 import { parseVerseMarkup } from '../../../server/src/text'
@@ -424,6 +424,103 @@ describe('read-aloud listening bar', () => {
     }
   }
 
+  function observeVerseBackgrounds() {
+    // happy-dom drops color-mix values; observe the style assigned by Vue.
+    const backgrounds = wrapper.findAll('.verse').map((verse) =>
+      vi.spyOn((verse.element as HTMLElement).style, 'setProperty'))
+    return (index: number) =>
+      backgrounds[index]!.mock.calls.filter(([name]) => name === 'background').at(-1)?.[1] ?? ''
+  }
+
+  describe('browser follow-along', () => {
+    class BrowserUtterance {
+      onstart: (() => void) | null = null
+      onend: (() => void) | null = null
+      onboundary: ((event: { name: string; charIndex: number; charLength?: number }) => void) | null = null
+
+      constructor(readonly text: string) {}
+    }
+
+    class BrowserHighlight {
+      constructor(readonly range: Range) {}
+    }
+
+    async function startBrowserSpeech() {
+      const utterances: BrowserUtterance[] = []
+      const highlights = new Map<string, BrowserHighlight>()
+      vi.stubGlobal('SpeechSynthesisUtterance', BrowserUtterance)
+      vi.stubGlobal('speechSynthesis', {
+        paused: false,
+        cancel: vi.fn(),
+        speak(utterance: BrowserUtterance) {
+          utterances.push(utterance)
+          utterance.onstart?.()
+        }
+      })
+      vi.stubGlobal('CSS', { highlights })
+      vi.stubGlobal('Highlight', BrowserHighlight)
+
+      // Speech capabilities are detected when the reader mounts.
+      wrapper.unmount()
+      const pinia = getActivePinia()!
+      useTtsProvider().config = { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }
+      useSettings().followAlong = true
+      wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+      const assignedBackground = observeVerseBackgrounds()
+      await wrapper.get('button.listen').trigger('click')
+      return { utterances, highlights, assignedBackground }
+    }
+
+    it('highlights the reported occurrence in the rendered verse and clears it when playback closes', async () => {
+      const verse = useReader().data!.verses[0]!
+      verse.segments.splice(1, 0, { kind: 'note', label: 'Word', text: 'A footnote' })
+      const { utterances, highlights } = await startBrowserSpeech()
+      const utterance = utterances[0]!
+      const firstWord = utterance.text.indexOf('Word')
+      const secondWord = utterance.text.indexOf('Word', firstWord + 'Word'.length)
+
+      utterance.onboundary!({ name: 'sentence', charIndex: 0, charLength: 2 })
+      await flushPromises()
+      expect(highlights.size).toBe(0)
+
+      utterance.onboundary!({ name: 'word', charIndex: firstWord, charLength: 4 })
+      await flushPromises()
+      const firstRange = highlights.get('read-aloud-word')?.range
+      const taggedWord = wrapper.get('button.wtap').element
+      expect(firstRange?.startContainer).toBe(taggedWord.firstChild)
+      expect(firstRange?.toString()).toBe('Word')
+
+      utterance.onboundary!({ name: 'word', charIndex: secondWord })
+      await flushPromises()
+      const secondRange = highlights.get('read-aloud-word')?.range
+      const followingText = taggedWord.nextElementSibling!.firstChild!
+      expect(secondRange?.startContainer).toBe(followingText)
+      expect(secondRange?.startOffset).toBe(followingText.textContent!.indexOf('Word'))
+      expect(secondRange?.toString()).toBe('Word')
+
+      await wrapper.get('[aria-label="Close read-aloud"]').trigger('click')
+      expect(highlights.size).toBe(0)
+    })
+
+    it('follows the active verse and completes playback when the browser emits no boundaries', async () => {
+      const { utterances, highlights, assignedBackground } = await startBrowserSpeech()
+      expect(assignedBackground(0)).toContain('color-mix')
+      expect(assignedBackground(1)).not.toContain('color-mix')
+      expect(highlights.size).toBe(0)
+
+      utterances[0]!.onend!()
+      await flushPromises()
+      expect(assignedBackground(0)).not.toContain('color-mix')
+      expect(assignedBackground(1)).toContain('color-mix')
+      expect(highlights.size).toBe(0)
+
+      utterances[1]!.onend!()
+      await flushPromises()
+      expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
+      expect(highlights.size).toBe(0)
+    })
+  })
+
   class ListeningAudio {
     src = ''
     onended: (() => void) | null = null
@@ -576,12 +673,7 @@ describe('read-aloud listening bar', () => {
     })
     vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
     useSettings().followAlong = true
-    // happy-dom drops color-mix values; observe the style assigned by Vue.
-    const backgrounds = wrapper.findAll('.verse').map((verse) =>
-      vi.spyOn((verse.element as HTMLElement).style, 'setProperty'))
-    const assignedBackground = (index: number) => {
-      return backgrounds[index]!.mock.calls.filter(([name]) => name === 'background').at(-1)?.[1] ?? ''
-    }
+    const assignedBackground = observeVerseBackgrounds()
     await wrapper.get('button.listen').trigger('click')
     await flushPromises()
     expect(assignedBackground(0)).toContain('color-mix')

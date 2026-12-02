@@ -17,7 +17,9 @@ import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
 import { segLead } from '../utils/text'
+import { createSpokenWordPainter, spokenWordOffsets, spokenWordRange } from '../utils/spokenWordRange'
 import PassageActions from '../components/PassageActions.vue'
+import SpokenWordText from '../components/SpokenWordText.vue'
 import TextSelectionActions from '../components/TextSelectionActions.vue'
 import StrongsCard from '../components/StrongsCard.vue'
 import CommentaryPanel from '../components/CommentaryPanel.vue'
@@ -119,6 +121,7 @@ const {
   preparationTarget,
   preparationProgress,
   currentVerse: spokenVerse,
+  currentWord: spokenWord,
   completed: listeningComplete,
   error: listeningError,
   notice: listeningNotice,
@@ -160,6 +163,24 @@ function verseBg(n: number): string {
     return 'color-mix(in oklab, var(--accent) 18%, transparent)'
   }
   return baseVerseBg(n)
+}
+
+const paintSpokenWord = createSpokenWordPainter()
+if (paintSpokenWord) {
+  watch(
+    () => [spokenWord.value, settings.followAlong] as const,
+    ([word, follow]) => {
+      if (!word || !follow) {
+        paintSpokenWord(null)
+        return
+      }
+      const prose = selectionRoot.value?.querySelector(`[data-verse="${word.verse}"] [data-selection-text]`)
+      const verseText = reader.data?.verses.find((v) => v.n === word.verse)?.text ?? ''
+      paintSpokenWord(prose ? spokenWordRange(prose, { verseText, start: word.start, text: word.text }) : null)
+    },
+    { flush: 'post' }
+  )
+  onBeforeUnmount(() => paintSpokenWord(null))
 }
 
 // Footnotes pulled out of each verse, collected under the chapter (keyed by verse+label).
@@ -235,6 +256,42 @@ function wordsTappableIn(n: number): boolean {
   if (!wordStudyOn.value) return false
   const vs = reader.selectedVerses
   return vs.length === 0 || vs.includes(n)
+}
+
+// Older browsers render the highlight inside the same prose and word buttons.
+const fallbackWord = computed(() => {
+  const word = spokenWord.value
+  if (paintSpokenWord || !settings.followAlong || !word) return null
+  const verse = reader.data?.verses.find((v) => v.n === word.verse)
+  if (!verse) return null
+
+  const tappable = wordsTappableIn(verse.n)
+  const pieces = verse.segments.length ? verse.segments.map((segment, index) => {
+    if (segment.kind === 'note') return { lead: '', text: '' }
+    const lead = segLead(verse.segments, index)
+    return segment.kind === 'word' && tappable
+      ? { lead, text: segment.text }
+      : { lead: '', text: lead + segment.text }
+  }) : [{ lead: '', text: verse.text }]
+  const renderedText = pieces.map(({ lead, text }) => lead + text).join('')
+  const offsets = spokenWordOffsets(renderedText, { verseText: verse.text, start: word.start, text: word.text })
+  if (!offsets) return null
+
+  let end = 0
+  const fragments = pieces.map(({ lead, text }) => {
+    const start = end + lead.length
+    end = start + text.length
+    const from = Math.max(0, offsets.start - start)
+    const to = Math.min(text.length, offsets.end - start)
+    if (from >= to) return null
+    return { before: text.slice(0, from), word: text.slice(from, to), after: text.slice(to) }
+  })
+  return { verse: verse.n, fragments }
+})
+
+function fallbackWordFragment(verse: number, index = 0) {
+  const word = fallbackWord.value
+  return word?.verse === verse ? word.fragments[index] : null
 }
 
 // Returned tags describe this chapter; their absence cannot establish module-wide support.
@@ -331,7 +388,7 @@ const {
   anchor: noteAnchor, anchorPassage, anchorSelection: anchorNoteSelection,
   title: noteTitle, body: noteBody, savedNote, error: noteError, saving: noteSaving,
   save: saveNote, openNote
-} = useNotes()
+} = useNotes({ retainAnchorWhileEmpty: true })
 const composerOpen = ref(false)
 const composer = ref<InstanceType<typeof NoteComposer> | null>(null)
 // Keep one editor mounted in a detached Teleport host. Moving this host into the
@@ -726,7 +783,10 @@ function menuNote() {
                     :data-strongs="seg.strongs.join(' ')"
                     :aria-label="`Study ${seg.text} (${seg.strongs.join(', ')})`"
                     @click.stop="onWordClick(v.n, seg.strongs, $event)"
-                  >{{ seg.text }}</button></template><sup
+                  >{{ fallbackWordFragment(v.n, i) ? '' : seg.text }}<SpokenWordText
+                    v-if="fallbackWordFragment(v.n, i)"
+                    :fragment="fallbackWordFragment(v.n, i)!"
+                  /></button></template><sup
                     v-else-if="seg.kind === 'note' && settings.showFootnotes"
                     class="noteref"
                     data-selection-ignore
@@ -736,7 +796,13 @@ function menuNote() {
                   /><span
                     v-else
                     :data-strongs="seg.kind === 'word' ? seg.strongs.join(' ') : undefined"
-                  >{{ segLead(v.segments, i) + seg.text }}</span></template></template><template v-else>{{ v.text }}</template></span><button
+                  >{{ fallbackWordFragment(v.n, i) ? '' : segLead(v.segments, i) + seg.text }}<SpokenWordText
+                    v-if="fallbackWordFragment(v.n, i)"
+                    :fragment="fallbackWordFragment(v.n, i)!"
+                  /></span></template></template><template v-else>{{ fallbackWordFragment(v.n) ? '' : v.text }}<SpokenWordText
+                    v-if="fallbackWordFragment(v.n)"
+                    :fragment="fallbackWordFragment(v.n)!"
+                  /></template></span><button
                     v-if="notesOnVerse(v.n).length"
                     class="verse-note-marker"
                     data-selection-ignore
@@ -1343,6 +1409,8 @@ h1 {
 .verses {
   line-height: 1.85;
   text-wrap: pretty;
+  /* Dyslexia-friendly: ragged-right, never justified, regardless of theme or typography. */
+  text-align: left;
 }
 .verse {
   cursor: text;
