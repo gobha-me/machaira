@@ -114,6 +114,30 @@ describe('DELETE /api/sources/:module', () => {
     assert.equal(uninstallModule.mock.callCount(), 0)
   })
 
+  const invalidModules = ['../etc', '..%2Fetc', 'WEB/path', 'WEB\\path', 'WEB name', '*', 'WEB\n', '_WEB']
+  for (const moduleName of invalidModules) {
+    it(`rejects an administrator uninstall of ${JSON.stringify(moduleName)} without calling SWORD`, async () => {
+      const response = await app.inject({
+        method: 'DELETE',
+        url: `/api/sources/${encodeURIComponent(moduleName)}`,
+        cookies: adminCookies
+      })
+      assert.equal(response.statusCode, 400)
+      assert.deepEqual(response.json(), { error: 'Invalid module' })
+      assert.equal(uninstallModule.mock.callCount(), 0)
+    })
+  }
+
+  it('rejects an administrator uninstall of an overlong module name without calling SWORD', async () => {
+    const response = await app.inject({
+      method: 'DELETE',
+      url: `/api/sources/${'x'.repeat(129)}`,
+      cookies: adminCookies
+    })
+    assert.ok([400, 414].includes(response.statusCode), String(response.statusCode))
+    assert.equal(uninstallModule.mock.callCount(), 0)
+  })
+
   it('returns success when SWORD resolves an administrator uninstall of an unknown module', async () => {
     const response = await app.inject({ ...unknownRequest, cookies: adminCookies })
     assert.equal(response.statusCode, 200)
