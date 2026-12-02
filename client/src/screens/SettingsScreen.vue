@@ -320,13 +320,14 @@ function resetPlan() {
 }
 
 // Export only complete snapshots: both the notes and the highlights of this account must have loaded.
-const exportReady = computed(() => notes.loaded && reader.highlightsLoaded)
-const notesLoadError = computed(() => (!notes.loaded && !notes.loading ? notes.error : null))
+const exportReady = computed(() => !importing.value
+  && notes.loaded && !notes.loading && reader.highlightsLoaded && !reader.highlightsLoading)
+const notesLoadError = computed(() => (!notes.loaded && !notes.loading ? notes.loadError : null))
 const highlightsLoadError = computed(() => (
   !reader.highlightsLoaded && !reader.highlightsLoading ? reader.highlightsLoadError : null
 ))
 const exportLoadFailed = computed(() => !exportReady.value
-  && !notes.loading && !reader.highlightsLoading
+  && !importing.value && !notes.loading && !reader.highlightsLoading
   && (notesLoadError.value !== null || highlightsLoadError.value !== null))
 const exportLoadMessage = computed(() => {
   const failed = [
@@ -357,12 +358,13 @@ async function doExport() {
 }
 
 async function importLegacyData() {
-  if (!auth.user || importDone.value) return
+  const user = auth.user
+  if (!user || importing.value || importDone.value) return
   const noteCount = legacyNotes.value.length
   const highlightCount = legacyHighlights.value.length
   const confirmed = window.confirm(
     `Import ${noteCount} browser note${noteCount === 1 ? '' : 's'} and `
-      + `${highlightCount} highlight${highlightCount === 1 ? '' : 's'} into ${auth.user.username}? `
+      + `${highlightCount} highlight${highlightCount === 1 ? '' : 's'} into ${user.username}? `
       + 'Existing server records will not be overwritten.'
   )
   if (!confirmed) return
@@ -370,10 +372,15 @@ async function importLegacyData() {
   importMessage.value = ''
   try {
     const result = await api.importPersonalData(legacyNotes.value, legacyHighlights.value)
-    markLegacyImportComplete(auth.user.id)
+    if (auth.user?.id !== user.id) return
+    const refresh = Promise.allSettled([
+      notes.load({ refresh: true }),
+      reader.loadHighlights({ refresh: true })
+    ])
+    markLegacyImportComplete(user.id)
     importDone.value = true
     importMessage.value = `Imported ${result.notesImported} notes and ${result.highlightsImported} highlights`
-    await Promise.all([notes.load(), reader.loadHighlights()])
+    await refresh
   } catch (error) {
     importMessage.value = `Import failed: ${(error as Error).message}`
   } finally {

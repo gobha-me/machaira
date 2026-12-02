@@ -228,7 +228,7 @@ export const useReader = defineStore('reader', {
       if (generation === readerGeneration && this.activeUserId === userId) this.ready = true
       return initialResult
     },
-    async loadHighlights(): Promise<void> {
+    async loadHighlights({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
       const accountGeneration = readerGeneration
       const generation = ++highlightLoadGeneration
       latestHighlightLoad = generation
@@ -236,14 +236,14 @@ export const useReader = defineStore('reader', {
       const touched = new Set<string>()
       touchedDuringLoad = touched
       this.highlightsLoading = true
+      if (refresh) this.highlightsLoaded = false
       this.highlightsLoadError = null
       try {
         const all = await api.highlights()
         const map: Record<string, string> = {}
         for (const h of all) map[h.key] = h.color
         if (generation !== highlightLoadGeneration) {
-          // A highlight edit superseded this response. Before the first complete load the local
-          // map holds only those edits, so merge them over the fetched set instead of dropping it.
+          // If the local map is incomplete, merge concurrent edits over the fetched set.
           if (!owns() || this.highlightsLoaded) return
           for (const key of touched) {
             const color = this.highlights[key]
