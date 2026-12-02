@@ -32,7 +32,7 @@ describe('auth store', () => {
 
   it('stores the authenticated owner after bootstrap', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(response({
-      user: { id: 'owner-id', username: 'Owner', role: 'admin' }
+      user: { id: 'owner-id', username: 'Owner', role: 'admin', mustChangePassword: false, setupCompleted: true }
     }, 201))
     const auth = useAuth()
 
@@ -43,11 +43,55 @@ describe('auth store', () => {
     expect(auth.user?.username).toBe('Owner')
   })
 
+  it('keeps the server onboarding flags through login, session restore, password change, and setup', async () => {
+    const forced = {
+      id: 'member-id', username: 'Reader', role: 'member',
+      mustChangePassword: true, setupCompleted: false
+    }
+    const readyForSetup = { ...forced, mustChangePassword: false }
+    const completed = { ...readyForSetup, setupCompleted: true }
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response({ user: forced }))
+      .mockResolvedValueOnce(response({ state: 'authenticated', user: forced }))
+      .mockResolvedValueOnce(response(undefined, 204))
+      .mockResolvedValueOnce(response(undefined, 204))
+      .mockResolvedValueOnce(response(undefined, 204))
+      .mockResolvedValueOnce(response({ user: completed }))
+      .mockResolvedValueOnce(response({ state: 'authenticated', user: completed }))
+    const auth = useAuth()
+
+    await auth.login('Reader', 'temporary reader password')
+    expect(auth.authenticated).toBe(true)
+    expect(auth.user).toEqual(forced)
+
+    // A fresh store must learn the required state from the session response.
+    setActivePinia(createPinia())
+    const restored = useAuth()
+    await restored.initialize()
+    expect(restored.authenticated).toBe(true)
+    expect(restored.user).toEqual(forced)
+    await restored.changePassword('temporary reader password', 'permanent reader password')
+    expect(restored.user).toEqual(readyForSetup)
+    await restored.completeSetup()
+    expect(restored.user).toEqual(completed)
+    await restored.logout()
+    expect(restored.user).toBeNull()
+    await restored.login('Reader', 'permanent reader password')
+    expect(restored.user).toEqual(completed)
+    await restored.initialize()
+    expect(restored.user).toEqual(completed)
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/auth/login', '/api/auth/status', '/api/auth/password', '/api/auth/setup-complete',
+      '/api/auth/logout', '/api/auth/login', '/api/auth/status'
+    ])
+  })
+
   it('returns to login when an authenticated API request expires', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(response({
         state: 'authenticated',
-        user: { id: 'member-id', username: 'Reader', role: 'member' }
+        user: { id: 'member-id', username: 'Reader', role: 'member', mustChangePassword: false, setupCompleted: true }
       }))
       .mockResolvedValueOnce(response({ error: 'Authentication required' }, 401))
     const auth = useAuth()
@@ -65,7 +109,7 @@ describe('auth store', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
     const auth = useAuth()
     auth.state = 'authenticated'
-    auth.user = { id: 'owner-id', username: 'Owner', role: 'admin' }
+    auth.user = { id: 'owner-id', username: 'Owner', role: 'admin', mustChangePassword: false, setupCompleted: true }
 
     await expect(auth.logout()).resolves.toBeUndefined()
 
@@ -77,14 +121,14 @@ describe('auth store', () => {
     let finish!: (value: Response) => void
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(response({
-        state: 'authenticated', user: { id: 'first', username: 'Reader', role: 'member' }
+        state: 'authenticated', user: { id: 'first', username: 'Reader', role: 'member', mustChangePassword: false, setupCompleted: true }
       }))
       .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve }))
     const auth = useAuth()
     await auth.initialize()
     const pending = api.users()
     invalidateAccountRequests()
-    auth.user = { id: 'current', username: 'Current', role: 'member' }
+    auth.user = { id: 'current', username: 'Current', role: 'member', mustChangePassword: false, setupCompleted: true }
     finish(response({ error: 'Authentication required' }, 401))
     await expect(pending).rejects.toMatchObject({ status: 401 })
     expect(auth.user?.id).toBe('current')

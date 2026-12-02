@@ -226,6 +226,139 @@ describe('authentication API', () => {
       await app.close()
     }
   })
+
+  it('requires a provisioned member to change password and remembers setup across sign-in and reset', async (t) => {
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+    })
+    t.after(() => app.close())
+
+    const temporary = 'temporary reader password'
+    const permanent = 'permanent reader password'
+    const resetPassword = 'administrator reset password'
+    const setupUrl = '/api/auth/setup-complete'
+    const preferencesUrl = '/api/me/preferences'
+    const passwordRequired = { error: 'Password change required' }
+    const owner = await app.inject({
+      method: 'POST', url: '/api/auth/bootstrap',
+      payload: { username: 'Owner', password: 'owner bootstrap password' }
+    })
+    assert.equal(owner.statusCode, 201)
+    const ownerUser = { id: owner.json().user.id, username: 'Owner', role: 'admin', mustChangePassword: false, setupCompleted: true }
+    assert.deepEqual(owner.json(), { user: ownerUser })
+    const ownerHeaders = { cookie: cookie(owner) }
+
+    const created = await app.inject({
+      method: 'POST', url: '/api/users', headers: ownerHeaders,
+      payload: { username: 'Reader', password: temporary, role: 'member' }
+    })
+    assert.equal(created.statusCode, 201)
+    const memberId = created.json().user.id as string
+    assert.ok(memberId)
+    const forcedUser = { id: memberId, username: 'Reader', role: 'member', mustChangePassword: true, setupCompleted: false }
+    const status = (cookie: string) => app.inject({ url: '/api/auth/status', headers: { cookie } })
+    const login = (password: string) => app.inject({
+      method: 'POST', url: '/api/auth/login', payload: { username: 'Reader', password }
+    })
+    const logout = (cookie: string) => app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } })
+
+    const firstLogin = await login(temporary)
+    assert.equal(firstLogin.statusCode, 200)
+    assert.deepEqual(firstLogin.json(), { user: forcedUser })
+    const firstCookie = cookie(firstLogin)
+    const forcedStatus = await status(firstCookie)
+    assert.equal(forcedStatus.statusCode, 200)
+    assert.deepEqual(forcedStatus.json(), { state: 'authenticated', user: forcedUser })
+
+    for (const { method, url, payload } of [
+      { method: 'GET', url: preferencesUrl + '?readerTypography=1' },
+      { method: 'GET', url: '/api/notes' },
+      { method: 'GET', url: '/api/users' },
+      { method: 'PATCH', url: `/api/users/${memberId}`, payload: { disabled: true } },
+      { method: 'POST', url: setupUrl },
+      { method: 'POST', url: '/api/auth/login', payload: { username: 'Reader', password: temporary } }
+    ] as const) {
+      const blocked = await app.inject({ method, url, headers: { cookie: firstCookie }, payload })
+      assert.equal(blocked.statusCode, 403, `${method} ${url}`)
+      assert.deepEqual(blocked.json(), passwordRequired, `${method} ${url}`)
+    }
+    const health = await app.inject({ url: '/api/health', headers: { cookie: firstCookie } })
+    assert.equal(health.statusCode, 200)
+    assert.deepEqual(health.json(), { ok: true })
+    assert.deepEqual((await status(ownerHeaders.cookie)).json(), { state: 'authenticated', user: ownerUser })
+    for (const url of [preferencesUrl, '/api/notes', '/api/users']) {
+      assert.equal((await app.inject({ url, headers: ownerHeaders })).statusCode, 200, url)
+    }
+
+    const forcedLogout = await logout(firstCookie)
+    assert.equal(forcedLogout.statusCode, 204)
+    assert.deepEqual((await status(firstCookie)).json(), { state: 'anonymous' })
+    const secondTemporaryLogin = await login(temporary)
+    assert.equal(secondTemporaryLogin.statusCode, 200)
+    const temporaryCookie = cookie(secondTemporaryLogin)
+    const changePassword = (currentPassword: string, newPassword: string) => app.inject({
+      method: 'POST', url: '/api/auth/password', headers: { cookie: temporaryCookie },
+      payload: { currentPassword, newPassword }
+    })
+    const same = await changePassword(temporary, temporary)
+    assert.equal(same.statusCode, 400)
+    assert.deepEqual(same.json(), { error: 'Choose a password different from your current password' })
+    assert.equal(same.headers['set-cookie'], undefined)
+    const wrong = await changePassword('incorrect reader password', permanent)
+    assert.equal(wrong.statusCode, 403)
+    assert.deepEqual(wrong.json(), { error: 'Current password is incorrect' })
+    assert.equal(wrong.headers['set-cookie'], undefined)
+    assert.deepEqual((await status(temporaryCookie)).json(), { state: 'authenticated', user: forcedUser })
+
+    const changed = await changePassword(temporary, permanent)
+    assert.equal(changed.statusCode, 204, changed.body)
+    const changedCookie = cookie(changed)
+    assert.notEqual(changedCookie, temporaryCookie)
+    assert.deepEqual((await status(temporaryCookie)).json(), { state: 'anonymous' })
+    const setupUser = { ...forcedUser, mustChangePassword: false }
+    assert.deepEqual((await status(changedCookie)).json(), { state: 'authenticated', user: setupUser })
+    const memberHeaders = { cookie: changedCookie }
+    const defaults = await app.inject({ url: preferencesUrl, headers: memberHeaders })
+    assert.equal(defaults.statusCode, 200)
+    assert.equal(defaults.json(), null)
+    const notes = await app.inject({ url: '/api/notes', headers: memberHeaders })
+    assert.equal(notes.statusCode, 200)
+    assert.deepEqual(notes.json(), { notes: [] })
+    const adminOnly = await app.inject({ url: '/api/users', headers: memberHeaders })
+    assert.equal(adminOnly.statusCode, 403)
+    assert.deepEqual(adminOnly.json(), { error: 'Administrator access required' })
+
+    const unauthenticated = await app.inject({ method: 'POST', url: setupUrl })
+    assert.equal(unauthenticated.statusCode, 401)
+    const completedUser = { ...setupUser, setupCompleted: true }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const completed = await app.inject({ method: 'POST', url: setupUrl, headers: memberHeaders })
+      assert.equal(completed.statusCode, 204)
+      assert.equal(completed.body, '')
+      assert.deepEqual((await status(changedCookie)).json(), { state: 'authenticated', user: completedUser })
+    }
+    const afterSkip = await app.inject({ url: preferencesUrl, headers: memberHeaders })
+    assert.equal(afterSkip.statusCode, 200)
+    assert.deepEqual(afterSkip.json(), defaults.json())
+    assert.equal((await logout(changedCookie)).statusCode, 204)
+    assert.deepEqual((await status(changedCookie)).json(), { state: 'anonymous' })
+    assert.equal((await login(temporary)).statusCode, 401)
+    const returning = await login(permanent)
+    assert.equal(returning.statusCode, 200)
+    assert.deepEqual(returning.json(), { user: completedUser })
+
+    const reset = await app.inject({
+      method: 'POST', url: `/api/users/${memberId}/password`, headers: ownerHeaders,
+      payload: { password: resetPassword }
+    })
+    assert.equal(reset.statusCode, 204)
+    assert.deepEqual((await status(cookie(returning))).json(), { state: 'anonymous' })
+    const afterReset = await login(resetPassword)
+    assert.equal(afterReset.statusCode, 200)
+    const resetUser = { ...completedUser, mustChangePassword: true }
+    assert.deepEqual(afterReset.json(), { user: resetUser })
+    assert.deepEqual((await status(cookie(afterReset))).json(), { state: 'authenticated', user: resetUser })
+  })
 })
 
 describe('authentication storage', () => {
