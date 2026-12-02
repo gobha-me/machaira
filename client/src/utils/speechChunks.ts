@@ -8,6 +8,7 @@ const graphemeSegmenter = typeof Intl.Segmenter === 'function'
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   : null
 const dictionaryScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
+const hanOnly = /^\p{Script=Han}+$/u
 
 /** Infer a word for engines that report its position without its length. */
 export function speechWordAt(text: string, start: number): { index: number; segment: string } | undefined {
@@ -18,9 +19,8 @@ export function speechWordAt(text: string, start: number): { index: number; segm
       const before = text.slice(0, word.index)
       const after = text.slice(word.index + word.segment.length)
       const hasAdjacentWordText = /[\p{L}\p{M}\p{N}]$/u.test(before) || /^[\p{L}\p{M}\p{N}]/u.test(after)
-      // A dictionary can group an entire unspaced clause. Use the boundary's
-      // grapheme when the dictionary found no break or disagrees on the start.
-      if (!hasAdjacentWordText || word.index !== start) {
+      // The dictionary can group an unbroken Han clause into a single word.
+      if (word.index !== start || (hanOnly.test(word.segment) && !hasAdjacentWordText)) {
         return graphemeSegmenter?.segment(text).containing(start)
       }
     }
