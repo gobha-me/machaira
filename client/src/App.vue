@@ -39,6 +39,12 @@ const router = useRouter()
 const { initialize: initializeReader, routeError } = useReaderRouting(personalReady)
 const personalError = ref<string | null>(null)
 let personalLoadGeneration = 0
+// True once the sign-in screen has been reached. The next identity is then an interactive
+// sign-in, whose landing must not inherit a hash route left by a previous session.
+let awaitingSignIn = false
+watch(() => auth.state, (state) => {
+  if (state === 'anonymous' || state === 'bootstrap') awaitingSignIn = true
+}, { flush: 'sync', immediate: true })
 
 const optionalFeatures = reactive([
   { label: 'Notes', load: () => notes.load() },
@@ -122,13 +128,17 @@ function onOnline(): void {
   void reader.restorePosition()
 }
 
-async function loadPersonalData(userId: string): Promise<void> {
+async function loadPersonalData(userId: string, landOnLastPassage = false): Promise<void> {
   const generation = ++personalLoadGeneration
   personalLoading.value = true
   personalReady.value = false
   personalError.value = null
   try {
     await settings.restore()
+    if (generation !== personalLoadGeneration || auth.user?.id !== userId) return
+    // After signing in, open this account's own last passage instead of any screen or
+    // passage hash left in the browser by an earlier session.
+    if (landOnLastPassage) await router.replace({ name: 'read' })
     if (generation !== personalLoadGeneration || auth.user?.id !== userId) return
     await initializeReader()
     if (generation === personalLoadGeneration && auth.user?.id === userId) {
@@ -182,7 +192,9 @@ watch(
       feature.loading = false
       feature.error = null
     }
-    if (userId) void loadPersonalData(userId)
+    const signedIn = userId !== null && awaitingSignIn
+    if (userId) awaitingSignIn = false
+    if (userId) void loadPersonalData(userId, signedIn)
     else personalLoading.value = false
   },
   { flush: 'sync' }
