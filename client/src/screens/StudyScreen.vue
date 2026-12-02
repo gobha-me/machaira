@@ -7,7 +7,7 @@ import { useCompare } from '../composables/useCompare'
 import { useWordStudy } from '../composables/useWordStudy'
 import { useNotes } from '../composables/useNotes'
 import { usePassageMenu } from '../composables/usePassageMenu'
-import { segLead } from '../utils/text'
+import { isLineBreak, segLead } from '../utils/text'
 import PassageActions from '../components/PassageActions.vue'
 import TextSelectionActions from '../components/TextSelectionActions.vue'
 import StrongsCard from '../components/StrongsCard.vue'
@@ -310,7 +310,7 @@ function menuNote() {
           @click.stop="onWordClick(v.n, seg.strongs, $event)"
         >{{ seg.text }}</button></template><template
           v-else-if="seg.kind === 'note'"
-        /><template v-else>{{ segLead(v.segments, i) + seg.text }}</template></template></span>{{ ' ' }}</span>
+        /><br v-else-if="isLineBreak(seg)"><template v-else>{{ segLead(v.segments, i) + seg.text }}</template></template></span>{{ ' ' }}</span>
       </div>
       <p
         v-if="reader.highlightError"
