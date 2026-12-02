@@ -171,6 +171,7 @@ const toolsOpen = ref(false)
 const connectionsOpen = ref(false)
 const readingEl = ref<HTMLElement | null>(null)
 const toolsEl = ref<HTMLElement | null>(null)
+const railCardsEl = ref<HTMLElement | null>(null)
 const connectionsPanel = ref<InstanceType<typeof ConnectionsPanel> | null>(null)
 const toolsToggleEl = ref<HTMLButtonElement | null>(null)
 const toolsCloseEl = ref<HTMLButtonElement | null>(null)
@@ -270,7 +271,9 @@ const {
 function openCompare() {
   // Set active first — loadCompare reads it synchronously.
   compareOpen.value = true
-  void openTools()
+  void openTools().then(() => {
+    if (railCardsEl.value) railCardsEl.value.scrollTop = 0
+  })
   syncCompare()
 }
 
@@ -835,144 +838,149 @@ function menuNote() {
           </div>
 
           <div
-            v-if="compareOpen"
-            class="word-card"
+            ref="railCardsEl"
+            class="rail-cards"
           >
-            <div class="word-card-head">
-              <span class="word-card-label">Compare · {{ reader.bookName }} {{ reader.chapter }}:{{ compareFocusLabel }}</span>
-              <button
-                class="word-card-close hover-ink"
-                @click="closeCompare"
-              >
-                ✕
-              </button>
-            </div>
-            <ComparePanel
-              variant="rail"
-              :rows="compareRows"
-              :comparing="comparing"
-              :error="compareError"
-            />
-          </div>
-
-          <CommentaryPanel
-            v-if="commentaryOpen"
-            closable
-            @close="closeCommentary"
-          />
-
-          <ConnectionsPanel
-            v-if="connectionsOpen"
-            ref="connectionsPanel"
-            @navigated="scrollToConnection"
-            @close="closeConnections"
-          />
-
-          <div
-            v-if="wordStudyOn || (settings.showStrongs && (strongsEntry || strongsLoading || strongsError))"
-            class="word-card"
-          >
-            <div class="word-card-head">
-              <span class="word-card-label">Word study<template v-if="strongsKey"> · {{ strongsKey }}</template></span>
-              <button
-                class="word-card-close hover-ink"
-                @click="closeWordStudy"
-              >
-                ✕
-              </button>
-            </div>
             <div
-              v-if="strongsLoading"
-              class="word-card-state"
+              v-if="compareOpen"
+              class="word-card"
             >
-              Looking up…
-            </div>
-            <p
-              v-else-if="strongsError"
-              class="word-card-error"
-              role="alert"
-            >
-              {{ strongsError }}
-            </p>
-            <StrongsCard
-              v-else-if="strongsEntry"
-              :entry="strongsEntry"
-            />
-            <p
-              v-else-if="!chapterHasStrongs"
-              class="word-card-state"
-            >
-              No Strong’s tags were returned for this chapter in {{ reader.moduleName }}. Try another passage or a tagged translation.
-            </p>
-            <p
-              v-else
-              class="word-card-state"
-            >
-              Tap a highlighted word in the passage to open its Greek or Hebrew entry.
-            </p>
-          </div>
-
-          <div class="hint-card">
-            <div class="hint-label">
-              Reading
-            </div>
-            <div
-              class="hint-body"
-              :title="activeTranslationLabel"
-            >
-              {{ reader.moduleName }} · {{ reader.bookName }} {{ reader.chapter }}
-            </div>
-          </div>
-
-          <div
-            v-if="plan.enabled"
-            class="plan-card"
-          >
-            <div class="plan-label">
-              Reading plan · Day {{ plan.currentDay }}/{{ PLAN_DAYS }}
-            </div>
-            <div class="plan-today">
-              {{ plan.todayLabel }}
-            </div>
-            <div class="plan-track">
-              <div
-                class="plan-fill"
-                :style="{ width: plan.percent + '%' }"
+              <div class="word-card-head">
+                <span class="word-card-label">Compare · {{ reader.bookName }} {{ reader.chapter }}:{{ compareFocusLabel }}</span>
+                <button
+                  class="word-card-close hover-ink"
+                  @click="closeCompare"
+                >
+                  ✕
+                </button>
+              </div>
+              <ComparePanel
+                variant="rail"
+                :rows="compareRows"
+                :comparing="comparing"
+                :error="compareError"
               />
             </div>
-            <div class="plan-meta">
-              {{ plan.chaptersRead }}/{{ plan.totalChapters }} chapters
-              <span :class="{ ok: plan.onTrack }">· {{ plan.onTrack ? 'on track' : `${plan.behindBy} behind` }}</span>
-            </div>
-            <div class="plan-actions">
-              <button
-                class="plan-open"
-                @click="openTodayReading"
-              >
-                Open today
-              </button>
-              <button
-                class="plan-mark"
-                :class="{ done: plan.todayComplete }"
-                @click="plan.markDayRead(plan.currentDayIndex)"
-              >
-                {{ plan.todayComplete ? 'Read ✓' : 'Mark read' }}
-              </button>
-            </div>
-          </div>
 
-          <div
-            v-if="reader.highlightError"
-            class="error"
-            role="alert"
-          >
-            {{ reader.highlightError }}
-          </div>
-          <div class="hint-text desktop-hint">
-            Select any verse to compare, highlight, or start a note.
-          </div>
-          <div class="hint-text mobile-hint">
-            Tap a verse number to select it; long-press another number to extend. Long-press text for word and phrase actions.
+            <CommentaryPanel
+              v-if="commentaryOpen"
+              closable
+              @close="closeCommentary"
+            />
+
+            <ConnectionsPanel
+              v-if="connectionsOpen"
+              ref="connectionsPanel"
+              @navigated="scrollToConnection"
+              @close="closeConnections"
+            />
+
+            <div
+              v-if="wordStudyOn || (settings.showStrongs && (strongsEntry || strongsLoading || strongsError))"
+              class="word-card"
+            >
+              <div class="word-card-head">
+                <span class="word-card-label">Word study<template v-if="strongsKey"> · {{ strongsKey }}</template></span>
+                <button
+                  class="word-card-close hover-ink"
+                  @click="closeWordStudy"
+                >
+                  ✕
+                </button>
+              </div>
+              <div
+                v-if="strongsLoading"
+                class="word-card-state"
+              >
+                Looking up…
+              </div>
+              <p
+                v-else-if="strongsError"
+                class="word-card-error"
+                role="alert"
+              >
+                {{ strongsError }}
+              </p>
+              <StrongsCard
+                v-else-if="strongsEntry"
+                :entry="strongsEntry"
+              />
+              <p
+                v-else-if="!chapterHasStrongs"
+                class="word-card-state"
+              >
+                No Strong’s tags were returned for this chapter in {{ reader.moduleName }}. Try another passage or a tagged translation.
+              </p>
+              <p
+                v-else
+                class="word-card-state"
+              >
+                Tap a highlighted word in the passage to open its Greek or Hebrew entry.
+              </p>
+            </div>
+
+            <div class="hint-card">
+              <div class="hint-label">
+                Reading
+              </div>
+              <div
+                class="hint-body"
+                :title="activeTranslationLabel"
+              >
+                {{ reader.moduleName }} · {{ reader.bookName }} {{ reader.chapter }}
+              </div>
+            </div>
+
+            <div
+              v-if="plan.enabled"
+              class="plan-card"
+            >
+              <div class="plan-label">
+                Reading plan · Day {{ plan.currentDay }}/{{ PLAN_DAYS }}
+              </div>
+              <div class="plan-today">
+                {{ plan.todayLabel }}
+              </div>
+              <div class="plan-track">
+                <div
+                  class="plan-fill"
+                  :style="{ width: plan.percent + '%' }"
+                />
+              </div>
+              <div class="plan-meta">
+                {{ plan.chaptersRead }}/{{ plan.totalChapters }} chapters
+                <span :class="{ ok: plan.onTrack }">· {{ plan.onTrack ? 'on track' : `${plan.behindBy} behind` }}</span>
+              </div>
+              <div class="plan-actions">
+                <button
+                  class="plan-open"
+                  @click="openTodayReading"
+                >
+                  Open today
+                </button>
+                <button
+                  class="plan-mark"
+                  :class="{ done: plan.todayComplete }"
+                  @click="plan.markDayRead(plan.currentDayIndex)"
+                >
+                  {{ plan.todayComplete ? 'Read ✓' : 'Mark read' }}
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="reader.highlightError"
+              class="error"
+              role="alert"
+            >
+              {{ reader.highlightError }}
+            </div>
+            <div class="hint-text desktop-hint">
+              Select any verse to compare, highlight, or start a note.
+            </div>
+            <div class="hint-text mobile-hint">
+              Tap a verse number to select it; long-press another number to extend. Long-press text for word and phrase actions.
+            </div>
           </div>
         </aside>
       </div>
@@ -1446,10 +1454,12 @@ h1 {
 .rail-side {
   width: clamp(170px, 18vw, 225px);
   flex-shrink: 0;
-  padding-top: 196px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+.rail-cards {
+  display: contents;
 }
 .tools-drawer-head,
 .tools-backdrop,
@@ -1748,6 +1758,38 @@ h1 {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+}
+
+@media (width > 768px) {
+  .body {
+    container-type: size;
+  }
+  /* Keep the rail's sticky bounds flush with the end of the passage column. */
+  .cols {
+    padding-bottom: 0;
+  }
+  .reading {
+    padding-bottom: 120px;
+  }
+  .rail-side {
+    position: sticky;
+    top: 14px;
+    align-self: flex-start;
+    margin-top: min(196px, 25cqh);
+    max-height: calc(100cqh - 28px);
+  }
+  .selection-card {
+    flex-shrink: 0;
+  }
+  .rail-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+  }
+  .rail-cards > * {
+    flex-shrink: 0;
+  }
 }
 
 @media (max-width: 768px) {
