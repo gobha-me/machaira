@@ -112,10 +112,8 @@ const previousChapterLabel = computed(() => chapterLabel(reader.previousChapter)
 const nextChapterLabel = computed(() => chapterLabel(reader.nextChapter))
 
 async function goChapter(direction: -1 | 1) {
-  if (!(direction === 1 ? reader.nextChapter : reader.previousChapter)) return
-  stopListening()
-  await reader.stepChapter(direction)
-  if (bodyEl.value) bodyEl.value.scrollTop = 0
+  const moved = await reader.stepChapter(direction)
+  if (moved && bodyEl.value) bodyEl.value.scrollTop = 0
 }
 
 const SWIPE_MIN_DISTANCE = 60

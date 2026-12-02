@@ -414,6 +414,8 @@ export const useReader = defineStore('reader', {
       }
 
       const generation = ++referenceOpenGeneration
+      const moduleGeneration = moduleLoadGeneration
+      const chapterGeneration = chapterLoadGeneration
       const originBook = this.book
       const originChapter = this.chapter
       let data: ChapterPayload
@@ -424,6 +426,8 @@ export const useReader = defineStore('reader', {
       }
       if (
         generation !== referenceOpenGeneration ||
+        moduleGeneration !== moduleLoadGeneration ||
+        chapterGeneration !== chapterLoadGeneration ||
         this.activeUserId !== userId ||
         this.moduleName !== moduleName ||
         this.book !== originBook ||
@@ -455,12 +459,11 @@ export const useReader = defineStore('reader', {
       return { ok: true }
     },
     // Move to the previous (-1) or next (1) chapter, crossing book boundaries. No-op at the ends.
-    async stepChapter(direction: -1 | 1): Promise<void> {
+    async stepChapter(direction: -1 | 1): Promise<boolean> {
       const target = direction === 1 ? this.nextChapter : this.previousChapter
-      if (!target) return
-      this.book = target.book
-      this.chapter = target.chapter
-      await this.loadChapter()
+      if (!target) return false
+      const result = await this.openAvailableRef({ ...target, verseStart: null, verseEnd: null })
+      return result.ok
     },
     async setChapter(n: number): Promise<void> {
       this.chapter = n
