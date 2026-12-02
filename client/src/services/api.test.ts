@@ -240,8 +240,8 @@ describe('reader state API', () => {
     expect(fetchMock.mock.calls).toEqual([
       ['/api/me/reading-cursor', { credentials: 'same-origin' }],
       ['/api/me/reading-cursor', { credentials: 'same-origin', method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cursor) }],
-      ['/api/me/preferences', { credentials: 'same-origin', method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preferences) }],
-      ['/api/me/preferences', { credentials: 'same-origin' }]
+      ['/api/me/preferences?readerTypography=1', { credentials: 'same-origin', method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preferences) }],
+      ['/api/me/preferences?readerTypography=1', { credentials: 'same-origin' }]
     ])
   })
 })
