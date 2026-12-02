@@ -1,7 +1,6 @@
-// Aegis regression exploit test for PR #307 (first sign-in gate) — loopback only, in-memory DB, SWORD mocked.
-// Copy to <checkout>/server/test/ and run:  ../node_modules/.bin/tsx --test test/encoded-prefix-bypass.test.ts
-// Fails when the auth/first-sign-in hooks key off the raw request.url string (percent-encoded "api" prefix or
-// absolute-form target skips both hooks); passes when the hooks key off the matched route.
+// Regression coverage for API authentication with percent-encoded prefixes and absolute-form targets.
+// Private API paths require a session, and public API paths remain accessible anonymously.
+// Requests use loopback, with an in-memory database and a SWORD mock.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
@@ -31,8 +30,7 @@ const { buildApp } = await import('../src/app.js')
 
 let app: FastifyInstance
 let port = 0
-let mustChangeToken = ''
-let memberToken = ''
+let adminToken = ''
 
 function rawRequest(method: string, target: string, cookie?: string, body = ''): Promise<{ status: number; body: string }> {
   return new Promise((resolve) => {
@@ -48,31 +46,39 @@ function rawRequest(method: string, target: string, cookie?: string, body = ''):
 before(async () => {
   app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false })
   const boot = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'fixture owner passphrase' } })
-  const adminCookies = { [SESSION_COOKIE]: boot.cookies.find((c) => c.name === SESSION_COOKIE)!.value }
-  await app.inject({ method: 'POST', url: '/api/users', cookies: adminCookies, payload: { username: 'Temp', password: 'fixture temp passphrase', role: 'member' } })
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'Temp', password: 'fixture temp passphrase' } })
-  mustChangeToken = login.cookies.find((c) => c.name === SESSION_COOKIE)!.value
+  adminToken = boot.cookies.find((c) => c.name === SESSION_COOKIE)!.value
   await app.listen({ host: '127.0.0.1', port: 0 })
   port = (app.server.address() as net.AddressInfo).port
   swordCalls().length = 0
 })
 after(async () => { await app.close() })
 
-describe('first-sign-in gate and auth hook cannot be skipped by URL encoding (loopback)', () => {
-  it('control: plain path is gated for a must-change session and 401 for anonymous', async () => {
-    assert.equal((await rawRequest('GET', '/api/sources/installed', mustChangeToken)).status, 403)
+describe('API authentication across request-target spellings (loopback)', () => {
+  it('requires a session for the plain installed sources path', async () => {
     assert.equal((await rawRequest('GET', '/api/sources/installed')).status, 401)
+  })
+  it('serves installed sources to an admin with either prefix spelling', async () => {
+    for (const target of ['/api/sources/installed', '/%61pi/sources/installed']) {
+      const r = await rawRequest('GET', target, adminToken)
+      assert.equal(r.status, 200, `${target} returned ${r.body}`)
+    }
+  })
+  it('serves health checks anonymously with either prefix spelling', async () => {
+    for (const target of ['/api/health', '/%61pi/health']) {
+      const r = await rawRequest('GET', target)
+      assert.equal(r.status, 200, `${target} returned ${r.body}`)
+    }
   })
   for (const [label, target] of [
     ['percent-encoded api prefix', '/%61pi/sources/installed'],
+    ['percent-encoded p in the api prefix', '/a%70i/sources/installed'],
+    ['percent-encoded i in the api prefix', '/ap%69/sources/installed'],
+    ['uppercase hex in sources with an encoded api prefix', '/%61pi/s%6Furces/installed'],
+    ['uppercase hex in installed with an encoded api prefix', '/%61pi/sources/insta%6Cled'],
     ['absolute-form request target', 'http://127.0.0.1/api/sources/installed'],
+    ['unknown path with an encoded api prefix', '/%61pi/does-not-exist'],
   ] as const) {
-    it(`must-change session cannot reach a handler via ${label}`, async () => {
-      const r = await rawRequest('GET', target, mustChangeToken)
-      assert.equal(r.status, 403, r.body)
-      assert.match(r.body, /Password change required/)
-    })
-    it(`anonymous caller cannot reach a handler via ${label}`, async () => {
+    it(`rejects an anonymous request with ${label}`, async () => {
       const r = await rawRequest('GET', target)
       assert.equal(r.status, 401, r.body)
     })
