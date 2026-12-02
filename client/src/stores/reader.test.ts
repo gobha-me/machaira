@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { api, type BookEntry, type ChapterPayload, type ModuleInfo } from '../services/api'
+import { api, ApiError, type BookEntry, type ChapterPayload, type ModuleInfo } from '../services/api'
 import { useLibrary } from './library'
 import { useReader } from './reader'
 import { useSettings } from './settings'
@@ -167,6 +167,77 @@ describe('reader chapter navigation', () => {
     await reader.stepChapter(-1)
     expect(api.chapter).toHaveBeenCalledExactlyOnceWith('KJV', 'Neh', 13)
     expect(reader.data).toMatchObject({ module: 'KJV', book: 'Neh', chapter: 13 })
+  })
+
+  it('disables both directions while the new translation’s book list is loading', async () => {
+    const reader = useReader()
+    await reader.openRef('APOC', 'Esth', 1)
+    const newBooks = deferred<BookEntry[]>()
+    vi.mocked(api.books).mockReturnValueOnce(newBooks.promise)
+    vi.mocked(api.chapter).mockClear()
+
+    const switching = reader.setModule('KJV')
+    const pendingNeighbours = [reader.previousChapter, reader.nextChapter]
+    await reader.stepChapter(-1)
+    await reader.stepChapter(1)
+    const pendingChapterRequests = [...vi.mocked(api.chapter).mock.calls]
+    newBooks.resolve([nehemiah, esther])
+    await switching
+
+    expect(pendingNeighbours).toEqual([null, null])
+    expect(pendingChapterRequests).toEqual([])
+    expect(reader.data).toMatchObject({ module: 'KJV', book: 'Esth', chapter: 1 })
+    expect(reader.previousChapter).toEqual({ book: 'Neh', chapter: 13 })
+    expect(reader.nextChapter).toEqual({ book: 'Esth', chapter: 2 })
+  })
+
+  it('keeps both directions unavailable when the new translation’s book list fails', async () => {
+    const reader = useReader()
+    await reader.openRef('APOC', 'Esth', 1)
+    vi.mocked(api.books).mockRejectedValueOnce(new Error('Book list unavailable'))
+    vi.mocked(api.chapter).mockClear()
+
+    await reader.setModule('KJV')
+    await reader.stepChapter(-1)
+    await reader.stepChapter(1)
+
+    expect([reader.previousChapter, reader.nextChapter]).toEqual([null, null])
+    expect(api.chapter).not.toHaveBeenCalled()
+  })
+
+  it('uses the book list for a reference opened during a translation switch', async () => {
+    const reader = useReader()
+    await reader.openRef('APOC', 'Tob', 14)
+    const newBooks = deferred<BookEntry[]>()
+    vi.mocked(api.books).mockReturnValueOnce(newBooks.promise)
+    vi.mocked(api.chapter).mockClear()
+
+    const switching = reader.setModule('KJV')
+    const opening = reader.openRef('KJV', 'Neh', 13)
+    newBooks.resolve([nehemiah, esther])
+    await Promise.all([switching, opening])
+    await reader.stepChapter(1)
+
+    expect(vi.mocked(api.chapter).mock.calls).toEqual([
+      ['KJV', 'Neh', 13],
+      ['KJV', 'Esth', 1]
+    ])
+    expect(reader.data).toMatchObject({ module: 'KJV', book: 'Esth', chapter: 1 })
+  })
+
+  it('keeps the last readable chapter when the listed next chapter returns 404', async () => {
+    const reader = useReader()
+    const passage = chapterWithVerses('KJV', 'Neh', 13, [1])
+    vi.mocked(api.chapter).mockResolvedValueOnce(passage)
+    await reader.openRef('KJV', 'Neh', 13)
+    vi.mocked(api.chapter).mockClear()
+    vi.mocked(api.chapter).mockRejectedValueOnce(new ApiError(404, { error: 'no text for KJV Esth 1' }))
+
+    await reader.stepChapter(1)
+
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('KJV', 'Esth', 1)
+    expect(reader).toMatchObject({ moduleName: 'KJV', book: 'Neh', chapter: 13 })
+    expect(reader.data).toEqual(passage)
   })
 })
 
