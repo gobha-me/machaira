@@ -134,4 +134,132 @@ describe('auth store', () => {
     expect(auth.user?.id).toBe('current')
     expect(auth.authenticated).toBe(true)
   })
+
+  describe('password change required responses', () => {
+    const member = {
+      id: 'member-id', username: 'Reader', role: 'member',
+      mustChangePassword: false, setupCompleted: true
+    }
+    const flaggedMember = { ...member, mustChangePassword: true }
+    const gate = { error: 'Password change required' }
+    const gateError = { status: 403, message: gate.error, body: gate }
+
+    it('refreshes status once and marks the authenticated member as requiring a password change', async () => {
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: member }))
+        .mockResolvedValueOnce(response(gate, 403))
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: flaggedMember }))
+      const auth = useAuth()
+      await auth.initialize()
+
+      await expect(api.notes()).rejects.toMatchObject(gateError)
+
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/auth/status', '/api/notes', '/api/auth/status'
+      ])
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/status', {
+        credentials: 'same-origin', cache: 'no-store'
+      })
+      expect(auth.authenticated).toBe(true)
+      expect(auth.user).toEqual(flaggedMember)
+    })
+
+    it('keeps an unrelated 403 without refreshing status', async () => {
+      const forbidden = { error: 'Administrator access required' }
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: member }))
+        .mockResolvedValueOnce(response(forbidden, 403))
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: flaggedMember }))
+      const auth = useAuth()
+      await auth.initialize()
+
+      await expect(api.users()).rejects.toMatchObject({ status: 403, message: forbidden.error, body: forbidden })
+
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/status', '/api/users'])
+      expect(auth.authenticated).toBe(true)
+      expect(auth.user).toEqual(member)
+    })
+
+    it('keeps the last session and original 403 when the status refresh fails', async () => {
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: member }))
+        .mockResolvedValueOnce(response(gate, 403))
+        .mockRejectedValueOnce(new TypeError('Network unavailable'))
+      const auth = useAuth()
+      await auth.initialize()
+
+      await expect(api.notes()).rejects.toMatchObject(gateError)
+
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/auth/status', '/api/notes', '/api/auth/status'
+      ])
+      expect(auth.authenticated).toBe(true)
+      expect(auth.user).toEqual(member)
+    })
+
+    it('keeps the password flag cleared when a gate response arrives after a password change', async () => {
+      let finish!: (value: Response) => void
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: flaggedMember }))
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve }))
+        .mockResolvedValueOnce(response(undefined, 204))
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: member }))
+      const auth = useAuth()
+      await auth.initialize()
+      const pending = api.notes()
+      await auth.changePassword('temporary reader password', 'permanent reader password')
+      expect(auth.user).toEqual(member)
+
+      finish(response(gate, 403))
+      await expect(pending).rejects.toMatchObject(gateError)
+
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/auth/status', '/api/notes', '/api/auth/password', '/api/auth/status'
+      ])
+      expect(auth.authenticated).toBe(true)
+      expect(auth.user).toEqual(member)
+    })
+
+    it('stays anonymous when a gate response arrives after logout', async () => {
+      let finish!: (value: Response) => void
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: member }))
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve }))
+        .mockResolvedValueOnce(response(undefined, 204))
+        .mockResolvedValueOnce(response({ state: 'anonymous' }))
+      const auth = useAuth()
+      await auth.initialize()
+      const pending = api.notes()
+      await auth.logout()
+
+      finish(response(gate, 403))
+      await expect(pending).rejects.toMatchObject(gateError)
+
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/auth/status', '/api/notes', '/api/auth/logout', '/api/auth/status'
+      ])
+      expect(auth.state).toBe('anonymous')
+      expect(auth.user).toBeNull()
+    })
+
+    it('stays anonymous when a status refresh started before logout returns a flagged member', async () => {
+      let finish!: (value: Response) => void
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(response({ state: 'authenticated', user: member }))
+        .mockResolvedValueOnce(response(gate, 403))
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve }))
+        .mockResolvedValueOnce(response(undefined, 204))
+      const auth = useAuth()
+      await auth.initialize()
+      const pending = expect(api.notes()).rejects.toMatchObject(gateError)
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+      await auth.logout()
+
+      finish(response({ state: 'authenticated', user: flaggedMember }))
+      await pending
+
+      expect(auth.state).toBe('anonymous')
+      expect(auth.user).toBeNull()
+    })
+  })
 })

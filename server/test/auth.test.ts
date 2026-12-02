@@ -8,6 +8,7 @@ import { buildApp } from '../src/app.ts'
 import { AuthService } from '../src/auth.ts'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -276,12 +277,32 @@ describe('authentication API', () => {
       { method: 'GET', url: '/api/users' },
       { method: 'PATCH', url: `/api/users/${memberId}`, payload: { disabled: true } },
       { method: 'POST', url: setupUrl },
-      { method: 'POST', url: '/api/auth/login', payload: { username: 'Reader', password: temporary } }
     ] as const) {
       const blocked = await app.inject({ method, url, headers: { cookie: firstCookie }, payload })
       assert.equal(blocked.statusCode, 403, `${method} ${url}`)
       assert.deepEqual(blocked.json(), passwordRequired, `${method} ${url}`)
     }
+    // A separate address gives these requests their own login rate-limit budget.
+    const loginWithCookie = (password: string) => app.inject({
+      method: 'POST', url: '/api/auth/login', headers: { cookie: firstCookie },
+      remoteAddress: '192.0.2.1', payload: { username: 'Reader', password }
+    })
+    const relogin = await loginWithCookie(temporary)
+    assert.equal(relogin.statusCode, 200, relogin.body)
+    assert.deepEqual(relogin.json(), { user: forcedUser })
+    const reloginCookie = cookie(relogin)
+    assert.ok(reloginCookie !== firstCookie, 'sign-in must issue a fresh session cookie')
+    assert.deepEqual((await status(firstCookie)).json(), { state: 'authenticated', user: forcedUser },
+      'successful sign-in must leave the presented temporary session valid')
+    assert.deepEqual((await status(reloginCookie)).json(), { state: 'authenticated', user: forcedUser })
+
+    const wrongLogin = await loginWithCookie('incorrect reader password')
+    assert.equal(wrongLogin.statusCode, 401)
+    assert.deepEqual(wrongLogin.json(), { error: 'Invalid username or password' })
+    assert.equal(wrongLogin.headers['set-cookie'], undefined)
+    assert.deepEqual((await status(firstCookie)).json(), { state: 'authenticated', user: forcedUser },
+      'failed sign-in must leave the presented temporary session valid')
+
     const health = await app.inject({ url: '/api/health', headers: { cookie: firstCookie } })
     assert.equal(health.statusCode, 200)
     assert.deepEqual(health.json(), { ok: true })
@@ -358,6 +379,105 @@ describe('authentication API', () => {
     const resetUser = { ...completedUser, mustChangePassword: true }
     assert.deepEqual(afterReset.json(), { user: resetUser })
     assert.deepEqual((await status(cookie(afterReset))).json(), { state: 'authenticated', user: resetUser })
+  })
+
+  it('keeps temporary sessions gated until a password change revokes them all', async (t) => {
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+    })
+    t.after(() => app.close())
+
+    const owner = await app.inject({
+      method: 'POST', url: '/api/auth/bootstrap',
+      payload: { username: 'Owner', password: 'owner bootstrap password' }
+    })
+    assert.equal(owner.statusCode, 201)
+    const credentials = { username: 'Reader', password: 'temporary reader password' }
+    const created = await app.inject({
+      method: 'POST', url: '/api/users', headers: { cookie: cookie(owner) },
+      payload: { ...credentials, role: 'member' }
+    })
+    assert.equal(created.statusCode, 201)
+    const user = {
+      id: created.json().user.id as string, username: 'Reader', role: 'member',
+      mustChangePassword: true, setupCompleted: false
+    }
+    const initialLogin = await app.inject({ method: 'POST', url: '/api/auth/login', payload: credentials })
+    assert.equal(initialLogin.statusCode, 200, initialLogin.body)
+    assert.deepEqual(initialLogin.json(), { user })
+    const initialCookie = cookie(initialLogin)
+    const temporaryCookies = [initialCookie]
+
+    for (const url of ['/api/auth/login', '/%61pi/auth/login']) {
+      await t.test(`signs in with a live temporary cookie at ${url}`, async () => {
+        const login = await app.inject({
+          method: 'POST', url, headers: { cookie: initialCookie }, payload: credentials
+        })
+        assert.equal(login.statusCode, 200, login.body)
+        assert.deepEqual(login.json(), { user })
+        const session = cookie(login)
+        assert.ok(!temporaryCookies.includes(session), 'sign-in must issue a fresh session cookie')
+        temporaryCookies.push(session)
+      })
+    }
+
+    const status = (cookie: string) => app.inject({ url: '/api/auth/status', headers: { cookie } })
+    for (const session of temporaryCookies) {
+      assert.deepEqual((await status(session)).json(), { state: 'authenticated', user })
+      for (const method of ['GET', 'POST'] as const) {
+        const gated = await app.inject({
+          method, url: '/api/notes', headers: { cookie: session },
+          payload: method === 'POST' ? {} : undefined
+        })
+        assert.equal(gated.statusCode, 403, method)
+        assert.deepEqual(gated.json(), { error: 'Password change required' }, method)
+      }
+    }
+
+    const changed = await app.inject({
+      method: 'POST', url: '/api/auth/password', headers: { cookie: initialCookie },
+      payload: { currentPassword: credentials.password, newPassword: 'permanent reader password' }
+    })
+    assert.equal(changed.statusCode, 204, changed.body)
+    const changedCookie = cookie(changed)
+    assert.ok(!temporaryCookies.includes(changedCookie), 'password change must issue a fresh session cookie')
+    for (const session of temporaryCookies) {
+      assert.deepEqual((await status(session)).json(), { state: 'anonymous' })
+    }
+    assert.deepEqual((await status(changedCookie)).json(), {
+      state: 'authenticated', user: { ...user, mustChangePassword: false }
+    })
+  })
+
+  it('issues a fresh cookie when a member with a permanent password signs in with a session', async (t) => {
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+    })
+    t.after(() => app.close())
+
+    const owner = await app.inject({
+      method: 'POST', url: '/api/auth/bootstrap',
+      payload: { username: 'Owner', password: 'owner bootstrap password' }
+    })
+    assert.equal(owner.statusCode, 201)
+    const memberCookie = await provisionMemberSession(app, cookie(owner))
+    const currentStatus = await app.inject({ url: '/api/auth/status', headers: { cookie: memberCookie } })
+    assert.equal(currentStatus.statusCode, 200)
+    const { state, user } = currentStatus.json()
+    assert.equal(state, 'authenticated')
+    assert.equal(user.mustChangePassword, false)
+
+    const login = await app.inject({
+      method: 'POST', url: '/api/auth/login', headers: { cookie: memberCookie },
+      payload: { username: user.username, password: 'reader permanent password' }
+    })
+    assert.equal(login.statusCode, 200, login.body)
+    assert.deepEqual(login.json(), { user })
+    const newCookie = cookie(login)
+    assert.ok(newCookie !== memberCookie, 'sign-in must issue a fresh session cookie')
+    const newStatus = await app.inject({ url: '/api/auth/status', headers: { cookie: newCookie } })
+    assert.equal(newStatus.statusCode, 200)
+    assert.deepEqual(newStatus.json(), { state: 'authenticated', user })
   })
 
   it('lets a member who must change the password sign in fresh on another device', async (t) => {
