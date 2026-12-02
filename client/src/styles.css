@@ -9,6 +9,21 @@ body {
 a { color: var(--accent, #8A3B34); text-decoration: none; }
 a:hover { filter: brightness(0.85); }
 ::selection { background: rgba(201, 162, 39, 0.3); }
+/* Word being read aloud (engine timings only). A static underline, not color or motion alone,
+   keeps it distinguishable on e-ink and under reduced motion. */
+::highlight(read-aloud-word) {
+  background-color: color-mix(in oklab, var(--accent, #8A3B34) 32%, transparent);
+  color: var(--ink, #231D14);
+  text-decoration: underline 3px var(--ink, #231D14);
+  text-underline-offset: 3px;
+}
+.read-aloud-word {
+  background-color: color-mix(in oklab, var(--accent, #8A3B34) 32%, transparent);
+  color: var(--ink, #231D14);
+  text-decoration: underline;
+  text-decoration-thickness: 3px;
+  text-underline-offset: 3px;
+}
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent, #8A3B34);
   outline-offset: 3px;
