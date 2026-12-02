@@ -687,6 +687,16 @@ function holdJournalRequest<T>(request: () => Promise<T>, records: T) {
   return () => pending.resolve(records)
 }
 
+async function expectJournalExportLoading(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+  const row = exportRow(app)
+  expect(row.get('[role="status"]').text()).toContain('Loading your notes and highlights')
+  const button = row.get('button')
+  expect(button.element.disabled).toBe(true)
+  button.element.click()
+  await flushPromises()
+  expect(downloads).toHaveLength(0)
+}
+
 describe('Settings journal export', () => {
   beforeEach(() => {
     vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
@@ -702,15 +712,6 @@ describe('Settings journal export', () => {
         : holdJournalRequest(api.highlights, [exportHighlight])
     }
 
-    async function expectLoading(app: VueWrapper) {
-      const row = exportRow(app)
-      expect(row.get('[role="status"]').text()).toContain('Loading your notes and highlights')
-      const button = row.get('button')
-      expect(button.element.disabled).toBe(true)
-      button.element.click()
-      await flushPromises()
-    }
-
     async function expectCompleteDownload(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
       const { markdown, json } = await downloadJournal(app, downloads)
       expect(markdown).toContain(`# ${exportNote.title}`)
@@ -723,8 +724,7 @@ describe('Settings journal export', () => {
       const downloads = captureJournalDownloads()
       const app = await startApp('/settings')
 
-      await expectLoading(app)
-      expect(downloads).toHaveLength(0)
+      await expectJournalExportLoading(app, downloads)
 
       finish()
       await flushPromises()
@@ -744,8 +744,7 @@ describe('Settings journal export', () => {
       expect(downloads).toHaveLength(0)
       await retry.trigger('click')
 
-      await expectLoading(app)
-      expect(downloads).toHaveLength(0)
+      await expectJournalExportLoading(app, downloads)
       expect(api[dataset]).toHaveBeenCalledTimes(2)
       expect(api[dataset === 'notes' ? 'highlights' : 'notes']).toHaveBeenCalledOnce()
 
@@ -765,6 +764,147 @@ describe('Settings journal export', () => {
     const { markdown, json } = await downloadJournal(app, downloads)
     expect(markdown).toBe('')
     expect(json).toMatchObject({ notes: [], highlights: [] })
+  })
+
+  it('waits for the active account’s responses when the previous account’s requests finish late', async () => {
+    const finishOldNotes = holdJournalRequest(api.notes, [exportNote])
+    const finishOldHighlights = holdJournalRequest(api.highlights, [exportHighlight])
+    const currentNote = { ...exportNote, id: 'current-note', title: 'Current account', body: 'Current account entry.' }
+    const currentHighlight = { key: 'WEB/Gen/1/3', color: 'blue' }
+    const finishCurrentNotes = holdJournalRequest(api.notes, [currentNote])
+    const finishCurrentHighlights = holdJournalRequest(api.highlights, [currentHighlight])
+    const downloads = captureJournalDownloads()
+    const app = await startApp('/settings')
+
+    useAuth().user = { ...user, id: 'current-reader' }
+    await flushPromises()
+    expect(api.notes).toHaveBeenCalledTimes(2)
+    expect(api.highlights).toHaveBeenCalledTimes(2)
+    finishCurrentNotes()
+    finishOldNotes()
+    finishOldHighlights()
+    await flushPromises()
+    await expectJournalExportLoading(app, downloads)
+
+    finishCurrentHighlights()
+    await flushPromises()
+    const { markdown, json } = await downloadJournal(app, downloads)
+    expect(markdown).toContain(currentNote.body)
+    expect(markdown).not.toContain(exportNote.body)
+    expect(json).toMatchObject({ notes: [currentNote], highlights: [currentHighlight] })
+  })
+
+  describe('after importing legacy browser data', () => {
+    const importedNote = {
+      ...exportNote, id: 'imported-note', title: 'Imported reflection', body: 'An entry from this browser.', updatedAt: 2
+    }
+    const importedHighlight: Highlight = { key: 'WEB/Gen/1/4', color: 'blue' }
+    const refreshedNotes = [importedNote, exportNote]
+    const refreshedHighlights = [exportHighlight, importedHighlight]
+    const importResult = { notesImported: 1, notesSkipped: 0, highlightsImported: 1, highlightsSkipped: 0 }
+
+    beforeEach(() => {
+      vi.mocked(db.legacyPersonalData).mockResolvedValue({ notes: [importedNote], highlights: [importedHighlight] })
+      vi.stubGlobal('confirm', vi.fn(() => true))
+      vi.spyOn(api, 'importPersonalData').mockResolvedValue(importResult)
+    })
+
+    afterEach(() => vi.unstubAllGlobals())
+
+    async function startImport(app: VueWrapper) {
+      getByRole(app.element as HTMLElement, 'button', { name: `Import into ${user.username}` }).click()
+      await flushPromises()
+      expect(api.importPersonalData).toHaveBeenCalledExactlyOnceWith([importedNote], [importedHighlight])
+    }
+
+    async function expectImportedDownload(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+      const { markdown, json } = await downloadJournal(app, downloads)
+      expect(markdown).toContain(exportNote.body)
+      expect(markdown).toContain(importedNote.body)
+      expect(json).toMatchObject({ notes: refreshedNotes, highlights: refreshedHighlights })
+    }
+
+    it('waits through the import and ignores startup snapshots that predate it', async () => {
+      const finishInitialNotes = holdJournalRequest(api.notes, [exportNote])
+      const finishInitialHighlights = holdJournalRequest(api.highlights, [exportHighlight])
+      const finishRefreshNotes = holdJournalRequest(api.notes, refreshedNotes)
+      const finishRefreshHighlights = holdJournalRequest(api.highlights, refreshedHighlights)
+      const finishImport = holdJournalRequest(api.importPersonalData, importResult)
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+
+      await startImport(app)
+      finishImport()
+      await flushPromises()
+      expect(api.notes).toHaveBeenCalledTimes(2)
+      expect(api.highlights).toHaveBeenCalledTimes(2)
+
+      finishRefreshNotes()
+      finishInitialNotes()
+      finishInitialHighlights()
+      await flushPromises()
+      await expectJournalExportLoading(app, downloads)
+
+      finishRefreshHighlights()
+      await flushPromises()
+      await expectImportedDownload(app, downloads)
+    })
+
+    it.each(['notes', 'highlights'] as const)('requires a successful %s refresh before allowing a download', async (dataset) => {
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+      expect(exportRow(app).get('button').text()).toBe('Export')
+
+      const finishImport = holdJournalRequest(api.importPersonalData, importResult)
+      vi.mocked(api.notes).mockResolvedValue(refreshedNotes)
+      vi.mocked(api.highlights).mockResolvedValue(refreshedHighlights)
+      vi.mocked(api[dataset]).mockRejectedValueOnce(new Error('Refresh unavailable'))
+      const finishRetry = dataset === 'notes'
+        ? holdJournalRequest(api.notes, refreshedNotes)
+        : holdJournalRequest(api.highlights, refreshedHighlights)
+
+      await startImport(app)
+      await expectJournalExportLoading(app, downloads)
+      finishImport()
+      await flushPromises()
+
+      const row = exportRow(app)
+      expect(row.get('[role="alert"]').text()).toContain(`${dataset}: Refresh unavailable`)
+      const retry = row.get('button')
+      expect(retry.text()).toBe('Retry loading')
+      expect(downloads).toHaveLength(0)
+      await retry.trigger('click')
+      await expectJournalExportLoading(app, downloads)
+      expect(api[dataset]).toHaveBeenCalledTimes(3)
+      expect(api[dataset === 'notes' ? 'highlights' : 'notes']).toHaveBeenCalledTimes(2)
+
+      finishRetry()
+      await flushPromises()
+      await expectImportedDownload(app, downloads)
+    })
+
+    it('includes a newly saved note and respects a removed highlight when refresh snapshots arrive late', async () => {
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+      const finishRefreshNotes = holdJournalRequest(api.notes, refreshedNotes)
+      const finishRefreshHighlights = holdJournalRequest(api.highlights, refreshedHighlights)
+      const savedNote = { ...exportNote, id: 'new-note', title: 'New note', body: 'Saved during refresh.', updatedAt: 3 }
+      vi.spyOn(api, 'createNote').mockResolvedValue(savedNote)
+      const updateHighlights = vi.spyOn(api, 'updateHighlights').mockResolvedValue()
+
+      await startImport(app)
+      await useNotes().create(savedNote)
+      await useReader().toggleHighlightRange([2])
+      expect(updateHighlights).toHaveBeenCalledExactlyOnceWith([], [exportHighlight.key])
+      await expectJournalExportLoading(app, downloads)
+
+      finishRefreshNotes()
+      finishRefreshHighlights()
+      await flushPromises()
+      const { markdown, json } = await downloadJournal(app, downloads)
+      for (const note of [savedNote, ...refreshedNotes]) expect(markdown).toContain(note.body)
+      expect(json).toMatchObject({ notes: [savedNote, ...refreshedNotes], highlights: [importedHighlight] })
+    })
   })
 })
 
