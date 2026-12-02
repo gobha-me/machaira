@@ -74,6 +74,12 @@ function passageLabel(r: CompareRow): string | null {
           Not available — this translation numbers the passage differently and no correspondence is known.
         </p>
         <p
+          v-else-if="r.status === 'partial'"
+          class="cp-unavailable"
+        >
+          Part of the selected passage is unavailable in this translation.
+        </p>
+        <p
           v-for="v in r.verses"
           :key="`${v.chapter ?? ''}:${v.n}`"
           class="cp-verse serif"

@@ -551,10 +551,9 @@ export interface CompareRow {
   module: string
   hasStrongs: boolean
   license: string
-  // same: read at the selected numbers (shared versification, or no source to map from).
-  // mapped: translated from the source translation's versification into this one's.
-  // unavailable: no supported correspondence exists, so no text is shown rather than a guess.
-  status: 'same' | 'mapped' | 'unavailable'
+  // `same` uses shared numbering. `mapped` and `partial` have complete and incomplete
+  // correspondence respectively. `unavailable` has no corresponding verses to display.
+  status: 'same' | 'mapped' | 'partial' | 'unavailable'
   // This translation's own references for the passage, present only when they differ from the
   // selected coordinates (e.g. KJV Psalm 51:1 is Psalm 50:3 in RusSynodal).
   passages?: ComparePassage[]
@@ -581,6 +580,7 @@ function passagesOf(book: string, verses: { chapter: number; n: number }[]): Com
  * its numbering (the reading translation the selection was made in). Translations sharing its
  * versification are read at the same numbers; others are mapped through the strict native
  * versification mapper, and get an unavailable row when no supported correspondence exists.
+ * Returns null if the requested source translation is unavailable.
  * hasStrongs/license are per-translation; the per-verse text is plain (markup off).
  */
 export function compareRange(
@@ -589,62 +589,73 @@ export function compareRange(
   lo: number,
   hi: number,
   requestedModules: string[]
-): Promise<CompareRow[]> {
+): Promise<CompareRow[] | null> {
+  const [source] = requestedModules
+  if (!source) return Promise.resolve([])
+
   return withSword(() => {
     const nsi = sword()
-    const installed = installedNamesSync()
+    const installed = new Set(nsi.getAllLocalModules('BIBLE').map((m) => m.name))
+    const sourceModule = installed.has(source) ? nsi.getLocalModule(source) : undefined
+    if (!sourceModule) return null
+    const sourceSystem = sourceModule.versification || 'KJV'
     const modules = requestedModules.filter((m) => installed.has(m))
-    const systemOf = (module: string) => String(nsi.getLocalModule(module)?.versification || 'KJV')
-    const source = requestedModules[0]
-    const sourceSystem = source && installed.has(source) ? systemOf(source) : null
 
     // getChapterText over-reads single-chapter books (Jude, Philemon, …) into the next book's
     // chapter 1; keep only verses belonging to the requested book (same guard as readChapter).
     const readVerses = (module: string, targetBook: string, targetChapter: number) =>
       readChapterSync(module, targetBook, targetChapter).filter(
-        (v) => v.bibleBookShortTitle === targetBook
+        (v) => v.bibleBookShortTitle === targetBook && v.chapter === targetChapter
       )
+    const sourceVerses = readVerses(source, book, chapter)
+    const lastSourceVerse = sourceVerses.reduce((last, v) => Math.max(last, v.verseNr), 0)
+    const mappedEnd = Math.min(hi, lastSourceVerse)
 
     return modules.map((module): CompareRow => {
-      const local = nsi.getLocalModule(module)
+      const local = module === source ? sourceModule : nsi.getLocalModule(module)
       const base = {
         module,
         hasStrongs: Boolean(local?.hasStrongs),
         license: local?.distributionLicense ?? ''
       }
-      const targetSystem = systemOf(module)
-      if (!sourceSystem || targetSystem === sourceSystem) {
-        const verses = readVerses(module, book, chapter)
+      const targetSystem = local?.versification || 'KJV'
+      if (targetSystem === sourceSystem) {
+        const verses = (module === source ? sourceVerses : readVerses(module, book, chapter))
           .filter((v) => v.verseNr >= lo && v.verseNr <= hi)
           .sort((a, b) => a.verseNr - b.verseNr)
           .map((v) => ({ n: v.verseNr, chapter, text: stripMarkup(v.content) as string | null }))
         return { ...base, status: 'same', verses }
       }
 
-      // Map each selected verse; the mapper returns '' for unsupported systems and references
-      // with no counterpart, which leaves that verse out instead of guessing a same-number one.
-      const targets: ScriptureTarget[] = []
-      for (let v = lo; v <= hi; v++) {
-        const mapped = nsi.mapVersificationReference(`${book}.${chapter}.${v}`, sourceSystem, targetSystem)
-        targets.push(...parseOsisTargets(mapped))
-      }
       const chapters = new Map<string, SwordVerse[]>()
       const seen = new Set<string>()
       const found: { book: string; chapter: number; n: number; text: string | null }[] = []
-      for (const t of targets) {
-        if (t.verseStart === null || t.verseEnd === null) continue
-        const key = `${t.book}.${t.chapter}`
-        let chapterVerses = chapters.get(key)
-        if (!chapterVerses) {
-          chapterVerses = readVerses(module, t.book, t.chapter)
-          chapters.set(key, chapterVerses)
-        }
-        for (const v of chapterVerses) {
-          if (v.verseNr < t.verseStart || v.verseNr > t.verseEnd) continue
-          const id = `${key}.${v.verseNr}`
-          if (seen.has(id)) continue
-          seen.add(id)
-          found.push({ book: t.book, chapter: t.chapter, n: v.verseNr, text: stripMarkup(v.content) })
+      let partial = mappedEnd < hi
+      for (let verse = lo; verse <= mappedEnd; verse++) {
+        const mapped = nsi.mapVersificationReference(`${book}.${chapter}.${verse}`, sourceSystem, targetSystem)
+        const targets = parseOsisTargets(mapped)
+        if (targets.length === 0) partial = true
+        for (const t of targets) {
+          if (t.verseStart === null || t.verseEnd === null) {
+            partial = true
+            continue
+          }
+          const key = `${t.book}.${t.chapter}`
+          let chapterVerses = chapters.get(key)
+          if (!chapterVerses) {
+            chapterVerses = readVerses(module, t.book, t.chapter)
+            chapters.set(key, chapterVerses)
+          }
+          let matched = 0
+          for (const v of chapterVerses) {
+            if (v.verseNr < t.verseStart || v.verseNr > t.verseEnd) continue
+            matched++
+            const id = `${key}.${v.verseNr}`
+            if (seen.has(id)) continue
+            seen.add(id)
+            found.push({ book: t.book, chapter: t.chapter, n: v.verseNr, text: stripMarkup(v.content) })
+          }
+          if (matched < t.verseEnd - t.verseStart + 1) partial = true
         }
       }
       if (found.length === 0) return { ...base, status: 'unavailable', verses: [] }
@@ -659,7 +670,7 @@ export function compareRange(
       )
       return {
         ...base,
-        status: 'mapped',
+        status: partial ? 'partial' : 'mapped',
         ...(renumbered ? { passages } : {}),
         verses: found.map((v) => ({ n: v.n, chapter: v.chapter, text: v.text }))
       }

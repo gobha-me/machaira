@@ -114,9 +114,7 @@ export interface CompareRow {
   module: string
   hasStrongs: boolean
   license: string
-  // same: read at the selected numbers; mapped: translated from the reading translation's
-  // versification; unavailable: no supported correspondence, so no text is shown.
-  status?: 'same' | 'mapped' | 'unavailable'
+  status?: 'same' | 'mapped' | 'partial' | 'unavailable'
   // This translation's own references, present only when its numbering differs.
   passages?: ComparePassage[]
   verses: { n: number; chapter?: number; text: string | null }[]
