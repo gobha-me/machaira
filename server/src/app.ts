@@ -2,7 +2,7 @@ import { dirname, join } from 'node:path'
 import { CrossReferenceMapService } from './cross-reference-map.js'
 import { registerCrossReferenceMap } from './routes/cross-reference-map.js'
 import { CrossReferenceService } from './cross-references.js'
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import cookie from '@fastify/cookie'
 import cors from '@fastify/cors'
 import rateLimit from '@fastify/rate-limit'
@@ -65,6 +65,27 @@ const PASSWORD_CHANGE_API_PATHS = new Set([
   '/api/auth/password',
   '/api/health'
 ])
+
+function apiPath(request: FastifyRequest): string | null {
+  const routePath = request.routeOptions.url
+  if (routePath?.startsWith('/api/')) return routePath
+
+  const path = request.url.split('?', 1)[0].replace(/^[a-z][a-z\d+.-]*:\/\/[^/]*/i, '')
+  const prefixEnd = path.indexOf('/', 1) + 1
+  try {
+    if (decodeURI(path.slice(0, prefixEnd)) !== '/api/') return null
+  } catch {
+    return null
+  }
+
+  // Keep encoded separators and dot segments intact. A malformed suffix still requires auth.
+  const suffix = path.slice(prefixEnd)
+  try {
+    return '/api/' + decodeURI(suffix)
+  } catch {
+    return '/api/' + suffix
+  }
+}
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const defaults = parseDeploymentProviders(JSON.stringify(options.deploymentProviders ?? {}))
