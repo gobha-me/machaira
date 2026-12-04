@@ -11,6 +11,7 @@ import Database from 'better-sqlite3'
 import Fastify from 'fastify'
 import { registerSemantic } from '../src/routes/semantic.ts'
 import { openDatabase } from '../src/database.ts'
+import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 import { SecretStore } from '../src/secrets.ts'
 import {
   EmbeddingProviderService,
@@ -362,7 +363,7 @@ describe('semantic index', () => {
     const index = new SemanticIndexService(db, providers, sources, { retryBackoffMs: [0, 0, 0] })
     try {
       assert.deepEqual(await index.status('user-1'), {
-        state: 'unconfigured', chunkCount: 0, modules: [], model: null,
+        state: 'unconfigured', chunkCount: 0, summary: null, modules: [], model: null,
         updatedAt: null, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
       })
       providers.save('user-1', { kind: 'local', baseUrl: upstream.baseUrl, model: 'tiny' })
@@ -988,7 +989,7 @@ describe('semantic provider migration', () => {
       const provider = db.prepare(`
         SELECT batch_size FROM embedding_provider_configs WHERE user_id = 'user-1'
       `).get() as { batch_size: number }
-      assert.equal(version.version, 14)
+      assert.equal(version.version, 15)
       assert.equal(provider.batch_size, 32)
     } finally {
       db.close()
@@ -1089,6 +1090,89 @@ async function until(check: () => boolean, message: string) {
   }
   assert.fail(message)
 }
+
+describe('rebuild input limits (#346)', () => {
+  for (const scenario of [
+    { name: 'an empty verse', extraVerses: [''], longEntry: false },
+    { name: 'a whitespace-only verse', extraVerses: [' \t\n  '], longEntry: false },
+    { name: 'a 20,001-character general-book entry', extraVerses: [], longEntry: true },
+    { name: 'empty, whitespace-only and long items together', extraVerses: ['', ' \t\n  '], longEntry: true }
+  ]) {
+    it(`completes a rebuild with ${scenario.name} and reports exact source counts`, async (t) => {
+      const longContent = 'x'.repeat(20_000) + 'z'
+      const title = 'Long entry'
+      const locator = '/Ancient/Long'
+      const corpus: SemanticSources = {
+        ...sources,
+        async installed() {
+          const [bible] = await sources.installed()
+          return scenario.longEntry
+            ? [bible, { ...bible, id: 'Local:Ancient', name: 'Ancient', type: 'GENBOOK', kind: 'general-book', collection: 'ancient-writings' }]
+            : [bible]
+        },
+        async chapter(module, book, chapter) {
+          const ordinary = await sources.chapter(module, book, chapter)
+          return [...ordinary, ...scenario.extraVerses.map((content, i) => ({
+            module, book, bookName: 'John', chapter, verse: 4 + i, content
+          }))]
+        },
+        async generalBookEntries() {
+          return [{ key: locator, title, content: longContent }]
+        }
+      }
+      const sent: string[] = []
+      const f = await jobFixture(t, (inputs, response) => {
+        sent.push(...inputs)
+        // Model the provider's strict per-input limit, including the title prefix.
+        if (inputs.some((input) => input.length < 1 || input.length > 20_000)) {
+          response.writeHead(400)
+          response.end('Embedding inputs must contain between 1 and 20,000 characters')
+          return
+        }
+        sendVectors(response, inputs)
+      }, corpus)
+      const index = f.service()
+      const app = await f.routes(index)
+      const done = await rebuild(index)
+      const expectedChunks = scenario.longEntry ? 5 : 3
+      assert.equal(done.state, 'ready')
+      assert.equal(done.lastError, null)
+      assert.equal(done.job, null)
+      assert.equal(done.chunkCount, expectedChunks)
+      assert.deepEqual(done.summary, {
+        indexedSourceCount: scenario.longEntry ? 4 : 3,
+        skippedEmptyCount: scenario.extraVerses.length,
+        splitCount: scenario.longEntry ? 1 : 0,
+        truncatedCount: 0
+      })
+      assert.deepEqual(await f.get(app), done)
+      assert.equal(sent.length, expectedChunks)
+      assert.ok(sent.every((input) => input.length > 0 && input.length <= 20_000))
+      assert.deepEqual(sent.filter((input) => input.startsWith('John ')), [
+        'John 1:1\nLove one another.', 'John 1:2\nGrace and truth.', 'John 1:3\nA lamp in darkness.'
+      ])
+      const active = f.active()!
+      assert.equal(f.count('semantic_chunks', active), expectedChunks)
+      assert.equal(f.count('semantic_vectors_d2', active), expectedChunks)
+      assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count FROM semantic_index_runs').all(), [
+        { status: 'ready', planned: expectedChunks, chunk_count: expectedChunks }
+      ])
+      const parts = f.db.prepare(`
+        SELECT part, content, locator, book_name FROM semantic_chunks WHERE run_id = ? AND kind = 'general-book' ORDER BY part
+      `).all(active) as { part: number; content: string; locator: string; book_name: string }[]
+      if (scenario.longEntry) {
+        assert.equal(longContent.length, 20_001)
+        assert.deepEqual(parts.map((part) => part.part), [0, 1])
+        assert.deepEqual(parts.map((part) => part.locator), [locator, locator])
+        assert.deepEqual(parts.map((part) => part.book_name), [title, title])
+        assert.equal(parts.map((part) => part.content).join(''), longContent)
+        assert.deepEqual(sent.filter((input) => input.startsWith(title + '\n')), parts.map((part) => title + '\n' + part.content))
+      } else {
+        assert.deepEqual(parts, [])
+      }
+    })
+  }
+})
 
 describe('durable rebuild regressions', () => {
   it('R1/R9 accepts over HTTP before embeddings finish, survives socket close and exposes exact progress', async (t) => {
@@ -1499,6 +1583,7 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     assert.equal(previous.active.length, 1)
     assert.equal(previous.chunks.length, 3)
     assert.equal(previous.vectors.length, 3)
+    rollbackSemanticV15(db)
     db.exec(`
       DROP TABLE semantic_manual_starts;
       ALTER TABLE semantic_index_runs DROP COLUMN planned;
@@ -1510,8 +1595,9 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     db.close()
     db = openDatabase(filename)
     index = new SemanticIndexService(db, new EmbeddingProviderService(db, new SecretStore(db, key)), sources)
-    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 14 })
+    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 15 })
     assert.deepEqual(snapshot(), previous)
+    assert.equal((await index.status('user-1')).summary, null)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
     assert.equal((await index.status('user-1')).state, 'ready')
     assert.equal((await index.search('user-1', { query: 'love', modules: ['WEB'] })).length, 3)

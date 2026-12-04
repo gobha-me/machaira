@@ -59,6 +59,47 @@ export const semanticStatusCases: {
     accented: false, badgeAccented: false
   },
   {
+    name: 'ready after skipping empty and splitting long text',
+    status: {
+      ...ready, chunkCount: 5,
+      summary: { indexedSourceCount: 4, skippedEmptyCount: 2, splitCount: 1, truncatedCount: 0 }
+    },
+    text: 'Ready · Indexed 4 text items; skipped 2 empty; split 1 long item into smaller pieces.',
+    badge: 'Ready',
+    accented: false, badgeAccented: false
+  },
+  {
+    name: 'ready after shortening an embedding title',
+    status: {
+      ...ready, chunkCount: 1,
+      summary: { indexedSourceCount: 1, skippedEmptyCount: 0, splitCount: 0, truncatedCount: 1 }
+    },
+    text: 'Ready · Indexed 1 text item; shortened the embedding title for 1 item.',
+    badge: 'Ready',
+    accented: false, badgeAccented: false
+  },
+  {
+    name: 'legacy persisted input-length failure with no index',
+    status: { ...empty, lastError: 'Embedding inputs must contain between 1 and 20,000 characters', lastErrorAt: 20 },
+    text: 'Error: Some text was too long or empty for the embedding service. Try rebuilding the index.',
+    badge: 'Error: Some text was too long or empty for the embedding service. Try rebuilding the index.',
+    accented: false, badgeAccented: false
+  },
+  {
+    name: 'legacy persisted input-length failure with a previous ready index',
+    status: { ...ready, summary: null, lastError: 'Embedding inputs must contain between 1 and 20,000 characters', lastErrorAt: 20 },
+    text: 'Ready · Last rebuild failed: Some text was too long or empty for the embedding service. Try rebuilding the index.',
+    badge: 'Ready · Last rebuild failed: Some text was too long or empty for the embedding service. Try rebuilding the index.',
+    accented: false, badgeAccented: false
+  },
+  {
+    name: 'provider rejection wrapping the input-length error',
+    status: { ...empty, lastError: 'Embedding provider rejected the request (400): Embedding inputs must contain between 1 and 20,000 characters', lastErrorAt: 20 },
+    text: 'Error: Some text was too long or empty for the embedding service. Try rebuilding the index.',
+    badge: 'Error: Some text was too long or empty for the embedding service. Try rebuilding the index.',
+    accented: false, badgeAccented: false
+  },
+  {
     name: 'real no-index failure',
     status: { ...empty, lastError: 'Provider returned 500', lastErrorAt: 20 },
     text: 'Error: Provider returned 500',

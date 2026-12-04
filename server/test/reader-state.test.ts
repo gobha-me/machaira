@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
+import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 
 const cursor = { moduleName: 'WEB', book: 'Gen', chapter: 2, updated_at: 100 }
 const legacyPrefs = {
@@ -144,6 +145,7 @@ it('migrates an existing v10 database without losing users and persists reader s
   const filename = join(dir, 'test.sqlite')
   try {
     const initial = openDatabase(filename)
+    rollbackSemanticV15(initial)
     initial.exec(`
       INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at)
         VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
@@ -161,7 +163,7 @@ it('migrates an existing v10 database without losing users and persists reader s
     `)
     initial.close()
     const migrated = openDatabase(filename)
-    assert.equal((migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }).version, 14)
+    assert.equal((migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }).version, 15)
     migrated.prepare('INSERT INTO reading_cursors VALUES (?, ?, ?, ?, ?)').run('reader', 'WEB', 'Gen', 2, 100)
     migrated.prepare('INSERT INTO user_preferences VALUES (?, ?, ?)').run('reader', '{"theme":"ink"}', 100)
     migrated.close()
