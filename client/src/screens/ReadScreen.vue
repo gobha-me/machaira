@@ -554,6 +554,7 @@ function menuNote() {
   <div
     v-else
     class="read"
+    :class="{ 'ink-theme': settings.theme === 'ink' }"
     @keydown.esc="onReadEscape"
   >
     <!-- top bar -->
@@ -598,7 +599,7 @@ function menuNote() {
               <button
                 v-for="n in draftChapters"
                 :key="n"
-                class="chapter-cell hover-soft"
+                class="chapter-cell"
                 :class="{ active: (draftBook ?? reader.book) === reader.book && n === reader.chapter }"
                 @click="pickChapter(n)"
               >
@@ -747,6 +748,7 @@ function menuNote() {
                 <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Prose gestures supplement the native verse-number and word buttons. -->
                 <span
                   class="verse"
+                  :class="{ dimmed: verseOpacity(v.n) < 1, tinted: verseBg(v.n) !== 'transparent' }"
                   :data-verse="v.n"
                   :style="{ background: verseBg(v.n), opacity: verseOpacity(v.n) }"
                   @mousedown="onVerseMouseDown"
@@ -1362,6 +1364,9 @@ function menuNote() {
   color: var(--ink);
   cursor: pointer;
 }
+.chapter-cell:not(.active):hover {
+  background: var(--soft);
+}
 .chapter-cell.active {
   background: var(--accent);
   color: var(--on-accent);
@@ -1435,6 +1440,16 @@ h1 {
   cursor: help;
   font-family: 'Instrument Sans', sans-serif;
 }
+/* Keep small verse controls and footnote marks legible through the existing
+   70% opacity on unselected verses, without changing their hue or prose dimming. */
+.verse.dimmed .vnum { color: hsl(from var(--accent) h s min(l, 19)); }
+.verse.dimmed .noteref { color: hsl(from var(--gold) h s min(l, 15.5)); }
+.verse.dimmed.tinted .noteref { color: hsl(from var(--gold) h s min(l, 12)); }
+.ink-theme .verse.tinted .vnum { color: hsl(from var(--accent) h s max(l, 69)); }
+.ink-theme .verse.dimmed .vnum { color: hsl(from var(--accent) h s max(l, 80)); }
+.ink-theme .verse.dimmed.tinted .vnum { color: hsl(from var(--accent) h s max(l, 83)); }
+.ink-theme .verse.dimmed .noteref { color: var(--gold); }
+.ink-theme .verse.dimmed.tinted .noteref { color: hsl(from var(--gold) h s max(l, 74)); }
 .wtap {
   user-select: text;
   -webkit-user-select: text;

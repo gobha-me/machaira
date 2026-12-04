@@ -8,6 +8,7 @@ body {
 
 a { color: var(--accent, #8A3B34); text-decoration: none; }
 a:hover { filter: brightness(0.85); }
+:root[data-theme="ink"] a:hover { filter: brightness(1.15); }
 ::selection { background: rgba(201, 162, 39, 0.3); }
 /* Word being read aloud (engine timings only). A static underline, not color or motion alone,
    keeps it distinguishable on e-ink and under reduced motion. */
