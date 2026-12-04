@@ -6,8 +6,10 @@ import { nextTick } from 'vue'
 import { getByRole } from '@testing-library/dom'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
+import { nextTick } from 'vue'
+import { getByRole } from '@testing-library/dom'
 import readScreenSource from './screens/ReadScreen.vue?raw'
-import { api, type ChapterPayload } from './services/api'
+import { api, type ChapterPayload, type Note } from './services/api'
 import { readingPlanDb } from './services/db'
 import * as db from './services/db'
 import { useAuth } from './stores/auth'
@@ -82,6 +84,7 @@ afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
   wrapper = undefined
+  vi.unstubAllGlobals()
   useNotes().resetPersonalData()
   useReader().activateUser(null)
   useSettings().activateUser(null)
@@ -684,6 +687,35 @@ function expectRead(app: VueWrapper) {
   expect(app.find('.personal-error-page').exists()).toBe(false)
   expect(app.find('.loading-page').exists()).toBe(false)
 }
+
+describe('Journal startup synchronization', () => {
+  it('shows an imported browser note after a pending startup list settles', async () => {
+    const imported: Note = {
+      id: 'imported', title: 'Browser journal note', body: 'Imported content', tags: [], refs: [], createdAt: 1, updatedAt: 1
+    }
+    const staleList = deferred<Note[]>()
+    vi.mocked(api.notes).mockReturnValueOnce(staleList.promise).mockResolvedValue([imported])
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [imported], highlights: [] })
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const importData = vi.spyOn(api, 'importPersonalData').mockResolvedValue({
+      notesImported: 1, notesSkipped: 0, highlightsImported: 0, highlightsSkipped: 0
+    })
+    vi.stubGlobal('confirm', () => true)
+
+    const app = await startApp()
+    expect(api.notes).toHaveBeenCalledOnce()
+    await navigate(app, 'Settings')
+    await app.findAll('button').find((button) => button.text() === `Import into ${user.username}`)!.trigger('click')
+    await flushPromises()
+    expect(importData).toHaveBeenCalledExactlyOnceWith([imported], [])
+    expect(app.text()).toContain('Imported 1 notes and 0 highlights')
+
+    staleList.resolve([])
+    await flushPromises()
+    await navigate(app, 'Journal')
+    expect(app.get('.journal .item-title').text()).toBe(imported.title)
+  })
+})
 
 describe('startup failure isolation', () => {
   it('keeps a damaged journal draft warning visible across routed screens', async () => {
