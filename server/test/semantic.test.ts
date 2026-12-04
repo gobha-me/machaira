@@ -1257,6 +1257,110 @@ describe('rebuild input limits (#346)', () => {
   })
 
   for (const previous of [false, true]) {
+    it(`fails an all-skipped length-rejected rebuild ${previous ? 'without replacing the previous ready index' : 'without publishing an empty index'}`, async (t) => {
+      const message = 'Nothing could be indexed. Your previous index is still in use.'
+      const query = { query: 'love', modules: ['WEB'] }
+      const requests: string[][] = []
+      let rejecting = false
+      const f = await jobFixture(t, (inputs, response) => {
+        requests.push(inputs)
+        if (rejecting && inputs.some((input) => input.startsWith('John '))) {
+          response.writeHead(413)
+          response.end('Input is too large')
+        } else sendVectors(response, inputs)
+      })
+      const index = f.service()
+      const ready = previous ? await rebuild(index) : null
+      const active = f.active()
+      const chunks = () => f.db.prepare('SELECT * FROM semantic_chunks ORDER BY id').all()
+      const vectors = () => f.db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+      const publishedChunks = chunks()
+      const publishedVectors = previous ? vectors() : []
+      const hits = previous ? await index.search('user-1', query) : []
+      if (ready) {
+        assert.equal(ready.state, 'ready')
+        assert.ok(active)
+        assert.equal(ready.chunkCount, 3)
+        assert.deepEqual(hits.map((hit) => hit.verse).sort(), [1, 2, 3])
+      } else assert.equal(active, undefined)
+
+      rejecting = true
+      requests.length = 0
+      const failed = await rebuild(index)
+      const first = 'John 1:1\nLove one another.'
+      const second = 'John 1:2\nGrace and truth.'
+      const last = 'John 1:3\nA lamp in darkness.'
+      assert.deepEqual(requests, [[first, second], [first], [second], [last]])
+      assert.equal(failed.state, previous ? 'ready' : 'error')
+      assert.equal(failed.lastError, message)
+      assert.equal(failed.job, null)
+      assert.equal(failed.chunkCount, ready?.chunkCount ?? 0)
+      assert.deepEqual(failed.summary, ready?.summary ?? null)
+      assert.equal(f.active(), active)
+      assert.deepEqual(chunks(), publishedChunks)
+      assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, error FROM semantic_index_runs ORDER BY rowid').all(), [
+        ...(previous ? [{ status: 'ready', planned: 3, chunk_count: 3, error: null }] : []),
+        { status: 'failed', planned: 0, chunk_count: 0, error: message }
+      ])
+      if (ready) {
+        assert.deepEqual(vectors(), publishedVectors)
+        assert.deepEqual(await index.search('user-1', query), hits)
+      }
+    })
+  }
+
+  for (const sourceCount of [1, 8]) {
+    it(`bounds length recovery and counts each of ${sourceCount} rejected 18,000-character source(s) once`, async (t) => {
+      const corpus: SemanticSources = {
+        ...sources,
+        async chapter() {
+          const [verse] = await sources.chapter('WEB', 'John', 1)
+          return [
+            ...Array.from({ length: sourceCount }, (_, i) => ({
+              ...verse, verse: i + 1, content: 'x'.repeat(18_000)
+            })),
+            { ...verse, verse: sourceCount + 1, content: 'Good verse.' }
+          ]
+        }
+      }
+      let lengthRejections = 0
+      const accepted: string[] = []
+      const f = await jobFixture(t, (inputs, response) => {
+        // Reject every piece of a long source, regardless of its current size.
+        if (inputs.some((input) => input.includes('x'))) {
+          lengthRejections++
+          response.writeHead(422)
+          response.end('Embedding input length exceeds maximum of 32 characters')
+        } else {
+          accepted.push(...inputs)
+          sendVectors(response, inputs)
+        }
+      }, corpus)
+      const done = await rebuild(f.service())
+      // Each long source starts as two staged chunks (including the locator
+      // prefix), hence one initial batch per source. Isolation costs two calls;
+      // only the long chunk can branch to four more levels (30 descendant calls).
+      // Eight sources would exceed the 200-call recovery budget without a run cap.
+      const maxPerSourceRecovery = 2 + (2 ** 5 - 2)
+      const recoveryBudget = 200
+      assert.equal(lengthRejections, sourceCount + Math.min(sourceCount * maxPerSourceRecovery, recoveryBudget))
+      assert.deepEqual(accepted, [`John 1:${sourceCount + 1}\nGood verse.`])
+      assert.equal(done.state, 'ready')
+      assert.equal(done.lastError, null)
+      assert.equal(done.chunkCount, 1)
+      assert.deepEqual(done.summary, {
+        indexedSourceCount: 1, skippedEmptyCount: 0, skippedTooLongCount: sourceCount,
+        splitCount: sourceCount, truncatedCount: 0
+      })
+      const active = f.active()!
+      assert.equal(f.count('semantic_vectors_d2', active), 1)
+      assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, skipped_too_long_count FROM semantic_index_runs').all(), [
+        { status: 'ready', planned: 1, chunk_count: 1, skipped_too_long_count: sourceCount }
+      ])
+    })
+  }
+
+  for (const previous of [false, true]) {
     it(`treats a model-name character limit as fatal ${previous ? 'with a previous ready index' : 'on the first rebuild'}`, async (t) => {
       const first = 'John 1:1\nLove one another.'
       const second = 'John 1:2\nGrace and truth.'
