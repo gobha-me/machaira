@@ -1,26 +1,31 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { register } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { after, before, beforeEach, describe, it, type Mock } from 'node:test'
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { SESSION_COOKIE } from '../src/auth.js'
 import { provisionMemberSession } from './fixtures/member-session.js'
+import { storedZip } from './fixtures/stored-zip.js'
 
 const swordUrl = new URL('../src/sword.ts', import.meta.url).href
 const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   import { mock } from 'node:test'
   export const uninstallModule = mock.fn(async () => {})
   const unexpectedCall = () => { throw new Error('Unexpected SWORD call') }
-  export const SWORD_DATA_DIR = ''
+  export let SWORD_DATA_DIR = ''
+  export function setSwordDataDir(path) { SWORD_DATA_DIR = path }
   export const compareRange = unexpectedCall
   export const ensureRepoConfig = unexpectedCall
   export const getGeneralBookEntries = unexpectedCall
   export const getModuleBooks = unexpectedCall
   export const installModule = unexpectedCall
   export const listAvailableModules = unexpectedCall
-  export const listCatalog = unexpectedCall
+  export const listCatalog = () => SWORD_DATA_DIR ? [] : unexpectedCall()
   export const listInstalledModules = unexpectedCall
   export const listRepositories = unexpectedCall
   export const lookupStrongs = unexpectedCall
@@ -28,7 +33,7 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   export const readChapter = unexpectedCall
   export const readCommentaryChapter = unexpectedCall
   export const readPlainChapter = unexpectedCall
-  export const refreshLocalModules = unexpectedCall
+  export const refreshLocalModules = () => { if (!SWORD_DATA_DIR) unexpectedCall() }
   export const refreshRepoConfig = unexpectedCall
   export const repositoryDiagnostics = unexpectedCall
   export const searchModules = unexpectedCall
@@ -47,6 +52,7 @@ describe('DELETE /api/sources/:module', () => {
   let app: FastifyInstance
   let address: URL
   let uninstallModule: Mock<(moduleName: string) => Promise<void>>
+  let setSwordDataDir: (path: string) => void
   let swordImport: typeof import('../src/sword-import.js')
   let adminCookies: Record<string, string>
 
@@ -60,8 +66,12 @@ describe('DELETE /api/sources/:module', () => {
           : resolved
       }
     `)}`)
-    const sword = await import(mockSwordUrl) as { uninstallModule: typeof uninstallModule }
+    const sword = await import(mockSwordUrl) as {
+      uninstallModule: typeof uninstallModule
+      setSwordDataDir: typeof setSwordDataDir
+    }
     uninstallModule = sword.uninstallModule
+    setSwordDataDir = sword.setSwordDataDir
     const { buildApp } = await import('../src/app.js')
     const { registerSources } = await import('../src/routes/sources.js')
     swordImport = await import('../src/sword-import.js')
@@ -131,13 +141,18 @@ describe('DELETE /api/sources/:module', () => {
     { name: '-WEB', zipAccepts: true, uninstallStatus: 200 },
     { name: '.WEB', zipAccepts: true, uninstallStatus: 200 },
     { name: '...', zipAccepts: true, uninstallStatus: 200 },
+    { name: '0', zipAccepts: true, uninstallStatus: 200 },
+    { name: 'Web-0_1.en', zipAccepts: true, uninstallStatus: 200 },
     { name: 'x'.repeat(80), zipAccepts: true, uninstallStatus: 200 },
     { name: 'x'.repeat(81), zipAccepts: false, uninstallStatus: 400 },
     { name: 'WEB/path', zipAccepts: false, uninstallStatus: 400 },
+    { name: 'WEB\\path', zipAccepts: false, uninstallStatus: 400 },
+    { name: 'WEB name', zipAccepts: false, uninstallStatus: 400 },
+    { name: '*', zipAccepts: false, uninstallStatus: 400 },
+    { name: 'WE\nB', zipAccepts: false, uninstallStatus: 400 },
     { name: '', zipAccepts: false, uninstallStatus: 400 },
-    // ZIP import accepts the two reserved URL path segments.
-    { name: '.', zipAccepts: true, uninstallStatus: 400 },
-    { name: '..', zipAccepts: true, uninstallStatus: 400 }
+    { name: '.', zipAccepts: false, uninstallStatus: 400 },
+    { name: '..', zipAccepts: false, uninstallStatus: 400 }
   ]
   for (const { name, zipAccepts, uninstallStatus } of zipModuleNames) {
     it(`returns ${uninstallStatus} for an administrator uninstall of ${JSON.stringify(name)} and checks ZIP import`, async () => {
@@ -169,6 +184,30 @@ describe('DELETE /api/sources/:module', () => {
         body: succeeds ? { ok: true } : { error: 'Invalid module' },
         calls: succeeds ? [[name]] : []
       })
+    })
+  }
+
+  for (const name of ['.', '..']) {
+    it(`refuses ZIP import of ${JSON.stringify(name)} before copying any files`, async (t) => {
+      const scratch = await mkdtemp(join(tmpdir(), 'machaira-sword-test-'))
+      t.after(async () => {
+        setSwordDataDir('')
+        await rm(scratch, { recursive: true, force: true })
+      })
+      const destination = join(scratch, 'sword')
+      await mkdir(destination)
+      setSwordDataDir(destination)
+
+      const zipPath = join(scratch, 'module.zip')
+      await writeFile(zipPath, storedZip({
+        'mods.d/fixture.conf': `[${name}]\nModDrv=RawText\nDataPath=./modules/texts/rawtext/fixture\n`,
+        'modules/texts/rawtext/fixture/data': 'fixture module text'
+      }))
+      const { importSwordZip, SwordImportError } = swordImport
+      await assert.rejects(() => importSwordZip(zipPath), (error) => (
+        error instanceof SwordImportError && error.message === 'Module configuration has an invalid name'
+      ))
+      assert.deepEqual(await readdir(destination), [])
     })
   }
 

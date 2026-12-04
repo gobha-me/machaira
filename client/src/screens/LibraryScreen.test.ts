@@ -2,17 +2,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { within } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
+import { nextTick } from 'vue'
 import LibraryScreen from './LibraryScreen.vue'
+import { useAuth } from '../stores/auth'
 import { useLibrary } from '../stores/library'
-import { api } from '../services/api'
+import { ApiError, api, type UserRole } from '../services/api'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
+
+function setLibraryRole(role: UserRole | 'signed-out'): void {
+  const auth = useAuth()
+  auth.state = role === 'signed-out' ? 'anonymous' : 'authenticated'
+  auth.user = role === 'signed-out' ? null : {
+    id: 'library-user', username: 'Library user', role, mustChangePassword: false, setupCompleted: true
+  }
+}
 
 let wrapper: VueWrapper
 beforeEach(() => {
   vi.restoreAllMocks()
   const pinia = createPinia()
   setActivePinia(pinia)
+  setLibraryRole('admin')
   const library = useLibrary()
   library.loaded = true
   library.modules = [{ ...pathologicalModule, installed: true, aiEligibility: 'public-domain' }]
@@ -21,6 +33,74 @@ beforeEach(() => {
 afterEach(() => {
   wrapper.unmount()
   document.body.innerHTML = ''
+})
+
+describe('library removal permissions', () => {
+  const roles = ['admin', 'member', 'signed-out'] as const
+
+  it.each(roles)('shows Remove for an installed translation according to the %s role', async (role) => {
+    setLibraryRole(role)
+    await nextTick()
+    const row = within(wrapper.get('article').element)
+    const rowRemove = row.queryByRole('button', { name: 'Remove' })
+    expect(Boolean(rowRemove)).toBe(role === 'admin')
+    expect(row.queryByRole('button', { name: 'Install' })).toBeNull()
+
+    await userEvent.click(row.getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: pathologicalModule.description }))
+    const drawerRemove = dialog.queryByRole('button', { name: 'Remove' })
+    expect(Boolean(drawerRemove)).toBe(role === 'admin')
+    expect(dialog.queryByRole('button', { name: /^Install from / })).toBeNull()
+  })
+
+  it.each(roles)('offers Install for an available translation for the %s role', async (role) => {
+    setLibraryRole(role)
+    useLibrary().modules = [pathologicalModule]
+    await nextTick()
+    const row = within(wrapper.get('article').element)
+    expect(row.getByRole<HTMLButtonElement>('button', { name: 'Install' }).disabled).toBe(false)
+    expect(row.queryByRole('button', { name: 'Remove' })).toBeNull()
+
+    await userEvent.click(row.getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: pathologicalModule.description }))
+    const install = dialog.getByRole<HTMLButtonElement>('button', { name: `Install from ${pathologicalModule.repository}` })
+    expect(install.disabled).toBe(false)
+    expect(dialog.queryByRole('button', { name: 'Remove' })).toBeNull()
+  })
+
+  it('keeps the details drawer open and announces the administrator requirement after a 403', async () => {
+    const uninstall = vi.spyOn(api, 'uninstall')
+      .mockRejectedValueOnce(new ApiError(403, { error: 'Administrator access required' }))
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Details' }))
+    const dialog = page.getByRole('dialog', { name: pathologicalModule.description })
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+
+    expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
+    expect(page.getByRole('dialog', { name: pathologicalModule.description })).toBe(dialog)
+    expect(within(dialog).getByRole('alert').textContent?.trim()).toBe('Only an administrator can remove translations.')
+  })
+
+  it('closes the details drawer and offers Install after a successful uninstall', async () => {
+    const uninstall = vi.spyOn(api, 'uninstall').mockResolvedValueOnce(undefined)
+    vi.spyOn(api, 'catalog').mockResolvedValueOnce({
+      modules: [pathologicalModule],
+      diagnostics: { refreshedAt: 0, usedCachedCatalog: false, repositories: [] }
+    })
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValueOnce({})
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Details' }))
+    const dialog = page.getByRole('dialog', { name: pathologicalModule.description })
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+
+    expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
+    expect(page.queryByRole('dialog')).toBeNull()
+    expect(page.getByRole<HTMLButtonElement>('button', { name: 'Install' }).disabled).toBe(false)
+  })
 })
 
 describe('library dialog accessibility', () => {
