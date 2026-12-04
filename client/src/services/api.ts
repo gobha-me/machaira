@@ -389,6 +389,7 @@ export interface SemanticIndexStatus {
   summary?: {
     indexedSourceCount: number
     skippedEmptyCount: number
+    skippedTooLongCount?: number | null
     splitCount: number
     truncatedCount: number
   } | null

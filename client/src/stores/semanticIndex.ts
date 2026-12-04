@@ -64,10 +64,11 @@ function rebuildError(message: string | null): string {
 
 function readySummary(status: SemanticIndexStatus): string | null {
   if (status.state !== 'ready' || !status.summary) return null
-  const { indexedSourceCount, skippedEmptyCount, splitCount, truncatedCount } = status.summary
+  const { indexedSourceCount, skippedEmptyCount, skippedTooLongCount, splitCount, truncatedCount } = status.summary
   const count = (value: number) => value.toLocaleString()
   const parts = [`Indexed ${count(indexedSourceCount)} text ${indexedSourceCount === 1 ? 'item' : 'items'}`]
   if (skippedEmptyCount) parts.push(`skipped ${count(skippedEmptyCount)} empty`)
+  if (skippedTooLongCount) parts.push(`skipped ${count(skippedTooLongCount)} too long`)
   if (splitCount) parts.push(`split ${count(splitCount)} long ${splitCount === 1 ? 'item' : 'items'} into smaller pieces`)
   if (truncatedCount) parts.push(`shortened the embedding title for ${count(truncatedCount)} ${truncatedCount === 1 ? 'item' : 'items'}`)
   return parts.join('; ') + '.'

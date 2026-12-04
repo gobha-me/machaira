@@ -11,6 +11,8 @@ import {
   getGeneralBookEntries,
   listInstalledModules,
   readPlainChapter,
+  readPlainChapterWithSummary,
+  type PlainChapter,
   type ModuleBook,
   type PlainVerse,
   type RepoModuleInfo,
@@ -31,9 +33,12 @@ export interface EmbeddingProviderConfig {
 interface SemanticIndexSummary {
   indexedSourceCount: number
   skippedEmptyCount: number
+  skippedTooLongCount: number | null
   splitCount: number
   truncatedCount: number
 }
+
+type RebuildSummary = SemanticIndexSummary & { skippedTooLongCount: number }
 
 export interface SemanticIndexStatus {
   state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'error'
@@ -108,6 +113,7 @@ interface RunRow {
   chunk_count: number
   indexed_source_count: number | null
   skipped_empty_count: number
+  skipped_too_long_count: number | null
   split_count: number
   truncated_count: number
   created_at: number
@@ -123,6 +129,7 @@ export interface SemanticSources {
   installed(): Promise<RepoModuleInfo[]>
   books(module: string): Promise<ModuleBook[]>
   chapter(module: string, book: string, chapter: number): Promise<PlainVerse[]>
+  chapterWithSummary?(module: string, book: string, chapter: number): Promise<PlainChapter>
   generalBookEntries?(module: string): Promise<GeneralBookEntry[]>
 }
 
@@ -130,6 +137,7 @@ const DEFAULT_SOURCES: SemanticSources = {
   installed: listInstalledModules,
   books: getModuleBooks,
   chapter: readPlainChapter,
+  chapterWithSummary: readPlainChapterWithSummary,
   generalBookEntries: getGeneralBookEntries
 }
 
@@ -146,6 +154,8 @@ const MAX_EMBEDDING_BATCH_SIZE = 64
 const MAX_EMBEDDING_INPUT_LENGTH = 20_000
 // Leave 2,000 UTF-16 units of headroom, including the locator prefix.
 const SAFE_EMBEDDING_INPUT_LENGTH = 18_000
+// Below this many UTF-16 units, do not bisect a provider-rejected input again.
+const MIN_ADAPTIVE_INPUT_LENGTH = 256
 const MAX_DIMENSION = 8192
 const REBUILD_BACKOFF_MS = [2000, 8000, 30_000]
 const MANUAL_REBUILD_WINDOW_MS = 60 * 60 * 1000
@@ -239,9 +249,20 @@ interface CorpusChunk {
   locator: string | null
 }
 
+interface StagedSource {
+  indexedParts: number
+  split: boolean
+  truncated: boolean
+}
+
 interface StagedChunk extends CorpusChunk {
-  part: number
+  source: StagedSource
   input: string
+}
+
+interface EmbeddedChunk {
+  chunk: StagedChunk
+  vector: number[]
 }
 
 // A hard cut must not separate the two UTF-16 units of a supplementary character.
@@ -252,13 +273,14 @@ function safeCut(text: string, end: number): number {
     ? end - 1 : end
 }
 
-function stageChunk(chunk: CorpusChunk, pending: StagedChunk[], summary: SemanticIndexSummary): void {
+function stageChunk(chunk: CorpusChunk, pending: StagedChunk[], summary: RebuildSummary): void {
   const content = chunk.content.trim()
   if (!content) {
     summary.skippedEmptyCount += 1
     return
   }
 
+  const source: StagedSource = { indexedParts: 0, split: false, truncated: false }
   const suffix = chunk.kind === 'scripture' ? ` ${chunk.chapter}:${chunk.verse}\n` : '\n'
   let prefix = chunk.bookName + suffix
   // A pathological title could itself fill the entire input. Shorten only the
@@ -266,6 +288,7 @@ function stageChunk(chunk: CorpusChunk, pending: StagedChunk[], summary: Semanti
   if (prefix.length > SAFE_EMBEDDING_INPUT_LENGTH - 2 && prefix.length + content.length > SAFE_EMBEDDING_INPUT_LENGTH) {
     const titleLimit = Math.floor(SAFE_EMBEDDING_INPUT_LENGTH / 2) - suffix.length
     prefix = chunk.bookName.slice(0, safeCut(chunk.bookName, titleLimit)) + suffix
+    source.truncated = true
     summary.truncatedCount += 1
   }
   const available = SAFE_EMBEDDING_INPUT_LENGTH - prefix.length
@@ -284,13 +307,15 @@ function stageChunk(chunk: CorpusChunk, pending: StagedChunk[], summary: Semanti
     }
     const piece = content.slice(start, end).trim()
     if (piece) {
-      pending.push({ ...chunk, content: piece, part, input: prefix + piece })
+      pending.push({ ...chunk, content: piece, source, input: prefix + piece })
       part += 1
     }
     start = end
   }
-  summary.indexedSourceCount += 1
-  if (part > 1) summary.splitCount += 1
+  if (part > 1) {
+    source.split = true
+    summary.splitCount += 1
+  }
 }
 
 function vectorTable(dimension: number): string {
@@ -517,7 +542,7 @@ export async function requestEmbeddings(
 }
 
 interface AdaptiveEmbeddingResult {
-  vectors: number[][]
+  embedded: EmbeddedChunk[]
   reducedBatchSize: number | null
 }
 
@@ -573,6 +598,58 @@ function isBatchLimitError(error: unknown): error is EmbeddingProviderError {
     && /(?:too[\s_-]+(?:large|many)|max(?:imum)?|limit|exceed|greater[\s_-]+than|>)/i.test(detail)
 }
 
+function isInputLengthError(error: unknown): boolean {
+  if (!(error instanceof EmbeddingProviderError) || ![400, 413, 422].includes(error.status ?? 0)) {
+    return false
+  }
+  const detail = (error.responseBody || error.message).replace(/[_-]/g, ' ')
+  // Require a length-specific signal rather than treating every bad request,
+  // payload-size error, model error or explicit batch-size limit as skippable.
+  const input = /\b(?:input|text|prompt|sequence|context)s?\b/i
+  const length = /\b(?:input|text|prompt|sequence|context)s?\s+length\b|\bcontext\s+window\b|\blength\s+of\s+(?:the\s+)?(?:input|text|prompt|sequence|context)s?\b/i
+  const limit = /\b(?:max(?:imum)?|limit\w*|exceed\w*|too\s+long|between|at\s+most|greater\s+than|less\s+than|longer\s+than|shorter\s+than)\b|[<>]=?/i
+  return /\b(?:input|text|prompt|sequence)s?\s+(?:(?:is|are|was|were)\s+)?(?:too\s+long|longer\s+than)\b/i.test(detail)
+    || /\b(?:input|text|prompt|sequence)s?\b[^.\n]{0,50}\bexceed\w*\b[^.\n]{0,50}\b(?:maximum|max|allowed)\s+(?:allowed\s+)?length\b/i.test(detail)
+    || length.test(detail) && limit.test(detail)
+    || input.test(detail) && (
+      /\b(?:max(?:imum)?|limit(?:ed)?\s+(?:to|of)|up\s+to|at\s+most|no\s+more\s+than|less\s+than|greater\s+than|exceed\w*|between)\s+(?:[\d,]+\s+and\s+)?[\d,]+\s*(?:chars?|characters?|tokens?)\b/i.test(detail)
+      || /\b(?:max(?:imum)?|exceed\w*|too\s+many)\b[^.\n]{0,50}\b(?:token|character)\s+(?:limit|length|count)\b/i.test(detail)
+      || /\bmax(?:imum)?\s+(?:allowed\s+)?(?:input\s+)?(?:tokens?|characters?)\b/i.test(detail)
+      || /\btoo\s+many\s+(?:chars?|characters?|tokens?)\b/i.test(detail)
+    )
+}
+
+function halveChunk(chunk: StagedChunk, summary: RebuildSummary): StagedChunk[] {
+  const mid = safeCut(chunk.input, Math.floor(chunk.input.length / 2))
+  const prefixLength = chunk.input.length - chunk.content.length
+  if (mid <= prefixLength) {
+    // The first half would contain only locator/title context. Drop it rather
+    // than create a searchable chunk with no source text.
+    if (!chunk.source.truncated) {
+      chunk.source.truncated = true
+      summary.truncatedCount += 1
+    }
+    return [{ ...chunk, input: chunk.input.slice(mid) }]
+  }
+  const contentMid = mid - prefixLength
+  const halves = [
+    { ...chunk, input: chunk.input.slice(0, mid), content: chunk.content.slice(0, contentMid) },
+    { ...chunk, input: chunk.input.slice(mid), content: chunk.content.slice(contentMid) }
+  ].filter((piece) => piece.content.trim().length > 0)
+  if (halves.length > 1 && !chunk.source.split) {
+    chunk.source.split = true
+    summary.splitCount += 1
+  }
+  return halves
+}
+
+function appendEmbedded(target: EmbeddedChunk[], incoming: EmbeddedChunk[]): void {
+  if (target.length && incoming.length && target[0].vector.length !== incoming[0].vector.length) {
+    throw new EmbeddingProviderError('Embedding dimension changed within a retried batch')
+  }
+  target.push(...incoming)
+}
+
 function reportedBatchLimit(error: EmbeddingProviderError, attempted: number): number | null {
   const detail = `${error.responseBody ?? ''}\n${error.message}`
   const patterns = [
@@ -589,44 +666,57 @@ function reportedBatchLimit(error: EmbeddingProviderError, attempted: number): n
 
 async function requestEmbeddingsAdaptive(
   credentials: { config: EmbeddingProviderConfig; apiKey: string | null },
-  inputs: string[],
+  chunks: StagedChunk[],
   signal: AbortSignal,
-  retry: RetryOptions
+  retry: RetryOptions,
+  summary: RebuildSummary
 ): Promise<AdaptiveEmbeddingResult> {
   try {
-    return { vectors: await requestEmbeddingsWithRetries(credentials, inputs, signal, retry), reducedBatchSize: null }
+    const vectors = await requestEmbeddingsWithRetries(credentials, chunks.map((chunk) => chunk.input), signal, retry)
+    return { embedded: chunks.map((chunk, index) => ({ chunk, vector: vectors[index] })), reducedBatchSize: null }
   } catch (error) {
-    if (!(error instanceof EmbeddingProviderError) || (!error.timedOut && !isBatchLimitError(error))
-      || inputs.length === 1 || signal?.aborted) throw error
+    if (!(error instanceof EmbeddingProviderError) || signal.aborted) throw error
+
+    if (isInputLengthError(error)) {
+      // Isolate the offending input before changing the text. Only a singleton
+      // still rejected for length may be split or skipped.
+      let pieces = chunks
+      if (chunks.length === 1) {
+        if (chunks[0].input.length <= MIN_ADAPTIVE_INPUT_LENGTH) {
+          summary.skippedTooLongCount += 1
+          return { embedded: [], reducedBatchSize: null }
+        }
+        pieces = halveChunk(chunks[0], summary)
+      }
+      const embedded: EmbeddedChunk[] = []
+      for (const piece of pieces) {
+        const result = await requestEmbeddingsAdaptive(credentials, [piece], signal, retry, summary)
+        appendEmbedded(embedded, result.embedded)
+      }
+      return { embedded, reducedBatchSize: null }
+    }
+
+    if ((!error.timedOut && !isBatchLimitError(error)) || chunks.length === 1) throw error
 
     // Only timeouts and explicit batch limits suggest smaller batches can help.
     // A permanently timing-out batch of size n takes at most
     // 4 * (floor(log2(n)) + 1) requests: each level halves
     // with floor, and the first failing sub-batch throws before any sibling runs.
     // For n = 8: four attempts each at 8, 4, 2, 1 = 16 requests, not a full tree.
-    const chunkSize = (isBatchLimitError(error) ? reportedBatchLimit(error, inputs.length) : null)
-      ?? Math.max(1, Math.floor(inputs.length / 2))
-    const vectors: number[][] = []
+    const chunkSize = (isBatchLimitError(error) ? reportedBatchLimit(error, chunks.length) : null)
+      ?? Math.max(1, Math.floor(chunks.length / 2))
+    const embedded: EmbeddedChunk[] = []
     let reducedBatchSize = chunkSize
-    for (let start = 0; start < inputs.length;) {
-      const batch = inputs.slice(start, start + reducedBatchSize)
-      const result = await requestEmbeddingsAdaptive(
-        credentials,
-        batch,
-        signal,
-        retry
-      )
+    for (let start = 0; start < chunks.length;) {
+      const batch = chunks.slice(start, start + reducedBatchSize)
+      const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary)
       start += batch.length
-      vectors.push(...result.vectors)
+      appendEmbedded(embedded, result.embedded)
       if (result.reducedBatchSize !== null) {
         reducedBatchSize = Math.min(reducedBatchSize, result.reducedBatchSize)
       }
     }
-    const dimension = vectors[0]?.length
-    if (!dimension || vectors.some((vector) => vector.length !== dimension)) {
-      throw new EmbeddingProviderError('Embedding dimension changed within a retried batch')
-    }
-    return { vectors, reducedBatchSize }
+    return { embedded, reducedBatchSize }
   }
 }
 
@@ -764,6 +854,7 @@ export class SemanticIndexService {
       summary: provider && active && active.indexed_source_count !== null ? {
         indexedSourceCount: active.indexed_source_count,
         skippedEmptyCount: active.skipped_empty_count,
+        skippedTooLongCount: active.skipped_too_long_count,
         splitCount: active.split_count,
         truncatedCount: active.truncated_count
       } : null,
@@ -875,8 +966,8 @@ export class SemanticIndexService {
 
       // Stage the exact corpus once so the denominator and embedded content agree.
       const chunks: StagedChunk[][] = []
-      const summary: SemanticIndexSummary = {
-        indexedSourceCount: 0, skippedEmptyCount: 0, splitCount: 0, truncatedCount: 0
+      const summary: RebuildSummary = {
+        indexedSourceCount: 0, skippedEmptyCount: 0, skippedTooLongCount: 0, splitCount: 0, truncatedCount: 0
       }
       let planned = 0
       for (const module of modules) {
@@ -894,7 +985,11 @@ export class SemanticIndexService {
           for (const book of await this.sources.books(module.name)) {
             for (let chapter = 1; chapter <= book.chapters; chapter += 1) {
               signal.throwIfAborted()
-              for (const verse of await this.sources.chapter(module.name, book.code, chapter)) {
+              const plain = this.sources.chapterWithSummary
+                ? await this.sources.chapterWithSummary(module.name, book.code, chapter)
+                : { verses: await this.sources.chapter(module.name, book.code, chapter), skippedEmptyCount: 0 }
+              summary.skippedEmptyCount += plain.skippedEmptyCount
+              for (const verse of plain.verses) {
                 stageChunk({ ...verse, kind: 'scripture', locator: `${verse.book}.${verse.chapter}.${verse.verse}` }, pending, summary)
               }
             }
@@ -919,46 +1014,58 @@ export class SemanticIndexService {
         for (let start = 0; start < pending.length;) {
           signal.throwIfAborted()
           const batch = pending.slice(start, start + effectiveBatchSize)
-          const result = await requestEmbeddingsAdaptive(credentials, batch.map((chunk) => chunk.input), signal, retry)
+          const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary)
           signal.throwIfAborted()
           if (result.reducedBatchSize !== null) {
             effectiveBatchSize = Math.min(effectiveBatchSize, result.reducedBatchSize)
           }
-          const vectors = result.vectors
-          const batchDimension = vectors[0].length
-          if (dimension === null) {
-            dimension = batchDimension
-            ensureVectorTable(this.db, dimension)
-            this.db.prepare('UPDATE semantic_index_runs SET dimension = ? WHERE id = ?').run(dimension, runId)
-          } else if (batchDimension !== dimension) {
-            throw new EmbeddingProviderError('Embedding dimension changed during rebuild')
-          }
-          const table = ensureVectorTable(this.db, dimension)
-          const insertChunk = this.db.prepare(`
-            INSERT INTO semantic_chunks
-              (run_id, module, book, book_name, chapter, verse, content, kind, locator, part)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `)
-          const insertVector = this.db.prepare(`
-            INSERT INTO ${table} (chunk_id, embedding, run_id, module) VALUES (?, ?, ?, ?)
-          `)
-          this.db.transaction(() => {
-            for (let index = 0; index < batch.length; index += 1) {
-              const verse = batch[index]
-              const result = insertChunk.run(
-                runId, verse.module, verse.book, verse.bookName,
-                verse.chapter, verse.verse, verse.content, verse.kind, verse.locator, verse.part
-              )
-              insertVector.run(
-                BigInt(result.lastInsertRowid),
-                Buffer.from(new Float32Array(vectors[index]).buffer),
-                runId,
-                verse.module
-              )
+          const embedded = result.embedded
+          // A provider-side split can add chunks, and a skip can remove them.
+          // Keep the durable denominator equal to the remaining work plus the
+          // actual vectors already inserted.
+          planned += embedded.length - batch.length
+          if (embedded.length > 0) {
+            const batchDimension = embedded[0].vector.length
+            if (dimension === null) {
+              dimension = batchDimension
+              ensureVectorTable(this.db, dimension)
+              this.db.prepare('UPDATE semantic_index_runs SET dimension = ? WHERE id = ?').run(dimension, runId)
+            } else if (batchDimension !== dimension) {
+              throw new EmbeddingProviderError('Embedding dimension changed during rebuild')
             }
-            processed += batch.length
-            this.db.prepare('UPDATE semantic_index_runs SET chunk_count = ? WHERE id = ?').run(processed, runId)
-          })()
+            const table = ensureVectorTable(this.db, dimension)
+            const insertChunk = this.db.prepare(`
+              INSERT INTO semantic_chunks
+                (run_id, module, book, book_name, chapter, verse, content, kind, locator, part)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `)
+            const insertVector = this.db.prepare(`
+              INSERT INTO ${table} (chunk_id, embedding, run_id, module) VALUES (?, ?, ?, ?)
+            `)
+            this.db.transaction(() => {
+              for (const { chunk, vector } of embedded) {
+                // Parts of the same source may span batches or be split again.
+                // Assign contiguous part numbers only to accepted pieces.
+                const part = chunk.source.indexedParts++
+                if (part === 0) summary.indexedSourceCount += 1
+                const inserted = insertChunk.run(
+                  runId, chunk.module, chunk.book, chunk.bookName,
+                  chunk.chapter, chunk.verse, chunk.content, chunk.kind, chunk.locator, part
+                )
+                insertVector.run(
+                  BigInt(inserted.lastInsertRowid),
+                  Buffer.from(new Float32Array(vector).buffer),
+                  runId,
+                  chunk.module
+                )
+              }
+              processed += embedded.length
+              this.db.prepare('UPDATE semantic_index_runs SET chunk_count = ?, planned = ? WHERE id = ?')
+                .run(processed, planned, runId)
+            })()
+          } else {
+            this.db.prepare('UPDATE semantic_index_runs SET planned = ? WHERE id = ?').run(planned, runId)
+          }
           start += batch.length
         }
       }
@@ -968,10 +1075,10 @@ export class SemanticIndexService {
       this.db.transaction(() => {
         this.db.prepare(`
           UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL,
-            indexed_source_count = ?, skipped_empty_count = ?, split_count = ?, truncated_count = ?
+            indexed_source_count = ?, skipped_empty_count = ?, skipped_too_long_count = ?, split_count = ?, truncated_count = ?
           WHERE id = ?
         `).run(processed, Date.now(), summary.indexedSourceCount, summary.skippedEmptyCount,
-          summary.splitCount, summary.truncatedCount, runId)
+          summary.skippedTooLongCount, summary.splitCount, summary.truncatedCount, runId)
         this.db.prepare(`
           INSERT INTO semantic_active_indexes (user_id, run_id) VALUES (?, ?)
           ON CONFLICT(user_id) DO UPDATE SET run_id = excluded.run_id
@@ -1028,11 +1135,14 @@ export class SemanticIndexService {
     const credentials = this.providers.credentials(userId)
     const installed = await this.eligibleModules(userId)
     const active = this.activeRun(userId)
-    if (!active || active.dimension === null) throw new SemanticStateError('Build the semantic index in Settings first')
+    if (!active) throw new SemanticStateError('Build the semantic index in Settings first')
     if (
       active.provider_signature !== providerSignature(credentials.config)
       || active.module_signature !== moduleSignature(installed)
     ) throw new SemanticStateError('The semantic index is stale; rebuild it in Settings')
+
+    if (active.dimension === null && active.chunk_count === 0) return []
+    if (active.dimension === null) throw new SemanticStateError('Build the semantic index in Settings first')
 
     const installedNames = new Set(installed.filter((module) => scopeIncludesKind(scope, module.kind)).map((module) => module.name))
     const modules = [...new Set(requested)].filter((module) => installedNames.has(module))

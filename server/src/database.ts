@@ -3,7 +3,7 @@ import * as sqliteVec from 'sqlite-vec'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 15
+const SCHEMA_VERSION = 16
 
 export type MachairaDatabase = Database.Database
 
@@ -391,6 +391,15 @@ export function openDatabase(filename: string): MachairaDatabase {
       }
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(15, Date.now())
+    })()
+  }
+
+  if (current.version < 16) {
+    db.transaction(() => {
+      // Older indexes have no measurement of provider-side length skips.
+      db.exec('ALTER TABLE semantic_index_runs ADD COLUMN skipped_too_long_count INTEGER')
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(16, Date.now())
     })()
   }
 
