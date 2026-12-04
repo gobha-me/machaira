@@ -15,29 +15,31 @@ export function moduleLabel(module: ModuleLabelInfo): string {
     : module.abbreviation?.trim() || module.description?.trim() || module.name
 }
 
-function codeSource(module: ModuleLabelInfo): string {
-  return module.abbreviation?.trim() || moduleLabel(module).trim()
-}
-
-function firstWord(source: string): string {
-  return source.split(/\s+/u)[0] ?? ''
-}
+const STOP_WORDS = new Set([
+  'of', 'the', 'and', 'a', 'an', 'in', 'to', 'for', 'by', 'on', 'at', 'with', 'from', 'as', 'or'
+])
 
 function baseCode(module: ModuleLabelInfo): string {
-  const source = codeSource(module)
-  if (module.abbreviation?.trim()) return [...source].slice(0, 8).join('')
-  const word = [...firstWord(source)]
-  return word.length <= 8 ? word.join('') : word.slice(0, 6).join('')
+  const abbreviation = module.abbreviation?.trim()
+  if (abbreviation && [...abbreviation].length <= 8) return abbreviation
+
+  const words = (abbreviation || moduleFullName(module)).split(/\s+/u)
+    .filter(word => word && !STOP_WORDS.has(word.toLowerCase()) && !/^\p{Nd}+$/u.test(word))
+  if (words.length > 1) return words.map(word => [...word][0]!.toUpperCase()).join('')
+  return [...(words[0] ?? '')].slice(0, 8).join('')
+}
+
+function digitRun(module: ModuleLabelInfo): string | undefined {
+  return moduleFullName(module).match(/\p{Nd}+/u)?.[0] ?? module.abbreviation?.match(/\p{Nd}+/u)?.[0]
 }
 
 function collisionCode(module: ModuleLabelInfo): string {
-  const source = codeSource(module)
-  const digits = source.match(/\p{Nd}+/u)?.[0]
-  if (!digits) return baseCode(module)
-  // Arete's Geneva 1599 example: Geneva becomes Gen1599 when the base code collides.
-  const prefix = [...firstWord(source)].filter(char => /\p{L}/u.test(char))
-    .slice(0, Math.max(0, Math.min(3, 8 - [...digits].length))).join('')
-  return [...(prefix + digits)].slice(0, 8).join('')
+  const base = baseCode(module)
+  const digits = digitRun(module)
+  if (!digits) return base
+  const whole = base + digits
+  if ([...whole].length <= 8) return whole
+  return [...([...base].slice(0, 3).join('') + digits)].slice(0, 8).join('')
 }
 
 export function moduleShortCode(module: ModuleLabelInfo, installed?: readonly ModuleLabelInfo[]): string {
@@ -54,7 +56,7 @@ export function moduleShortCode(module: ModuleLabelInfo, installed?: readonly Mo
   const codes = new Map<string, string>()
   const disambiguated = new Set<string>()
   for (const [key, group] of groups) {
-    const hasDigits = group.length > 1 && group.every(candidate => /\p{Nd}/u.test(codeSource(candidate)))
+    const hasDigits = group.length > 1 && group.some(candidate => digitRun(candidate))
     if (hasDigits) disambiguated.add(key)
     for (const candidate of group) {
       codes.set(candidate.name, hasDigits ? collisionCode(candidate) : baseCode(candidate))
