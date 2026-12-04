@@ -84,9 +84,10 @@ describe('durable semantic index store', () => {
       [{ ...stale, ...failure }, 'Out of date: library changed · Last rebuild failed: Provider returned 500'],
       [{ ...ready, ...cancelled }, 'Ready · Cancelled. The previous index is still in use.'],
       [{ ...stale, ...cancelled }, 'Out of date: library changed · Cancelled. The previous index is still in use.'],
-      [{ ...base, state: 'error', lastError: 'Cancelled. No index has been built yet.', lastErrorAt: 20 }, 'Error: Cancelled. No index has been built yet.'],
+      [{ ...base, state: 'error', lastError: 'Cancelled. No index has been built yet.', lastErrorAt: 20 }, 'Cancelled. No index has been built yet.'],
       [{ ...running, job: { ...running.job!, restarted: true } }, 'Building 42% · Restarted after server restart'],
-      [{ ...base, state: 'unconfigured', lastError: 'Configure an embedding provider in Settings first', lastErrorAt: 20 }, 'Not set up · Last rebuild failed: Configure an embedding provider in Settings first']
+      [{ ...base, state: 'unconfigured', lastError: 'Configure an embedding provider in Settings first', lastErrorAt: 20 }, 'Not set up · Rebuild stopped: the embedding provider was removed. Add one above to rebuild.'],
+      [{ ...base, state: 'unconfigured', lastError: 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.', lastErrorAt: 20 }, 'Not set up · Rebuild stopped: the embedding provider was removed. Add one above to rebuild.']
     ]
     for (const [status, text] of examples) {
       store.status = status
