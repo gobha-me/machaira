@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { register } from 'node:module'
+import { text } from 'node:stream/consumers'
 import { after, before, beforeEach, describe, it, type Mock } from 'node:test'
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { SESSION_COOKIE } from '../src/auth.js'
@@ -42,7 +44,9 @@ describe('DELETE /api/sources/:module', () => {
   const unknownModule = 'NotInstalledFixture'
   const unknownRequest = { method: 'DELETE', url: `/api/sources/${unknownModule}` } as const
   let app: FastifyInstance
+  let address: URL
   let uninstallModule: Mock<(moduleName: string) => Promise<void>>
+  let swordImport: typeof import('../src/sword-import.js')
   let adminCookies: Record<string, string>
   let memberCookies: Record<string, string>
 
@@ -60,6 +64,7 @@ describe('DELETE /api/sources/:module', () => {
     uninstallModule = sword.uninstallModule
     const { buildApp } = await import('../src/app.js')
     const { registerSources } = await import('../src/routes/sources.js')
+    swordImport = await import('../src/sword-import.js')
     app = await buildApp({
       databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
     })
@@ -81,6 +86,7 @@ describe('DELETE /api/sources/:module', () => {
     const member = await app.inject({ method: 'POST', url: '/api/auth/login', payload: memberCredentials })
     assert.equal(member.statusCode, 200)
     memberCookies = sessionCookies(member)
+    address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }))
   })
 
   beforeEach(() => uninstallModule.mock.resetCalls())
@@ -114,7 +120,7 @@ describe('DELETE /api/sources/:module', () => {
     assert.equal(uninstallModule.mock.callCount(), 0)
   })
 
-  const invalidModules = ['../etc', '..%2Fetc', 'WEB/path', 'WEB\\path', 'WEB name', '*', 'WEB\n', '_WEB']
+  const invalidModules = ['../etc', '..%2Fetc', 'WEB/path', 'WEB\\path', 'WEB name', '*', 'WEB\n']
   for (const moduleName of invalidModules) {
     it(`rejects an administrator uninstall of ${JSON.stringify(moduleName)} without calling SWORD`, async () => {
       const response = await app.inject({
@@ -127,6 +133,58 @@ describe('DELETE /api/sources/:module', () => {
       assert.equal(uninstallModule.mock.callCount(), 0)
     })
   }
+
+  const zipModuleNames = [
+    { name: '_WEB', zipAccepts: true, uninstallStatus: 200 },
+    { name: '-WEB', zipAccepts: true, uninstallStatus: 200 },
+    { name: '.WEB', zipAccepts: true, uninstallStatus: 200 },
+    { name: '...', zipAccepts: true, uninstallStatus: 200 },
+    { name: 'x'.repeat(80), zipAccepts: true, uninstallStatus: 200 },
+    { name: 'x'.repeat(81), zipAccepts: false, uninstallStatus: 400 },
+    { name: 'WEB/path', zipAccepts: false, uninstallStatus: 400 },
+    { name: '', zipAccepts: false, uninstallStatus: 400 },
+    // ZIP import accepts the two reserved URL path segments.
+    { name: '.', zipAccepts: true, uninstallStatus: 400 },
+    { name: '..', zipAccepts: true, uninstallStatus: 400 }
+  ]
+  for (const { name, zipAccepts, uninstallStatus } of zipModuleNames) {
+    it(`returns ${uninstallStatus} for an administrator uninstall of ${JSON.stringify(name)} and checks ZIP import`, async () => {
+      const { parseSwordModuleConfig, SwordImportError, validSwordModuleName } = swordImport
+      const config = `[${name}]\nModDrv=RawText\nDataPath=./modules/texts/rawtext/fixture\n`
+      assert.equal(validSwordModuleName(name), zipAccepts)
+      if (zipAccepts) {
+        assert.equal(parseSwordModuleConfig(config).name, name)
+      } else {
+        assert.throws(() => parseSwordModuleConfig(config), SwordImportError)
+      }
+
+      // Pass the raw request path because app.inject() normalizes dot segments.
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        httpRequest(address, {
+          method: 'DELETE',
+          path: `/api/sources/${encodeURIComponent(name)}`,
+          headers: { cookie: `${SESSION_COOKIE}=${adminCookies[SESSION_COOKIE]}` }
+        }, resolve).on('error', reject).end()
+      })
+      const body: unknown = JSON.parse(await text(response))
+      const succeeds = uninstallStatus === 200
+      assert.deepEqual({
+        status: response.statusCode,
+        body,
+        calls: uninstallModule.mock.calls.map((call) => call.arguments)
+      }, {
+        status: uninstallStatus,
+        body: succeeds ? { ok: true } : { error: 'Invalid module' },
+        calls: succeeds ? [[name]] : []
+      })
+    })
+  }
+
+  it('rejects non-string module names in the ZIP module name validator', () => {
+    for (const value of [undefined, null, 123, ['WEB']]) {
+      assert.equal(swordImport.validSwordModuleName(value), false)
+    }
+  })
 
   it('rejects an administrator uninstall of an overlong module name without calling SWORD', async () => {
     const response = await app.inject({
