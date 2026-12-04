@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isDeuterocanonicalBook } from '@machaira/scripture'
 import { useRoute } from 'vue-router'
 import { useReader } from '../stores/reader'
@@ -8,7 +8,6 @@ import { useUi } from '../stores/ui'
 import { useNotes } from '../stores/notes'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { api, ApiError, type Note, type SearchHit, type SearchScope } from '../services/api'
-import ModalDialog from '../components/ui/ModalDialog.vue'
 import VoiceInputButton from '../components/VoiceInputButton.vue'
 
 const reader = useReader()
@@ -32,7 +31,6 @@ const hits = ref<SearchHit[]>([])
 const noteHits = ref<Note[]>([])
 const error = ref<string | null>(null)
 const relatedFallback = ref<string | null>(null)
-const selectedGeneral = ref<SearchHit | null>(null)
 let generation = 0
 let cancelBackoff: (() => void) | undefined
 
@@ -45,7 +43,6 @@ function invalidate(): void {
   noteHits.value = []
   error.value = null
   relatedFallback.value = null
-  selectedGeneral.value = null
 }
 
 watch(q, () => {
@@ -54,9 +51,6 @@ watch(q, () => {
 }, { flush: 'sync' })
 watch([scope, mode], invalidate, { flush: 'sync' })
 onUnmounted(invalidate)
-// Search is cached by the router. Its modal must release the background on navigation
-// while the query, results, and any pending search remain available for Back.
-onDeactivated(() => { selectedGeneral.value = null })
 
 onMounted(() => {
   void Promise.all([lib.load(), semantic.load()]).catch(() => undefined)
@@ -180,7 +174,7 @@ function openNote(id: string) {
 
 function openHit(h: SearchHit) {
   if (h.kind === 'general-book') {
-    selectedGeneral.value = h
+    ui.openGeneralBook(h.module, h.key)
     return
   }
   void reader.openRef(h.module, h.book, h.chapter, h.verse)
@@ -376,6 +370,8 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
             :key="'s' + i"
             type="button"
             class="result hover-line"
+            :aria-label="h.kind === 'general-book' ? `Read ${h.title} in ${h.module}` : undefined"
+            :aria-describedby="h.kind === 'general-book' ? `search-result-text-${i}` : undefined"
             @click="openHit(h)"
           >
             <span class="result-head">
@@ -383,7 +379,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
               <span class="badge">{{ h.module }}</span>
             </span>
             <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line -- highlight escapes content before adding mark tags; escapeHtml handles other results. Keep the tag on one line for a local suppression. -->
-            <span class="rtext serif" v-html="mode === 'exact' || relatedFallback ? highlight(h.content) : escapeHtml(h.content)" />
+            <span :id="h.kind === 'general-book' ? `search-result-text-${i}` : undefined" class="rtext serif" v-html="mode === 'exact' || relatedFallback ? highlight(h.content) : escapeHtml(h.content)" />
           </button>
 
           <button
@@ -416,36 +412,6 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
       >
         Type a word or phrase and press Enter.
       </div>
-
-      <ModalDialog
-        v-if="selectedGeneral?.kind === 'general-book'"
-        labelledby="search-entry-title"
-        @close="selectedGeneral = null"
-      >
-        <article class="entry-dialog">
-          <button
-            aria-label="Close"
-            @click="selectedGeneral = null"
-          >
-            ×
-          </button>
-          <div class="badge">
-            {{ selectedGeneral.module }}
-          </div>
-          <h2
-            id="search-entry-title"
-            class="serif"
-          >
-            {{ selectedGeneral.title }}
-          </h2>
-          <p class="entry-key">
-            {{ selectedGeneral.key }}
-          </p>
-          <div class="entry-text serif">
-            {{ selectedGeneral.content }}
-          </div>
-        </article>
-      </ModalDialog>
     </div>
   </div>
 </template>
@@ -562,7 +528,6 @@ h1 {
   padding: 16px 18px;
   cursor: pointer;
 }
-.entry-dialog{position:relative;width:min(700px,92vw);max-height:82vh;box-sizing:border-box;overflow:auto;padding:28px;border-radius:14px;background:var(--paper);box-shadow:0 20px 60px #0004}.entry-dialog>button{position:absolute;right:16px;top:12px;border:0;background:none;color:var(--muted);font-size:26px;cursor:pointer}.entry-dialog h2{margin:14px 0 3px}.entry-key{color:var(--muted);font-size:11px}.entry-text{white-space:pre-wrap;font-size:16px;line-height:1.7}
 .note-result {
   border-left: 3px solid var(--gold);
 }

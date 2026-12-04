@@ -417,22 +417,25 @@ export interface GeneralBookEntry {
   depth: number
 }
 
+function normalizeGeneralBookEntry(entry: { key: string; content: string }): GeneralBookEntry | null {
+  const key = String(entry.key ?? '').trim()
+  if (!key) return null
+  const pieces = key.split('/').filter(Boolean)
+  return {
+    key,
+    title: pieces.at(-1) ?? key,
+    content: stripMarkup(String(entry.content ?? '')).trim(),
+    depth: Math.max(0, pieces.length - 1)
+  }
+}
+
 export function getGeneralBookEntries(module: string, limit = 100000): Promise<GeneralBookEntry[]> {
   return withSword(() => {
     const local = sword().getLocalModule(module)
     if (!local || String(local.type) !== 'Generic Books') return []
     return sword().getGenBookEntries(module, limit)
-      .map((entry) => {
-        const key = String(entry.key || '').trim()
-        const pieces = key.split('/').filter(Boolean)
-        return {
-          key,
-          title: pieces.at(-1) ?? key,
-          content: stripMarkup(String(entry.content ?? '')).trim(),
-          depth: Math.max(0, pieces.length - 1)
-        }
-      })
-      .filter((entry) => entry.key.length > 0)
+      .map(normalizeGeneralBookEntry)
+      .filter((entry) => entry !== null)
   })
 }
 
@@ -694,15 +697,15 @@ export function searchModules(
       if (installed.get(module) === 'GENBOOK') {
         let moduleMatches = 0
         const terms = q.toLocaleLowerCase().split(/\s+/).filter(Boolean)
-        for (const entry of nsi.getGenBookEntries(module, 100000)) {
-          const key = String(entry.key ?? '')
-          const content = stripMarkup(String(entry.content ?? '')).trim()
+        for (const rawEntry of nsi.getGenBookEntries(module, 100000)) {
+          const entry = normalizeGeneralBookEntry(rawEntry)
+          if (!entry) continue
+          const { key, title, content } = entry
           const haystack = `${key} ${content}`.toLocaleLowerCase()
           const matches = searchType === 'phrase'
             ? haystack.includes(q.toLocaleLowerCase())
             : terms.every((term) => haystack.includes(term))
           if (!matches) continue
-          const title = key.split('/').filter(Boolean).at(-1) ?? key
           results.push({ kind: 'general-book', module, key, title, content })
           if (++moduleMatches >= 200) break
         }
