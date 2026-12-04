@@ -4,10 +4,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { finished } from 'node:stream/promises'
 import { describe, it } from 'node:test'
 import Database from 'better-sqlite3'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
+import { onProviderResponseHeaders, writePartialProviderResponse } from './fixtures/interrupted-stt-response.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -57,6 +59,18 @@ function multipartRecording(
     Buffer.from(`\r\n--${boundary}--\r\n`)
   ]
   return { boundary, body: Buffer.concat(chunks) }
+}
+
+function injectLocalRecording(app: Awaited<ReturnType<typeof buildApp>>, session: string) {
+  const recording = multipartRecording('local')
+  return app.inject({
+    method: 'POST', url: '/api/stt/transcriptions',
+    headers: {
+      cookie: session,
+      'content-type': `multipart/form-data; boundary=${recording.boundary}`
+    },
+    payload: recording.body
+  })
 }
 
 async function listen(handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>) {
@@ -290,15 +304,7 @@ describe('STT provider boundary', () => {
       assert.equal(checked.statusCode, 200)
       assert.equal(checked.json().modelAvailable, true)
 
-      const recording = multipartRecording('local')
-      const transcribed = await app.inject({
-        method: 'POST', url: '/api/stt/transcriptions',
-        headers: {
-          cookie: session,
-          'content-type': `multipart/form-data; boundary=${recording.boundary}`
-        },
-        payload: recording.body
-      })
+      const transcribed = await injectLocalRecording(app, session)
       assert.equal(transcribed.statusCode, 200, transcribed.body)
       assert.deepEqual(transcribed.json(), { text: 'faith comes by hearing' })
       assert.equal(transcribed.headers['cache-control'], 'no-store')
@@ -325,6 +331,72 @@ describe('STT provider boundary', () => {
       await upstream.close()
     }
   })
+
+  for (const status of [200, 400]) {
+    for (const operation of ['check', 'transcription'] as const) {
+      it(`returns 502 for ${operation} when the upstream HTTP ${status} body is interrupted`, { timeout: 10_000 }, async (t) => {
+        const app = await buildApp({
+          databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+        })
+        let partialResponse: ServerResponse | undefined
+        let interrupted = false
+        const upstream = await listen(async (request, response) => {
+          await finished(request.resume())
+          if (interrupted) {
+            response.writeHead(200, { 'content-type': 'application/json' })
+            response.end(JSON.stringify({ text: 'complete transcript' }))
+            return
+          }
+
+          partialResponse = response
+          const partialBody = status === 200
+            ? (operation === 'check' ? '{"data":[' : '{"text":"partial transcript"')
+            : '{"error":{"message":"partial provider error"'
+          writePartialProviderResponse(response, status, partialBody)
+        })
+        const stopObserving = onProviderResponseHeaders(upstream.baseUrl, () => {
+          if (!partialResponse) return
+          interrupted = true
+          partialResponse.destroy()
+        })
+        t.after(async () => {
+          stopObserving()
+          partialResponse?.destroy()
+          await app.close()
+          await upstream.close()
+        })
+
+        await app.ready()
+        const session = cookie(await app.inject({
+          method: 'POST', url: '/api/auth/bootstrap',
+          payload: { username: 'Owner', password: 'correct horse battery staple' }
+        }))
+        const saved = await app.inject({
+          method: 'PUT', url: '/api/stt/config', headers: { cookie: session },
+          payload: { order: ['local'], local: { ...local, baseUrl: upstream.baseUrl }, cloud: null }
+        })
+        assert.equal(saved.statusCode, 200, saved.body)
+
+        const failed = operation === 'check'
+          ? await app.inject({
+            method: 'POST', url: '/api/stt/check', headers: { cookie: session }, payload: { tier: 'local' }
+          })
+          : await injectLocalRecording(app, session)
+        assert.equal(interrupted, true, 'The provider socket was closed after fetch received the headers')
+        assert.equal(failed.statusCode, 502, failed.body)
+        const payload = failed.json<{ error: string }>()
+        assert.deepEqual(Object.keys(payload), ['error'])
+        assert.match(payload.error, /^Could not reach STT provider:/)
+        assert.doesNotMatch(failed.body, /partial transcript|partial provider error/)
+
+        if (operation === 'transcription') {
+          const recovered = await injectLocalRecording(app, session)
+          assert.equal(recovered.statusCode, 200, recovered.body)
+          assert.deepEqual(recovered.json(), { text: 'complete transcript' })
+        }
+      })
+    }
+  }
 
   it('rejects invalid formats, declared duration, and decoded recordings over one minute', async () => {
     const app = await buildApp({
@@ -392,21 +464,9 @@ describe('STT provider boundary', () => {
           cloud: null
         }
       })
-      const injectRecording = () => {
-        const recording = multipartRecording('local')
-        return app.inject({
-          method: 'POST', url: '/api/stt/transcriptions',
-          headers: {
-            cookie: session,
-            'content-type': `multipart/form-data; boundary=${recording.boundary}`
-          },
-          payload: recording.body
-        })
-      }
-
-      const first = injectRecording()
+      const first = injectLocalRecording(app, session)
       await started
-      const busy = await injectRecording()
+      const busy = await injectLocalRecording(app, session)
       assert.equal(busy.statusCode, 429)
       assert.equal(busy.headers['retry-after'], '2')
       releaseUpstream()
