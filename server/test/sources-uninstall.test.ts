@@ -6,6 +6,7 @@ import { text } from 'node:stream/consumers'
 import { after, before, beforeEach, describe, it, type Mock } from 'node:test'
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { SESSION_COOKIE } from '../src/auth.js'
+import { provisionMemberSession } from './fixtures/member-session.js'
 
 const swordUrl = new URL('../src/sword.ts', import.meta.url).href
 const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
@@ -48,7 +49,6 @@ describe('DELETE /api/sources/:module', () => {
   let uninstallModule: Mock<(moduleName: string) => Promise<void>>
   let swordImport: typeof import('../src/sword-import.js')
   let adminCookies: Record<string, string>
-  let memberCookies: Record<string, string>
 
   before(async () => {
     // Install the mock before loading app.ts, which imports SWORD through several routes.
@@ -76,16 +76,6 @@ describe('DELETE /api/sources/:module', () => {
     })
     assert.equal(admin.statusCode, 201)
     adminCookies = sessionCookies(admin)
-
-    const memberCredentials = { username: 'Reader', password: 'fixture member passphrase' }
-    const created = await app.inject({
-      method: 'POST', url: '/api/users', cookies: adminCookies,
-      payload: { ...memberCredentials, role: 'member' }
-    })
-    assert.equal(created.statusCode, 201)
-    const member = await app.inject({ method: 'POST', url: '/api/auth/login', payload: memberCredentials })
-    assert.equal(member.statusCode, 200)
-    memberCookies = sessionCookies(member)
     address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }))
   })
 
@@ -93,7 +83,9 @@ describe('DELETE /api/sources/:module', () => {
   after(async () => { await app?.close() })
 
   it('rejects a member without uninstalling the module', async () => {
-    const response = await app.inject({ ...request, cookies: memberCookies })
+    const ownerCookie = `${SESSION_COOKIE}=${adminCookies[SESSION_COOKIE]}`
+    const memberCookie = await provisionMemberSession(app, ownerCookie)
+    const response = await app.inject({ ...request, headers: { cookie: memberCookie } })
     assert.equal(response.statusCode, 403)
     assert.deepEqual(response.json(), { error: 'Administrator access required' })
     assert.equal(uninstallModule.mock.callCount(), 0)
