@@ -620,13 +620,13 @@ function menuNote() {
         <button
           class="chip chip-accent hover-line"
           :title="activeTranslationLabel"
-          :aria-label="moduleAccessibleName(translation)"
+          :aria-label="moduleAccessibleName(translation, library.installedBibles)"
           aria-description="Choose translation"
           aria-controls="reader-translation-picker"
           :aria-expanded="transOpen"
           @click="openTranslationPicker"
         >
-          <span class="chip-label chip-code">{{ moduleShortCode(translation) }}</span>
+          <span class="chip-label chip-code">{{ moduleShortCode(translation, library.installedBibles) }}</span>
           <span class="chip-label chip-full-name">{{ moduleFullName(translation) }}</span>
           <span
             class="caret"
@@ -643,15 +643,15 @@ function menuNote() {
             :key="m.name"
             class="trans-item hover-soft"
             :title="`${m.name} — ${m.description}`"
-            :aria-label="moduleAccessibleName(m)"
+            :aria-label="moduleAccessibleName(m, library.installedBibles)"
             @click="pickModule(m.name)"
           >
             <span
               class="trans-mark"
               :style="{ background: reader.moduleName === m.name ? 'var(--accent)' : 'transparent' }"
             />
-            <template v-if="m.description?.trim() && moduleShortCode(m).toLowerCase() !== moduleFullName(m).toLowerCase()">
-              <span class="trans-tag">{{ moduleShortCode(m) }}</span>{{ ' ' }}<span class="trans-name">{{ moduleFullName(m) }}</span>
+            <template v-if="(m.description?.trim() || moduleShortCode(m, library.installedBibles) !== moduleShortCode(m)) && moduleShortCode(m, library.installedBibles).toLowerCase() !== moduleFullName(m).toLowerCase()">
+              <span class="trans-tag">{{ moduleShortCode(m, library.installedBibles) }}</span>{{ ' ' }}<span class="trans-name">{{ moduleFullName(m) }}</span>
             </template>
             <span
               v-else
