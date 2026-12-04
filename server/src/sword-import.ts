@@ -84,13 +84,17 @@ async function extractValidated(zipPath: string, staging: string): Promise<strin
   return files
 }
 
+export function validSwordModuleName(name: unknown): name is string {
+  return typeof name === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(name)
+}
+
 export function parseSwordModuleConfig(text: string): { name: string; driver: string; dataPath: string } {
   const sections = [...text.matchAll(/^\s*\[([^\]]+)]\s*$/gm)]
   if (sections.length !== 1) throw new SwordImportError('Each module configuration must contain exactly one module')
   const section = sections[0][1].trim()
   const driver = text.match(/^\s*ModDrv\s*=\s*(.+?)\s*$/mi)?.[1]?.trim()
   const dataPath = text.match(/^\s*DataPath\s*=\s*(.+?)\s*$/mi)?.[1]?.trim().replace(/^\.\//, '')
-  if (!section || !/^[A-Za-z0-9_.-]{1,80}$/.test(section)) throw new SwordImportError('Module configuration has an invalid name')
+  if (!validSwordModuleName(section)) throw new SwordImportError('Module configuration has an invalid name')
   if (!driver || !MODULE_DRIVERS.has(driver)) throw new SwordImportError('Module uses an unsupported SWORD driver')
   if (!dataPath || dataPath.includes('..') || dataPath.startsWith('/')) throw new SwordImportError('Module configuration has an unsafe DataPath')
   return { name: section, driver, dataPath: normalize(dataPath) }

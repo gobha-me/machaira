@@ -4,7 +4,6 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
-import { validModuleName } from '@machaira/scripture'
 import {
   ensureRepoConfig,
   refreshRepoConfig,
@@ -18,7 +17,7 @@ import {
   getGeneralBookEntries,
   type ModuleType
 } from '../sword.js'
-import { importSwordZip, SwordImportError } from '../sword-import.js'
+import { importSwordZip, SwordImportError, validSwordModuleName } from '../sword-import.js'
 
 const VALID_TYPES: ModuleType[] = ['BIBLE', 'GENBOOK', 'DICT', 'COMMENTARY']
 
@@ -62,8 +61,12 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
 
   app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req, reply) => {
     if (req.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
-    if (!validModuleName(req.params.module)) return reply.code(400).send({ error: 'Invalid module' })
-    await uninstallModule(req.params.module)
+    const moduleName = req.params.module
+    // The URL path reserves the current and parent directory segments.
+    if (!validSwordModuleName(moduleName) || moduleName === '.' || moduleName === '..') {
+      return reply.code(400).send({ error: 'Invalid module' })
+    }
+    await uninstallModule(moduleName)
     return { ok: true }
   })
 
