@@ -48,3 +48,36 @@ describe('SourceRow', () => {
     }
   })
 })
+
+describe('SourceRow removal pending state', () => {
+  it('marks Remove busy and ARIA-disabled, drops clicks while pending, and accepts clicks again when idle', async () => {
+    const wrapper = mount(SourceRow, {
+      props: {
+        module: { ...pathologicalModule, installed: true },
+        installing: false, progress: 0, canRemove: true, removing: false
+      }
+    })
+    try {
+      const remove = within(wrapper.get('article').element).getByRole<HTMLButtonElement>('button', { name: 'Remove' })
+      expect(remove.getAttribute('aria-busy')).not.toBe('true')
+      expect(remove.getAttribute('aria-disabled')).not.toBe('true')
+      remove.click()
+      expect(wrapper.emitted('uninstall')).toEqual([[pathologicalModule.name]])
+
+      await wrapper.setProps({ removing: true })
+      expect(remove.getAttribute('aria-busy')).toBe('true')
+      expect(remove.getAttribute('aria-disabled')).toBe('true')
+      remove.click()
+      remove.click()
+      expect(wrapper.emitted('uninstall')).toEqual([[pathologicalModule.name]])
+
+      await wrapper.setProps({ removing: false })
+      expect(remove.getAttribute('aria-busy')).not.toBe('true')
+      expect(remove.getAttribute('aria-disabled')).not.toBe('true')
+      remove.click()
+      expect(wrapper.emitted('uninstall')).toEqual([[pathologicalModule.name], [pathologicalModule.name]])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
