@@ -1,3 +1,5 @@
+:root { --font-scripture: 'Newsreader', Georgia, serif; }
+
 html, body { margin: 0; padding: 0; height: 100%; }
 body {
   font-family: 'Instrument Sans', sans-serif;
@@ -41,7 +43,7 @@ input, textarea { font-family: 'Instrument Sans', sans-serif; }
 .hover-dim:hover { opacity: 0.9; }
 .focus-accent:focus { border-color: var(--accent) !important; }
 
-.serif { font-family: 'Newsreader', Georgia, serif; }
+.serif { font-family: var(--font-scripture); }
 
 /* Thin, unobtrusive scrollbars to match the calm aesthetic. */
 *::-webkit-scrollbar { width: 10px; height: 10px; }

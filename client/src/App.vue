@@ -384,7 +384,7 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
   text-align: center;
 }
 .personal-error-card h1 {
-  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-family: var(--font-scripture);
   font-weight: 500;
 }
 .personal-error-card p { color: var(--muted); }
