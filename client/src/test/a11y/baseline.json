@@ -1,24 +1,5 @@
 [
   {
-    "rule": "label-content-name-mismatch",
-    "node": "#reader-translation-picker .trans-item",
-    "reason": "Translation button visible text differs from accessible name.",
-    "issue": "https://github.com/gobha-me/machaira/issues/314",
-    "screens": [
-      "translation picker"
-    ],
-    "themes": [
-      "paper",
-      "ink",
-      "cream",
-      "softBlue"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
     "rule": "region",
     "node": ".passage-actions",
     "reason": "Teleported passage toolbar is outside landmarks.",

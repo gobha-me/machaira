@@ -180,6 +180,18 @@ describe('responsive translation selector', () => {
     expect(wrapper.find('#reader-translation-picker').exists()).toBe(false)
   })
 
+  it('preserves exactly one DOM text space between list codes and names', async () => {
+    await wrapper.get('[aria-controls="reader-translation-picker"]').trigger('click')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items.map(item => ({
+      text: item.element.textContent,
+      name: item.attributes('aria-label')
+    }))).toEqual([
+      { text: 'WEB World English Bible', name: 'WEB, World English Bible' },
+      { text: 'New Am New American Standard Bible 1995', name: 'New Am, New American Standard Bible 1995' }
+    ])
+  })
+
   it('switches the two label spans using the phone media query', () => {
     const stylesheet = document.createElement('style')
     stylesheet.textContent = readScreenSource.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''

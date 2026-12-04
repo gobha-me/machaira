@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import type { ModuleInfo } from '../../services/api'
 import { pathologicalModule } from '../fixtures/moduleInfo'
@@ -130,6 +131,7 @@ async function checkReader(page: Page, width: number, translation: Translation) 
     expect(box.height).toBeGreaterThanOrEqual(44)
     await expect(item.locator('.trans-tag')).toHaveText(itemTranslation.code)
     await expect(item.locator('.trans-name')).toHaveText(itemTranslation.name)
+    expect((await item.textContent())?.trim()).toBe(`${itemTranslation.code} ${itemTranslation.name}`)
     const text = normalize(await item.innerText())
     expect(text).toBe(`${itemTranslation.code} ${itemTranslation.name}`)
     expect(accessibleName(itemTranslation).replace(', ', ' ')).toContain(text)
@@ -158,6 +160,36 @@ for (const theme of ['paper', 'ink', 'cream'] as const) {
         expect(faces).toContain('Instrument Sans')
         expect(fontRequests.every(url => url.startsWith(origin + '/fonts/'))).toBe(true)
         console.log(`${theme}/${width}/${translation.code}: fonts=${JSON.stringify(faces)}, font requests=${JSON.stringify(fontRequests)}, blocked=${JSON.stringify([...mock.blocked])}`)
+        expect([...mock.blocked]).toEqual([])
+        mock.assertMocked()
+      } finally {
+        await context.close()
+      }
+    })
+  }
+}
+
+// Keep the axe check independent of the DOM-text assertion so both regressions
+// are observable even if the compiler drops the separating text node.
+for (const theme of ['paper', 'ink', 'cream', 'softBlue'] as const) {
+  for (const width of [320, 1280]) {
+    test(`${theme} ${width}px open translation list label-content-name-mismatch`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce' })
+      try {
+        const mock = await mockApp(context, theme)
+        await addTranslation(context)
+        const page = await context.newPage()
+        await loadReader(page, theme, web)
+        await page.locator(chipSelector).click()
+        const items = page.locator('#reader-translation-picker .trans-item')
+        await expect(items).toHaveCount(translations.length)
+        for (const translation of translations) {
+          const item = items.and(page.getByRole('button', { name: accessibleName(translation), exact: true }))
+          await expect(item).toBeVisible()
+          expect.soft((await item.textContent())?.trim()).toBe(`${translation.code} ${translation.name}`)
+        }
+        const result = await new AxeBuilder({ page }).withRules(['label-content-name-mismatch']).analyze()
+        expect(result.violations).toEqual([])
         expect([...mock.blocked]).toEqual([])
         mock.assertMocked()
       } finally {
