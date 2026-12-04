@@ -9,6 +9,8 @@ import timers from 'node:timers/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import Database from 'better-sqlite3'
 import Fastify from 'fastify'
+import NodeSwordInterface from 'node-sword-interface'
+import { readPlainChapter, readPlainChapterWithSummary } from '../src/sword.ts'
 import { registerSemantic } from '../src/routes/semantic.ts'
 import { openDatabase } from '../src/database.ts'
 import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
@@ -989,7 +991,7 @@ describe('semantic provider migration', () => {
       const provider = db.prepare(`
         SELECT batch_size FROM embedding_provider_configs WHERE user_id = 'user-1'
       `).get() as { batch_size: number }
-      assert.equal(version.version, 15)
+      assert.equal(version.version, 16)
       assert.equal(provider.batch_size, 32)
     } finally {
       db.close()
@@ -1092,6 +1094,167 @@ async function until(check: () => boolean, message: string) {
 }
 
 describe('rebuild input limits (#346)', () => {
+  it('counts empty and whitespace-only verses dropped by the real plain chapter reader', async (t) => {
+    // Stub only the SWORD binding: exercise the real reader/filter and the
+    // default semantic corpus wiring, without downloading a Bible module.
+    t.mock.method(NodeSwordInterface.prototype, 'getAllLocalModules', (type: string) =>
+      type === 'BIBLE' ? [{ name: 'WEB', distributionLicense: 'Public Domain' }] : [])
+    t.mock.method(NodeSwordInterface.prototype, 'getBookList', () => ['John'])
+    t.mock.method(NodeSwordInterface.prototype, 'getBookChapterCount', () => 1)
+    const disableMarkup = t.mock.method(NodeSwordInterface.prototype, 'disableMarkup', () => {})
+    const chapterText = t.mock.method(NodeSwordInterface.prototype, 'getChapterText',
+      (module: string, book: string, chapter: number) => [
+        { bibleBookShortTitle: book, verseNr: 1, content: ' First verse. ' },
+        { bibleBookShortTitle: book, verseNr: 2, content: '' },
+        { bibleBookShortTitle: book, verseNr: 3, content: ' \t\n  ' },
+        { bibleBookShortTitle: book, verseNr: 4, content: 'Last verse.' },
+        // SWORD may over-read a single-chapter book; these are not part of John.
+        { bibleBookShortTitle: 'Acts', verseNr: 1, content: '' },
+        { bibleBookShortTitle: 'Acts', verseNr: 2, content: 'Other book.' }
+      ].map((verse) => ({ ...verse, moduleCode: module, chapter, absoluteVerseNr: verse.verseNr })))
+    const expected = [
+      { module: 'WEB', book: 'John', bookName: 'John', chapter: 1, verse: 1, content: 'First verse.' },
+      { module: 'WEB', book: 'John', bookName: 'John', chapter: 1, verse: 4, content: 'Last verse.' }
+    ]
+    assert.deepEqual(await readPlainChapter('WEB', 'John', 1), expected)
+    assert.deepEqual(await readPlainChapterWithSummary('WEB', 'John', 1), {
+      verses: expected, skippedEmptyCount: 2
+    })
+
+    const sent: string[] = []
+    const f = await jobFixture(t, (inputs, response) => {
+      sent.push(...inputs)
+      sendVectors(response, inputs)
+    })
+    const index = new SemanticIndexService(f.db, f.providers)
+    try {
+      const done = await rebuild(index)
+      assert.equal(done.state, 'ready')
+      assert.equal(done.lastError, null)
+      assert.equal(done.chunkCount, 2)
+      assert.deepEqual(done.summary, {
+        indexedSourceCount: 2, skippedEmptyCount: 2, skippedTooLongCount: 0, splitCount: 0, truncatedCount: 0
+      })
+      assert.deepEqual(sent, ['John 1:1\nFirst verse.', 'John 1:4\nLast verse.'])
+      assert.deepEqual(f.db.prepare('SELECT planned, chunk_count FROM semantic_index_runs').all(), [
+        { planned: 2, chunk_count: 2 }
+      ])
+      assert.equal(f.count('semantic_vectors_d2', f.active()!), 2)
+      assert.deepEqual(chapterText.mock.calls.map((call) => call.arguments), Array.from({ length: 3 }, () => ['WEB', 'John', 1]))
+      assert.equal(disableMarkup.mock.callCount(), 3)
+    } finally { await index.stop() }
+  })
+
+  it('isolates and skips a provider-rejected input, but keeps the ready index on a non-length 422', async (t) => {
+    const good = 'John 1:1\nFirst.'
+    const rejected = 'John 1:2\n' + 'x'.repeat(80)
+    const last = 'John 1:3\nLast.'
+    const corpus: SemanticSources = {
+      ...sources,
+      async chapter() {
+        return (await sources.chapter('WEB', 'John', 1)).map((verse, i) => ({
+          ...verse, content: ['First.', 'x'.repeat(80), 'Last.'][i]
+        }))
+      }
+    }
+    const requests: string[][] = []
+    let fatal = false
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (fatal && inputs.includes(last)) {
+        response.writeHead(422)
+        response.end('Requested embedding model is unavailable')
+      } else if (!fatal && inputs.some((input) => input.length > 32)) {
+        response.writeHead(422)
+        response.end('Embedding input length exceeds maximum of 32 characters')
+      } else sendVectors(response, inputs)
+    }, corpus)
+    const index = f.service()
+    const app = await f.routes(index)
+    const done = await rebuild(index)
+    assert.deepEqual(requests, [[good, rejected], [good], [rejected], [last]])
+    assert.equal(done.state, 'ready')
+    assert.equal(done.lastError, null)
+    assert.equal(done.job, null)
+    assert.equal(done.chunkCount, 2)
+    assert.deepEqual(done.summary, {
+      indexedSourceCount: 2, skippedEmptyCount: 0, skippedTooLongCount: 1, splitCount: 0, truncatedCount: 0
+    })
+    assert.deepEqual(await f.get(app), done)
+    const active = f.active()!
+    const chunks = () => f.db.prepare('SELECT * FROM semantic_chunks ORDER BY id').all()
+    const vectors = () => f.db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+    const publishedChunks = chunks()
+    const publishedVectors = vectors()
+    assert.deepEqual(f.db.prepare('SELECT verse, part, content FROM semantic_chunks ORDER BY verse').all(), [
+      { verse: 1, part: 0, content: 'First.' },
+      { verse: 3, part: 0, content: 'Last.' }
+    ])
+    assert.equal(publishedVectors.length, 2)
+    assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, skipped_too_long_count FROM semantic_index_runs').all(), [
+      { status: 'ready', planned: 2, chunk_count: 2, skipped_too_long_count: 1 }
+    ])
+
+    // The next rebuild can stage its first batch, but an unrelated 422 must
+    // fail the run (not silently skip the third item and publish partial data).
+    fatal = true
+    requests.length = 0
+    const failed = await rebuild(index)
+    assert.deepEqual(requests, [[good, rejected], [last]])
+    assert.equal(failed.state, 'ready')
+    assert.match(failed.lastError ?? '', /Embedding provider rejected the request \(422\): Requested embedding model is unavailable/)
+    assert.equal(failed.job, null)
+    assert.equal(failed.chunkCount, done.chunkCount)
+    assert.deepEqual(failed.summary, done.summary)
+    assert.equal(f.active(), active)
+    assert.deepEqual(chunks(), publishedChunks)
+    assert.deepEqual(vectors(), publishedVectors)
+    assert.deepEqual(f.db.prepare('SELECT status, chunk_count FROM semantic_index_runs ORDER BY rowid').all(), [
+      { status: 'ready', chunk_count: 2 }, { status: 'failed', chunk_count: 0 }
+    ])
+    assert.deepEqual((await index.search('user-1', { query: 'first', modules: ['WEB'] })).map((hit) => hit.verse).sort(), [1, 3])
+  })
+
+  it('halves a provider-rejected singleton and increases the planned count for accepted pieces', async (t) => {
+    const content = 'x'.repeat(400) + 'y'.repeat(400)
+    const full = 'John 1:2\n' + content
+    const first = full.slice(0, Math.floor(full.length / 2))
+    const second = full.slice(first.length)
+    const good = 'John 1:1\nFirst.'
+    const last = 'John 1:3\nLast.'
+    const corpus: SemanticSources = {
+      ...sources,
+      async chapter() {
+        return (await sources.chapter('WEB', 'John', 1)).map((verse, i) => ({
+          ...verse, content: ['First.', content, 'Last.'][i]
+        }))
+      }
+    }
+    const requests: string[][] = []
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (inputs.some((input) => input.length > 450)) {
+        response.writeHead(422)
+        response.end('Input length exceeds maximum of 450 characters')
+      } else sendVectors(response, inputs)
+    }, corpus)
+    const done = await rebuild(f.service())
+    assert.deepEqual(requests, [[good, full], [good], [full], [first], [second], [last]])
+    assert.equal(done.state, 'ready')
+    assert.equal(done.lastError, null)
+    assert.equal(done.chunkCount, 4)
+    assert.deepEqual(done.summary, {
+      indexedSourceCount: 3, skippedEmptyCount: 0, skippedTooLongCount: 0, splitCount: 1, truncatedCount: 0
+    })
+    assert.deepEqual(f.db.prepare('SELECT planned, chunk_count FROM semantic_index_runs').all(), [
+      { planned: 4, chunk_count: 4 }
+    ])
+    assert.deepEqual(f.db.prepare('SELECT part, content FROM semantic_chunks WHERE verse = 2 ORDER BY part').all(), [
+      { part: 0, content: first.slice('John 1:2\n'.length) }, { part: 1, content: second }
+    ])
+    assert.equal(f.count('semantic_vectors_d2', f.active()!), 4)
+  })
+
   for (const scenario of [
     { name: 'an empty verse', extraVerses: [''], longEntry: false },
     { name: 'a whitespace-only verse', extraVerses: [' \t\n  '], longEntry: false },
@@ -1142,6 +1305,7 @@ describe('rebuild input limits (#346)', () => {
       assert.deepEqual(done.summary, {
         indexedSourceCount: scenario.longEntry ? 4 : 3,
         skippedEmptyCount: scenario.extraVerses.length,
+        skippedTooLongCount: 0,
         splitCount: scenario.longEntry ? 1 : 0,
         truncatedCount: 0
       })
@@ -1595,7 +1759,7 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     db.close()
     db = openDatabase(filename)
     index = new SemanticIndexService(db, new EmbeddingProviderService(db, new SecretStore(db, key)), sources)
-    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 15 })
+    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 16 })
     assert.deepEqual(snapshot(), previous)
     assert.equal((await index.status('user-1')).summary, null)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])

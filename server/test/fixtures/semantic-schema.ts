@@ -8,6 +8,7 @@ export function rollbackSemanticV15(db: MachairaDatabase): void {
     db.exec(`
       ALTER TABLE semantic_index_runs DROP COLUMN indexed_source_count;
       ALTER TABLE semantic_index_runs DROP COLUMN skipped_empty_count;
+      ALTER TABLE semantic_index_runs DROP COLUMN skipped_too_long_count;
       ALTER TABLE semantic_index_runs DROP COLUMN split_count;
       ALTER TABLE semantic_index_runs DROP COLUMN truncated_count;
       CREATE TABLE semantic_chunks_v14 (
@@ -28,7 +29,7 @@ export function rollbackSemanticV15(db: MachairaDatabase): void {
       DROP TABLE semantic_chunks;
       ALTER TABLE semantic_chunks_v14 RENAME TO semantic_chunks;
       CREATE INDEX semantic_chunks_by_run ON semantic_chunks(run_id);
-      DELETE FROM schema_migrations WHERE version = 15;
+      DELETE FROM schema_migrations WHERE version >= 15;
     `)
   })()
 }

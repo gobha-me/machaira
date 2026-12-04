@@ -62,9 +62,19 @@ export const semanticStatusCases: {
     name: 'ready after skipping empty and splitting long text',
     status: {
       ...ready, chunkCount: 5,
-      summary: { indexedSourceCount: 4, skippedEmptyCount: 2, splitCount: 1, truncatedCount: 0 }
+      summary: { indexedSourceCount: 4, skippedEmptyCount: 2, skippedTooLongCount: 0, splitCount: 1, truncatedCount: 0 }
     },
     text: 'Ready · Indexed 4 text items; skipped 2 empty; split 1 long item into smaller pieces.',
+    badge: 'Ready',
+    accented: false, badgeAccented: false
+  },
+  {
+    name: 'ready after skipping provider-rejected text',
+    status: {
+      ...ready, chunkCount: 5,
+      summary: { indexedSourceCount: 4, skippedEmptyCount: 2, skippedTooLongCount: 3, splitCount: 1, truncatedCount: 0 }
+    },
+    text: 'Ready · Indexed 4 text items; skipped 2 empty; skipped 3 too long; split 1 long item into smaller pieces.',
     badge: 'Ready',
     accented: false, badgeAccented: false
   },
@@ -72,7 +82,7 @@ export const semanticStatusCases: {
     name: 'ready after shortening an embedding title',
     status: {
       ...ready, chunkCount: 1,
-      summary: { indexedSourceCount: 1, skippedEmptyCount: 0, splitCount: 0, truncatedCount: 1 }
+      summary: { indexedSourceCount: 1, skippedEmptyCount: 0, skippedTooLongCount: 0, splitCount: 0, truncatedCount: 1 }
     },
     text: 'Ready · Indexed 1 text item; shortened the embedding title for 1 item.',
     badge: 'Ready',

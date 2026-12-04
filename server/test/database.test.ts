@@ -34,7 +34,7 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
     const migrated = openDatabase(filename)
     try {
       assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 11 ORDER BY version').all(), [
-        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }
+        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }
       ])
       assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
         user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
@@ -95,7 +95,7 @@ it('does not record a failed v12 migration and can retry without losing v11 read
 
     const retried = openDatabase(filename)
     try {
-      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 15 })
+      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 16 })
       assert.deepEqual(retried.prepare('SELECT chapter FROM reading_cursors').get(), { chapter: 2 })
       assert.deepEqual(retried.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [])
     } finally { retried.close() }
@@ -130,7 +130,7 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
   const migrated = openDatabase(filename)
   try {
     assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 12 ORDER BY version').all(), [
-      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }
+      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }
     ])
     assert.deepEqual(migrated.prepare('SELECT * FROM users ORDER BY id').all(), [
       {

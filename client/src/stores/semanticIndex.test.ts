@@ -70,7 +70,7 @@ describe('durable semantic index store', () => {
   it('#346 displays the published Ready summary after a rebuild poll and makes meaning search available', async () => {
     const completed: SemanticIndexStatus = {
       ...ready, chunkCount: 5,
-      summary: { indexedSourceCount: 4, skippedEmptyCount: 2, splitCount: 1, truncatedCount: 0 }
+      summary: { indexedSourceCount: 4, skippedEmptyCount: 2, skippedTooLongCount: 0, splitCount: 1, truncatedCount: 0 }
     }
     vi.spyOn(api, 'rebuildSemanticIndex').mockResolvedValue(running)
     const get = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(completed)
@@ -88,6 +88,23 @@ describe('durable semantic index store', () => {
     expect(store.announcedSearchStatus).toBe(text)
     await vi.advanceTimersByTimeAsync(10000)
     expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('#346 announces skipped too-long inputs without disabling meaning search', async () => {
+    const completed: SemanticIndexStatus = {
+      ...ready, chunkCount: 1,
+      summary: { indexedSourceCount: 1, skippedEmptyCount: 1, skippedTooLongCount: 2, splitCount: 0, truncatedCount: 0 }
+    }
+    vi.spyOn(api, 'embeddingProvider').mockResolvedValue(null)
+    vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(completed)
+    const store = useSemanticIndex()
+    await store.load()
+    const text = 'Ready · Indexed 1 text item; skipped 1 empty; skipped 2 too long.'
+    expect(store.searchable).toBe(true)
+    expect(store.statusText).toBe(text)
+    expect(store.searchStatusText).toBe(text)
+    expect(store.announcedStatus).toBe(text)
+    expect(store.announcedSearchStatus).toBe(text)
   })
 
   it('#346 translates a legacy persisted input-length error when loading the index status', async () => {
