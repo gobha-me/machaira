@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-defineProps<{ labelledby: string; placement?: 'end' }>()
+defineProps<{ labelledby: string; placement?: 'end' | 'above-phone-bar' }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
 const root = ref<HTMLElement | null>(null)
 const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -82,7 +82,7 @@ onBeforeUnmount(() => {
     <div
       ref="root"
       class="dialog-backdrop"
-      :class="{ 'at-end': placement === 'end' }"
+      :class="{ 'at-end': placement === 'end', 'above-phone-bar': placement === 'above-phone-bar' }"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="labelledby"
@@ -97,4 +97,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .dialog-backdrop { position: fixed; z-index: 80; inset: 0; display: grid; place-items: center; padding: 20px; background: #0007; }
 .dialog-backdrop.at-end { display: flex; justify-content: flex-end; padding: 0; }
+.dialog-backdrop.above-phone-bar {
+  display: flex;
+  align-items: flex-end;
+  padding: env(safe-area-inset-top) 0 calc(56px + env(safe-area-inset-bottom));
+}
 </style>
