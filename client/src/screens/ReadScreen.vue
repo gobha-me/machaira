@@ -651,8 +651,7 @@ function menuNote() {
               :style="{ background: reader.moduleName === m.name ? 'var(--accent)' : 'transparent' }"
             />
             <template v-if="m.description?.trim() && moduleShortCode(m).toLowerCase() !== moduleFullName(m).toLowerCase()">
-              <span class="trans-tag">{{ moduleShortCode(m) }}</span>
-              <span class="trans-name">{{ moduleFullName(m) }}</span>
+              <span class="trans-tag">{{ moduleShortCode(m) }}</span>{{ ' ' }}<span class="trans-name">{{ moduleFullName(m) }}</span>
             </template>
             <span
               v-else
