@@ -14,3 +14,17 @@ export function moduleLabel(module: ModuleLabelInfo): string {
   return Object.hasOwn(DISPLAY_ALIASES, module.name) ? DISPLAY_ALIASES[module.name]!
     : module.abbreviation?.trim() || module.description?.trim() || module.name
 }
+
+export function moduleShortCode(module: ModuleLabelInfo): string {
+  return [...(module.abbreviation?.trim() || moduleLabel(module).trim())].slice(0, 6).join('').trim()
+}
+
+export function moduleFullName(module: ModuleLabelInfo): string {
+  return module.description?.trim() || moduleLabel(module).trim()
+}
+
+export function moduleAccessibleName(module: ModuleLabelInfo): string {
+  const code = moduleShortCode(module)
+  const fullName = moduleFullName(module)
+  return fullName && fullName.toLowerCase() !== code.toLowerCase() ? `${code}, ${fullName}` : code
+}

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
+import { useLibrary } from '../stores/library'
 import { useUi } from '../stores/ui'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
@@ -12,6 +13,7 @@ import { useNotes } from '../composables/useNotes'
 import { useNotes as useNotesStore } from '../stores/notes'
 import { inlineNoteVerses } from '../utils/inlineNotes'
 import { selectedScripture } from '../utils/textSelection'
+import { moduleAccessibleName, moduleFullName, moduleLabel, moduleShortCode } from '../utils/moduleLabel'
 import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
@@ -27,6 +29,7 @@ import ComparePanel from '../components/ComparePanel.vue'
 import ConnectionsPanel from '../components/ConnectionsPanel.vue'
 
 const reader = useReader()
+const library = useLibrary()
 const ui = useUi()
 const settings = useSettings()
 const plan = useReadingPlan()
@@ -47,12 +50,15 @@ const transOpen = ref(false)
 const bookOpen = ref(false)
 const draftBook = ref<string | null>(null)
 const activeTranslation = computed(() =>
-  reader.installedBibles.find((module) => module.name === reader.moduleName)
+  library.installedBibles.find((module) => module.name === reader.moduleName)
 )
+const translation = computed(() => activeTranslation.value ?? {
+  name: reader.moduleName ?? 'Translation', abbreviation: '', description: ''
+})
 const activeTranslationLabel = computed(() => {
   const module = activeTranslation.value
   if (!module) return reader.moduleName ?? 'Translation'
-  return `${module.label} — ${module.description} (${module.name})`
+  return `${moduleLabel(module)} — ${module.description} (${module.name})`
 })
 
 onMounted(() => {
@@ -614,12 +620,18 @@ function menuNote() {
         <button
           class="chip chip-accent hover-line"
           :title="activeTranslationLabel"
-          :aria-label="`Choose translation. Current: ${activeTranslationLabel}`"
+          :aria-label="moduleAccessibleName(translation)"
+          aria-description="Choose translation"
           aria-controls="reader-translation-picker"
           :aria-expanded="transOpen"
           @click="openTranslationPicker"
         >
-          <span class="chip-label">{{ activeTranslation?.label ?? reader.moduleName }}</span><span class="caret">▾</span>
+          <span class="chip-label chip-code">{{ moduleShortCode(translation) }}</span>
+          <span class="chip-label chip-full-name">{{ moduleFullName(translation) }}</span>
+          <span
+            class="caret"
+            aria-hidden="true"
+          >▾</span>
         </button>
         <div
           v-if="transOpen"
@@ -627,19 +639,25 @@ function menuNote() {
           class="panel trans-panel"
         >
           <button
-            v-for="m in reader.installedBibles"
+            v-for="m in library.installedBibles"
             :key="m.name"
             class="trans-item hover-soft"
             :title="`${m.name} — ${m.description}`"
-            :aria-label="`${m.label}: ${m.description}`"
+            :aria-label="moduleAccessibleName(m)"
             @click="pickModule(m.name)"
           >
             <span
               class="trans-mark"
               :style="{ background: reader.moduleName === m.name ? 'var(--accent)' : 'transparent' }"
             />
-            <span class="trans-tag">{{ m.label }}</span>
-            <span class="trans-name">{{ m.description }}</span>
+            <template v-if="m.description?.trim() && moduleShortCode(m).toLowerCase() !== moduleFullName(m).toLowerCase()">
+              <span class="trans-tag">{{ moduleShortCode(m) }}</span>
+              <span class="trans-name">{{ moduleFullName(m) }}</span>
+            </template>
+            <span
+              v-else
+              class="trans-tag"
+            >{{ moduleFullName(m) }}</span>
           </button>
           <div class="trans-foot">
             <button
@@ -1198,6 +1216,13 @@ function menuNote() {
 .chip-accent {
   color: var(--accent);
 }
+.trans-pick .chip {
+  min-width: 44px;
+  min-height: 44px;
+}
+.chip-code {
+  display: none;
+}
 .caret {
   color: var(--muted);
   font-size: 11px;
@@ -1269,7 +1294,8 @@ function menuNote() {
   padding: 9px 10px;
   cursor: pointer;
   text-align: left;
-  min-width: 0;
+  min-width: 44px;
+  min-height: 44px;
 }
 .trans-mark {
   width: 5px;
@@ -1804,8 +1830,8 @@ h1 {
   }
   .trans-pick {
     grid-column: 3;
-    width: 72px;
-    max-width: none;
+    width: max-content;
+    max-width: min(220px, 45vw);
   }
   .trans-pick .chip {
     width: 100%;
@@ -1966,14 +1992,14 @@ h1 {
 @media (min-width: 600px) and (max-width: 768px) {
   .topbar {
     min-height: 58px;
-    grid-template-columns: minmax(140px, auto) 80px minmax(0, 1fr) auto auto auto;
+    grid-template-columns: minmax(110px, auto) minmax(0, max-content) minmax(0, 1fr) auto auto auto;
   }
   .topbar > .pick:first-child {
     grid-column: 1;
   }
   .trans-pick {
     grid-column: 2;
-    width: 80px;
+    width: auto;
   }
   .ghost {
     grid-column: 4;
@@ -1994,9 +2020,6 @@ h1 {
   .topbar {
     gap: 6px;
   }
-  .trans-pick {
-    width: 64px;
-  }
   .chip,
   .listen,
   .tools-toggle {
@@ -2006,6 +2029,19 @@ h1 {
   .cols {
     padding-right: 13px;
     padding-left: 13px;
+  }
+}
+
+@media (max-width: 479.98px) {
+  .trans-pick {
+    max-width: none;
+  }
+  .chip-code {
+    display: block;
+    flex-shrink: 0;
+  }
+  .chip-full-name {
+    display: none;
   }
 }
 
