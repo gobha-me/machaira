@@ -159,6 +159,15 @@ describe('responsive translation selector', () => {
     expect(chip.get('.caret').attributes('aria-hidden')).toBe('true')
   })
 
+  it('shows NASB in the chip when the chosen translation lacks an abbreviation', async () => {
+    useReader().moduleName = longName.name
+    await flushPromises()
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('.chip-code').text()).toBe('NASB')
+    expect(chip.get('.chip-full-name').text()).toBe('New American Standard Bible 1995')
+    expect(chip.attributes('aria-label')).toBe('NASB, New American Standard Bible 1995')
+  })
+
   it('toggles the controlled list with names matching each code and description, including missing abbreviations', async () => {
     const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
     expect(chip.attributes('aria-expanded')).toBe('false')
@@ -173,7 +182,7 @@ describe('responsive translation selector', () => {
       fullName: item.get('.trans-name').text()
     }))).toEqual([
       { name: 'WEB, World English Bible', code: 'WEB', fullName: 'World English Bible' },
-      { name: 'New, New American Standard Bible 1995', code: 'New', fullName: 'New American Standard Bible 1995' }
+      { name: 'NASB, New American Standard Bible 1995', code: 'NASB', fullName: 'New American Standard Bible 1995' }
     ])
     await chip.trigger('click')
     expect(chip.attributes('aria-expanded')).toBe('false')
@@ -188,7 +197,7 @@ describe('responsive translation selector', () => {
       name: item.attributes('aria-label')
     }))).toEqual([
       { text: 'WEB World English Bible', name: 'WEB, World English Bible' },
-      { text: 'New New American Standard Bible 1995', name: 'New, New American Standard Bible 1995' }
+      { text: 'NASB New American Standard Bible 1995', name: 'NASB, New American Standard Bible 1995' }
     ])
   })
 

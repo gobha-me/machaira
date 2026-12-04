@@ -83,6 +83,9 @@ async function chipViolations(page: Page, width: number, translation: Translatio
       contentFits: labelBox.left >= innerLeft - 1 && caret.getBoundingClientRect().right <= innerRight + 1
     }
   })
+  if (translation === eight && width === 320) {
+    console.log(`320px eight-character chip measurements: ${JSON.stringify(metrics)}`)
+  }
   const violations: string[] = []
   const visibleText = normalize((await chip.innerText()).replace(/▾/g, ''))
   if (visibleText !== expectedLabel) violations.push(`Visible label "${visibleText}" should be "${expectedLabel}"`)
