@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, consumeSse, consumeSseEvents } from './api'
+import { api, consumeSse, consumeSseEvents, onPasswordChangeRequired } from './api'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -243,5 +243,28 @@ describe('reader state API', () => {
       ['/api/me/preferences?readerTypography=1', { credentials: 'same-origin', method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preferences) }],
       ['/api/me/preferences?readerTypography=1', { credentials: 'same-origin' }]
     ])
+  })
+})
+
+describe('password change required handling', () => {
+  it('does not re-enter the handler when the status refresh returns the same 403', async () => {
+    const body = { error: 'Password change required' }
+    const gateResponse = () => new Response(JSON.stringify(body), { status: 403 })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(gateResponse())
+      .mockResolvedValueOnce(gateResponse())
+      .mockRejectedValue(new Error('Unexpected additional request'))
+    vi.stubGlobal('fetch', fetchMock)
+    const refresh = vi.fn(async () => {
+      await expect(api.authStatus()).rejects.toMatchObject({ status: 403, body })
+    })
+    onPasswordChangeRequired(refresh)
+    try {
+      await expect(api.notes()).rejects.toMatchObject({ status: 403, body })
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/notes', '/api/auth/status'])
+    } finally {
+      onPasswordChangeRequired(async () => {})
+    }
   })
 })

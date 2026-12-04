@@ -3,7 +3,7 @@ import * as sqliteVec from 'sqlite-vec'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 12
+const SCHEMA_VERSION = 13
 
 export type MachairaDatabase = Database.Database
 
@@ -320,6 +320,18 @@ export function openDatabase(filename: string): MachairaDatabase {
       `)
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(12, Date.now())
+    })()
+  }
+
+  if (current.version < 13) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN setup_completed_at INTEGER;
+        UPDATE users SET setup_completed_at = created_at;
+      `)
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(13, Date.now())
     })()
   }
 

@@ -8,6 +8,7 @@ import { describe, it } from 'node:test'
 import Database from 'better-sqlite3'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -79,14 +80,7 @@ describe('TTS configuration API', () => {
       })
       assert.doesNotMatch(saved.body, /local-secret|cloud-secret/)
 
-      await app.inject({
-        method: 'POST', url: '/api/users', headers: { cookie: owner },
-        payload: { username: 'Reader', password: 'reader secure password', role: 'member' }
-      })
-      const member = cookie(await app.inject({
-        method: 'POST', url: '/api/auth/login',
-        payload: { username: 'Reader', password: 'reader secure password' }
-      }))
+      const member = await provisionMemberSession(app, owner)
       assert.deepEqual((await app.inject({
         method: 'GET', url: '/api/tts/config', headers: { cookie: member }
       })).json().config, {
@@ -274,7 +268,7 @@ describe('TTS schema migration', () => {
     const db = openDatabase(filename)
     try {
       const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }
-      assert.equal(version.version, 12)
+      assert.equal(version.version, 13)
       const columns = db.prepare('PRAGMA table_info(tts_configs)').all() as Array<{
         name: string; dflt_value: string | null
       }>
