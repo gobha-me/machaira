@@ -598,25 +598,26 @@ function isBatchLimitError(error: unknown): error is EmbeddingProviderError {
     && /(?:too[\s_-]+(?:large|many)|max(?:imum)?|limit|exceed|greater[\s_-]+than|>)/i.test(detail)
 }
 
+// Match limits on the input text itself, not an unrelated field mentioned
+// after a generic prefix such as "Invalid input:" or "Input validation error:".
+const INPUT_TOO_LARGE = /\binputs?(?:\s+text)?\s+(?:(?:is|are|was|were)\s+)?too\s+(?:long|large)\b/i
+const INPUT_LENGTH_LIMIT = /\binputs?(?:\s+text)?\s+(?:length|size|(?:token|character)\s+(?:count|length|limit))\s+(?:(?:is|are|must\s+be|must\s+not)\s+)?(?:\b(?:exceed\w*|limit\w*|too\s+(?:long|large)|at\s+most|(?:greater|less)\s+than)\b|[<>]=?)/i
+const MAX_INPUT_LENGTH = /\b(?:max(?:imum)?(?:\s+allowed)?|allowed)\s+inputs?(?:\s+text)?\s+(?:length|size|tokens?|characters?)\b/i
+const INPUT_EXCEEDS_LENGTH = /\binputs?(?:\s+text)?\s+exceed\w*\s+(?:the\s+)?(?:max(?:imum)?(?:\s+allowed)?|allowed)\s+(?:length|size|(?:token|character)\s+limit)\b/i
+const INPUT_UNIT_LIMIT = /\binputs?(?:\s+text)?\s+(?:(?:must|may|can)\s+)?(?:have|has|contain|contains|be|is|are)\s+(?:(?:at\s+most|no\s+more\s+than|(?:less|fewer|greater|longer|shorter)\s+than|up\s+to|limited\s+to|between\s+[\d,]+\s+and)\s+[\d,]+\s*|too\s+many\s+)(?:chars?|characters?|tokens?)\b/i
+const INPUT_EXCEEDS_UNITS = /\binputs?(?:\s+text)?\s+(?:must\s+not\s+)?exceed\w*\s+(?:(?:the\s+)?max(?:imum)?(?:\s+of)?\s+)?[\d,]+\s*(?:chars?|characters?|tokens?)\b/i
+
 function isInputLengthError(error: unknown): boolean {
   if (!(error instanceof EmbeddingProviderError) || ![400, 413, 422].includes(error.status ?? 0)) {
     return false
   }
   const detail = (error.responseBody || error.message).replace(/[_-]/g, ' ')
-  // Require a length-specific signal rather than treating every bad request,
-  // payload-size error, model error or explicit batch-size limit as skippable.
-  const input = /\b(?:input|text|prompt|sequence|context)s?\b/i
-  const length = /\b(?:input|text|prompt|sequence|context)s?\s+length\b|\bcontext\s+window\b|\blength\s+of\s+(?:the\s+)?(?:input|text|prompt|sequence|context)s?\b/i
-  const limit = /\b(?:max(?:imum)?|limit\w*|exceed\w*|too\s+long|between|at\s+most|greater\s+than|less\s+than|longer\s+than|shorter\s+than)\b|[<>]=?/i
-  return /\b(?:input|text|prompt|sequence)s?\s+(?:(?:is|are|was|were)\s+)?(?:too\s+long|longer\s+than)\b/i.test(detail)
-    || /\b(?:input|text|prompt|sequence)s?\b[^.\n]{0,50}\bexceed\w*\b[^.\n]{0,50}\b(?:maximum|max|allowed)\s+(?:allowed\s+)?length\b/i.test(detail)
-    || length.test(detail) && limit.test(detail)
-    || input.test(detail) && (
-      /\b(?:max(?:imum)?|limit(?:ed)?\s+(?:to|of)|up\s+to|at\s+most|no\s+more\s+than|less\s+than|greater\s+than|exceed\w*|between)\s+(?:[\d,]+\s+and\s+)?[\d,]+\s*(?:chars?|characters?|tokens?)\b/i.test(detail)
-      || /\b(?:max(?:imum)?|exceed\w*|too\s+many)\b[^.\n]{0,50}\b(?:token|character)\s+(?:limit|length|count)\b/i.test(detail)
-      || /\bmax(?:imum)?\s+(?:allowed\s+)?(?:input\s+)?(?:tokens?|characters?)\b/i.test(detail)
-      || /\btoo\s+many\s+(?:chars?|characters?|tokens?)\b/i.test(detail)
-    )
+  return INPUT_TOO_LARGE.test(detail)
+    || INPUT_LENGTH_LIMIT.test(detail)
+    || MAX_INPUT_LENGTH.test(detail)
+    || INPUT_EXCEEDS_LENGTH.test(detail)
+    || INPUT_UNIT_LIMIT.test(detail)
+    || INPUT_EXCEEDS_UNITS.test(detail)
 }
 
 function halveChunk(chunk: StagedChunk, summary: RebuildSummary): StagedChunk[] {
