@@ -143,6 +143,7 @@ const DEFAULT_SOURCES: SemanticSources = {
 
 const API_KEY_SECRET = 'embedding-provider-api-key'
 const PROVIDER_REQUIRED = 'Configure an embedding provider in Settings first'
+const NOTHING_INDEXED = 'Nothing could be indexed. Your previous index is still in use.'
 const PROVIDER_REMOVED = 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.'
 const DEFAULT_URLS: Record<EmbeddingProviderKind, string> = {
   'openai-compatible': 'https://api.openai.com/v1',
@@ -156,6 +157,8 @@ const MAX_EMBEDDING_INPUT_LENGTH = 20_000
 const SAFE_EMBEDDING_INPUT_LENGTH = 18_000
 // Below this many UTF-16 units, do not bisect a provider-rejected input again.
 const MIN_ADAPTIVE_INPUT_LENGTH = 256
+const MAX_ADAPTIVE_HALVINGS = 4
+const MAX_LENGTH_RETRY_CALLS = 200
 const MAX_DIMENSION = 8192
 const REBUILD_BACKOFF_MS = [2000, 8000, 30_000]
 const MANUAL_REBUILD_WINDOW_MS = 60 * 60 * 1000
@@ -253,6 +256,8 @@ interface StagedSource {
   indexedParts: number
   split: boolean
   truncated: boolean
+  skippedTooLong: boolean
+  skippedEmpty: boolean
 }
 
 interface StagedChunk extends CorpusChunk {
@@ -280,7 +285,7 @@ function stageChunk(chunk: CorpusChunk, pending: StagedChunk[], summary: Rebuild
     return
   }
 
-  const source: StagedSource = { indexedParts: 0, split: false, truncated: false }
+  const source: StagedSource = { indexedParts: 0, split: false, truncated: false, skippedTooLong: false, skippedEmpty: false }
   const suffix = chunk.kind === 'scripture' ? ` ${chunk.chapter}:${chunk.verse}\n` : '\n'
   let prefix = chunk.bookName + suffix
   // A pathological title could itself fill the entire input. Shorten only the
@@ -620,6 +625,13 @@ function isInputLengthError(error: unknown): boolean {
     || INPUT_EXCEEDS_UNITS.test(detail)
 }
 
+function skipTooLong(chunk: StagedChunk, summary: RebuildSummary): void {
+  if (!chunk.source.skippedTooLong) {
+    chunk.source.skippedTooLong = true
+    summary.skippedTooLongCount += 1
+  }
+}
+
 function halveChunk(chunk: StagedChunk, summary: RebuildSummary): StagedChunk[] {
   const mid = safeCut(chunk.input, Math.floor(chunk.input.length / 2))
   const prefixLength = chunk.input.length - chunk.content.length
@@ -637,6 +649,10 @@ function halveChunk(chunk: StagedChunk, summary: RebuildSummary): StagedChunk[] 
     { ...chunk, input: chunk.input.slice(0, mid), content: chunk.content.slice(0, contentMid) },
     { ...chunk, input: chunk.input.slice(mid), content: chunk.content.slice(contentMid) }
   ].filter((piece) => piece.content.trim().length > 0)
+  if (halves.length === 0 && !chunk.source.skippedEmpty) {
+    chunk.source.skippedEmpty = true
+    summary.skippedEmptyCount += 1
+  }
   if (halves.length > 1 && !chunk.source.split) {
     chunk.source.split = true
     summary.splitCount += 1
@@ -670,7 +686,9 @@ async function requestEmbeddingsAdaptive(
   chunks: StagedChunk[],
   signal: AbortSignal,
   retry: RetryOptions,
-  summary: RebuildSummary
+  summary: RebuildSummary,
+  lengthRetries: { calls: number },
+  halvingDepth = 0
 ): Promise<AdaptiveEmbeddingResult> {
   try {
     const vectors = await requestEmbeddingsWithRetries(credentials, chunks.map((chunk) => chunk.input), signal, retry)
@@ -681,17 +699,30 @@ async function requestEmbeddingsAdaptive(
     if (isInputLengthError(error)) {
       // Isolate the offending input before changing the text. Only a singleton
       // still rejected for length may be split or skipped.
+      if (lengthRetries.calls >= MAX_LENGTH_RETRY_CALLS) {
+        for (const chunk of chunks) skipTooLong(chunk, summary)
+        return { embedded: [], reducedBatchSize: null }
+      }
       let pieces = chunks
+      let nextDepth = halvingDepth
       if (chunks.length === 1) {
-        if (chunks[0].input.length <= MIN_ADAPTIVE_INPUT_LENGTH) {
-          summary.skippedTooLongCount += 1
+        if (chunks[0].input.length <= MIN_ADAPTIVE_INPUT_LENGTH || halvingDepth >= MAX_ADAPTIVE_HALVINGS) {
+          skipTooLong(chunks[0], summary)
           return { embedded: [], reducedBatchSize: null }
         }
         pieces = halveChunk(chunks[0], summary)
+        nextDepth += 1
       }
       const embedded: EmbeddedChunk[] = []
       for (const piece of pieces) {
-        const result = await requestEmbeddingsAdaptive(credentials, [piece], signal, retry, summary)
+        signal.throwIfAborted()
+        if (lengthRetries.calls >= MAX_LENGTH_RETRY_CALLS) {
+          skipTooLong(piece, summary)
+          continue
+        }
+        // Charge isolation and halving requests, not independent transient retries.
+        lengthRetries.calls += 1
+        const result = await requestEmbeddingsAdaptive(credentials, [piece], signal, retry, summary, lengthRetries, nextDepth)
         appendEmbedded(embedded, result.embedded)
       }
       return { embedded, reducedBatchSize: null }
@@ -710,7 +741,7 @@ async function requestEmbeddingsAdaptive(
     let reducedBatchSize = chunkSize
     for (let start = 0; start < chunks.length;) {
       const batch = chunks.slice(start, start + reducedBatchSize)
-      const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary)
+      const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary, lengthRetries)
       start += batch.length
       appendEmbedded(embedded, result.embedded)
       if (result.reducedBatchSize !== null) {
@@ -1003,6 +1034,7 @@ export class SemanticIndexService {
       this.db.prepare('UPDATE semantic_index_runs SET planned = ? WHERE id = ?').run(planned, runId)
       if (planned === 0) throw new SemanticStateError('Installed modules contained no indexable text')
 
+      const lengthRetries = { calls: 0 }
       let processed = 0
       let effectiveBatchSize = credentials.config.batchSize
       const retry: RetryOptions = {
@@ -1015,7 +1047,7 @@ export class SemanticIndexService {
         for (let start = 0; start < pending.length;) {
           signal.throwIfAborted()
           const batch = pending.slice(start, start + effectiveBatchSize)
-          const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary)
+          const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary, lengthRetries)
           signal.throwIfAborted()
           if (result.reducedBatchSize !== null) {
             effectiveBatchSize = Math.min(effectiveBatchSize, result.reducedBatchSize)
@@ -1072,6 +1104,7 @@ export class SemanticIndexService {
       }
 
       signal.throwIfAborted()
+      if (summary.indexedSourceCount === 0) throw new SemanticStateError(NOTHING_INDEXED)
       previous = this.activeRun(userId)
       this.db.transaction(() => {
         this.db.prepare(`
