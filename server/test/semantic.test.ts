@@ -1215,6 +1215,101 @@ describe('rebuild input limits (#346)', () => {
     assert.deepEqual((await index.search('user-1', { query: 'first', modules: ['WEB'] })).map((hit) => hit.verse).sort(), [1, 3])
   })
 
+  it('isolates and skips an input rejected with 413 Input is too large and publishes a ready index', async (t) => {
+    const good = 'John 1:1\nFirst.'
+    const rejected = 'John 1:2\n' + 'x'.repeat(80)
+    const last = 'John 1:3\nLast.'
+    const corpus: SemanticSources = {
+      ...sources,
+      async chapter() {
+        return (await sources.chapter('WEB', 'John', 1)).map((verse, i) => ({
+          ...verse, content: ['First.', 'x'.repeat(80), 'Last.'][i]
+        }))
+      }
+    }
+    const requests: string[][] = []
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (inputs.some((input) => input.length > 32)) {
+        response.writeHead(413)
+        response.end('Input is too large')
+      } else sendVectors(response, inputs)
+    }, corpus)
+    const done = await rebuild(f.service())
+    assert.deepEqual(requests, [[good, rejected], [good], [rejected], [last]])
+    assert.equal(done.state, 'ready')
+    assert.equal(done.lastError, null)
+    assert.equal(done.job, null)
+    assert.equal(done.chunkCount, 2)
+    assert.deepEqual(done.summary, {
+      indexedSourceCount: 2, skippedEmptyCount: 0, skippedTooLongCount: 1, splitCount: 0, truncatedCount: 0
+    })
+    const active = f.active()
+    assert.ok(active)
+    assert.deepEqual(f.db.prepare('SELECT verse, part, content FROM semantic_chunks WHERE run_id = ? ORDER BY verse').all(active), [
+      { verse: 1, part: 0, content: 'First.' },
+      { verse: 3, part: 0, content: 'Last.' }
+    ])
+    assert.equal(f.count('semantic_vectors_d2', active), 2)
+    assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, skipped_too_long_count FROM semantic_index_runs WHERE id = ?').get(active), {
+      status: 'ready', planned: 2, chunk_count: 2, skipped_too_long_count: 1
+    })
+  })
+
+  for (const previous of [false, true]) {
+    it(`treats a model-name character limit as fatal ${previous ? 'with a previous ready index' : 'on the first rebuild'}`, async (t) => {
+      const first = 'John 1:1\nLove one another.'
+      const second = 'John 1:2\nGrace and truth.'
+      const last = 'John 1:3\nA lamp in darkness.'
+      const message = 'Input validation error: model name must be at most 64 characters'
+      const requests: string[][] = []
+      let failing = false
+      const f = await jobFixture(t, (inputs, response) => {
+        requests.push(inputs)
+        // Allow the first batch to stage before rejecting the model on the second.
+        if (failing && inputs.includes(last)) {
+          response.writeHead(422)
+          response.end(message)
+        } else sendVectors(response, inputs)
+      })
+      const index = f.service()
+      const ready = previous ? await rebuild(index) : null
+      if (ready) {
+        assert.equal(ready.state, 'ready')
+        assert.equal(ready.chunkCount, 3)
+      }
+      const active = f.active()
+      if (previous) assert.ok(active)
+      else assert.equal(active, undefined)
+      const chunks = () => f.db.prepare('SELECT * FROM semantic_chunks ORDER BY id').all()
+      const vectors = () => f.db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+      const publishedChunks = chunks()
+      // The dimension-specific vector table is created by the first accepted batch.
+      const publishedVectors = previous ? vectors() : []
+
+      failing = true
+      requests.length = 0
+      const failed = await rebuild(index)
+      assert.deepEqual(requests, [[first, second], [last]])
+      assert.equal(failed.state, previous ? 'ready' : 'error')
+      assert.equal(failed.lastError, `Embedding provider rejected the request (422): ${message}`)
+      assert.equal(failed.job, null)
+      assert.equal(f.active(), active)
+      assert.deepEqual(chunks(), publishedChunks)
+      assert.deepEqual(vectors(), publishedVectors)
+      assert.deepEqual(f.db.prepare('SELECT status, chunk_count, skipped_too_long_count FROM semantic_index_runs ORDER BY rowid').all(), [
+        ...(previous ? [{ status: 'ready', chunk_count: 3, skipped_too_long_count: 0 }] : []),
+        { status: 'failed', chunk_count: 0, skipped_too_long_count: null }
+      ])
+      if (ready) {
+        assert.equal(failed.chunkCount, ready.chunkCount)
+        assert.deepEqual(failed.summary, ready.summary)
+        failing = false
+        assert.deepEqual((await index.search('user-1', { query: 'love', modules: ['WEB'] })).map((hit) => hit.verse).sort(), [1, 2, 3])
+      }
+    })
+  }
+
   it('halves a provider-rejected singleton and increases the planned count for accepted pieces', async (t) => {
     const content = 'x'.repeat(400) + 'y'.repeat(400)
     const full = 'John 1:2\n' + content
