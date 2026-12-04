@@ -8,6 +8,7 @@ interface NotesState {
   currentId: string | null
   loaded: boolean
   loading: boolean
+  loadError: string | null
   saving: boolean
   error: string | null
   saveErrors: Record<string, string>
@@ -27,6 +28,7 @@ interface PendingSave {
 
 const SAVE_DELAY_MS = 400
 const pending = new Map<string, PendingSave>()
+const createdDuringLoad = new WeakMap<object, Set<string>>()
 let generation = 0
 
 function cancelPending(): void {
@@ -41,6 +43,7 @@ export const useNotes = defineStore('notes', {
     currentId: null,
     loaded: false,
     loading: false,
+    loadError: null,
     saving: false,
     error: null,
     saveErrors: {},
@@ -87,17 +90,22 @@ export const useNotes = defineStore('notes', {
         this.draftError = 'Could not keep a local copy of your edits. Keep this page open until saving succeeds.'
       }
     },
-    async load(): Promise<void> {
-      if (this.loading) return
+    async load({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
+      if (this.loading && !refresh) return
       const activeGeneration = generation
+      const created = new Set<string>()
+      createdDuringLoad.set(this, created)
+      const ownsLoad = () => activeGeneration === generation && createdDuringLoad.get(this) === created
       this.loading = true
-      this.error = null
+      if (refresh) this.loaded = false
+      this.loadError = null
       try {
         const notes = await api.notes()
-        if (activeGeneration !== generation) return
+        if (!ownsLoad()) return
         const local = new Map(this.list.map((note) => [note.id, note]))
+        const serverIds = new Set(notes.map((note) => note.id))
         this.list = [
-          ...this.list.filter((note) => this.dirty[note.id]),
+          ...this.list.filter((note) => this.dirty[note.id] || (created.has(note.id) && !serverIds.has(note.id))),
           ...notes.filter((note) => !this.dirty[note.id] && !this.deleted.some((item) => item.id === note.id)).map((note) => {
             const existing = local.get(note.id)
             return existing && existing.updatedAt > note.updatedAt ? existing : note
@@ -108,11 +116,14 @@ export const useNotes = defineStore('notes', {
         }
         this.loaded = true
       } catch (error) {
-        if (activeGeneration !== generation) return
-        this.error = (error as Error).message
+        if (!ownsLoad()) return
+        this.loadError = (error as Error).message
         throw error
       } finally {
-        if (activeGeneration === generation) this.loading = false
+        if (ownsLoad()) {
+          createdDuringLoad.delete(this)
+          this.loading = false
+        }
       }
     },
     async create(seed?: Partial<Note>): Promise<Note | undefined> {
@@ -126,7 +137,8 @@ export const useNotes = defineStore('notes', {
           refs: seed?.refs ?? []
         })
         if (activeGeneration !== generation) return
-        this.list = [note, ...this.list]
+        createdDuringLoad.get(this)?.add(note.id)
+        this.list = [note, ...this.list.filter((item) => item.id !== note.id)]
         this.currentId = note.id
         return note
       } catch (error) {
@@ -269,10 +281,12 @@ export const useNotes = defineStore('notes', {
     },
     resetPersonalData(): void {
       cancelPending()
+      createdDuringLoad.delete(this)
       this.list = []
       this.currentId = null
       this.loaded = false
       this.loading = false
+      this.loadError = null
       this.saving = false
       this.error = null
       this.saveErrors = {}
