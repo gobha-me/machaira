@@ -85,7 +85,7 @@ async function extractValidated(zipPath: string, staging: string): Promise<strin
 }
 
 export function validSwordModuleName(name: unknown): name is string {
-  return typeof name === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(name)
+  return typeof name === 'string' && name !== '.' && name !== '..' && /^[A-Za-z0-9_.-]{1,80}$/.test(name)
 }
 
 export function parseSwordModuleConfig(text: string): { name: string; driver: string; dataPath: string } {

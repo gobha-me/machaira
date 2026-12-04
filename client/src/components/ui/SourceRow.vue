@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ModuleInfo } from '../../services/api'
 
-defineProps<{ module: ModuleInfo; installing: boolean; progress: number }>()
+defineProps<{ module: ModuleInfo; installing: boolean; progress: number; canRemove?: boolean }>()
 const emit = defineEmits<{
   (event: 'install', module: ModuleInfo): void
   (event: 'uninstall', name: string): void
@@ -67,14 +67,14 @@ function kindLabel(module: ModuleInfo): string {
         <span>Installing {{ progress }}%</span>
       </template>
       <button
-        v-else-if="module.installed"
+        v-else-if="module.installed && canRemove"
         class="secondary"
         @click="emit('uninstall', module.name)"
       >
         Remove
       </button>
       <button
-        v-else
+        v-else-if="!module.installed"
         class="primary"
         :disabled="!module.repository"
         @click="emit('install', module)"
@@ -107,6 +107,7 @@ h3 { margin:0; font:600 15px/1.35 inherit; }
 button { border-radius:7px; padding:7px 11px; cursor:pointer; font:600 11px inherit; }
 .primary { border:1px solid var(--accent); background:var(--accent); color:var(--on-accent); }
 .secondary,.details { border:1px solid var(--line); background:transparent; color:var(--muted); }
+.secondary { min-width:44px; min-height:44px; }
 .details { margin-left:auto; }
 .bar { height:4px; flex:1; overflow:hidden; border-radius:4px; background:var(--soft); }
 .bar i { display:block; height:100%; background:var(--accent); }
