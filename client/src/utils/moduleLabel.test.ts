@@ -21,19 +21,57 @@ describe('module display labels', () => {
 describe('translation short codes and names', () => {
   it.each([
     ['WEB', 'WEB'],
+    ['KJV', 'KJV'],
+    ['  KJV  ', 'KJV'],
+    ['  NASB95  ', 'NASB95'],
     ['NASB95', 'NASB95'],
-    ['LONGCODE', 'LONGCO'],
+    ['LONGCODE', 'LONGCODE'],
     ['  WEB  ', 'WEB'],
-    ['  NASB95extra  ', 'NASB95'],
-  ])('uses at most six characters of abbreviation %s', (abbreviation, code) => {
+    ['  NASB95extra  ', 'NASB95ex'],
+  ])('uses at most eight characters of abbreviation %s', (abbreviation, code) => {
     const actual = moduleShortCode({ name: 'opaque', description: 'Full translation name', abbreviation })
     expect(actual).toBe(code)
-    expect([...actual].length).toBeLessThanOrEqual(6)
+    expect([...actual].length).toBeLessThanOrEqual(8)
   })
 
   it('falls back to the display alias or label for absent abbreviations', () => {
     expect(moduleShortCode({ name: 'enggnv1599eb', description: '', abbreviation: '' })).toBe('Geneva')
-    expect(moduleShortCode({ name: 'opaque', description: '  Long translation name  ', abbreviation: '  ' })).toBe('Long t')
+    expect(moduleShortCode({ name: 'opaque', description: '  Long translation name  ', abbreviation: '  ' })).toBe('Long')
+  })
+
+  it('uses the Geneva display alias with no abbreviation for either catalog ID', () => {
+    expect(moduleShortCode({ name: 'Geneva1599', description: '', abbreviation: '' })).toBe('Geneva')
+  })
+
+  it.each([
+    ['International Standard Version', 'Intern'],
+    ['American Standard', 'American'],
+    ['Revised Standard', 'Revised'],
+    ['New American Standard Bible 1995', 'New'],
+  ])('uses the first word of %s when it fits, otherwise its first six characters', (description, code) => {
+    expect(moduleShortCode({ name: 'opaque', description, abbreviation: '' })).toBe(code)
+  })
+
+  it('resolves both Geneva codes and accessible names only with the installed list', () => {
+    const first = { name: 'enggnv1599eb', description: '', abbreviation: '' }
+    const second = { name: 'Geneva1560', description: 'Geneva 1560', abbreviation: '' }
+    const installed = [first, second]
+    expect(moduleShortCode(first)).toBe('Geneva')
+    expect(moduleShortCode(second)).toBe('Geneva')
+    expect(moduleShortCode(first, installed)).toBe('Gen1599')
+    expect(moduleShortCode(second, installed)).toBe('Gen1560')
+    expect(moduleAccessibleName(first, installed)).toBe('Gen1599, Geneva 1599')
+    expect(moduleAccessibleName(second, installed)).toBe('Gen1560, Geneva 1560')
+  })
+
+  it('keeps both base codes without throwing when a collision has no digit runs', () => {
+    const first = { name: 'first', description: 'Revised Standard', abbreviation: '' }
+    const second = { name: 'second', description: 'Revised Version', abbreviation: '' }
+    const installed = [first, second]
+    expect(moduleShortCode(first, installed)).toBe('Revised')
+    expect(moduleShortCode(second, installed)).toBe('Revised')
+    expect(moduleAccessibleName(first, installed)).toBe('Revised, Revised Standard')
+    expect(moduleAccessibleName(second, installed)).toBe('Revised, Revised Version')
   })
 
   it('prefers the trimmed description for the full name, falling back to the display label', () => {

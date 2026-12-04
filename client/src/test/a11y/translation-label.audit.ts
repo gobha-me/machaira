@@ -7,6 +7,7 @@ import { mockApp, type Theme } from './fixtures/app'
 const origin = 'http://127.0.0.1:4178'
 const web = { code: 'WEB', name: 'World English Bible' }
 const nasb = { code: 'NASB95', name: 'New American Standard Bible 1995' }
+const eight = { code: 'ABCDEFGH', name: 'Eight Character Fixture Bible' }
 const translations = [web, nasb]
 type Translation = typeof web
 const chipSelector = '[aria-controls="reader-translation-picker"]'
@@ -15,8 +16,8 @@ const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 // Register exact same-origin overrides after mockApp so all other routes retain
 // its strict no-network and unexpected-request checks.
-async function addTranslation(context: BrowserContext) {
-  const modules: ModuleInfo[] = translations.map(translation => ({
+async function addTranslation(context: BrowserContext, installed = translations) {
+  const modules: ModuleInfo[] = installed.map(translation => ({
     ...pathologicalModule,
     id: translation.code, name: translation.code, abbreviation: translation.code,
     description: translation.name, installed: true, collection: 'bible',
@@ -26,6 +27,15 @@ async function addTranslation(context: BrowserContext) {
     modules, diagnostics: { refreshedAt: 1760000000000, usedCachedCatalog: false,
       repositories: [{ name: 'Fixture', status: 'healthy', moduleCount: modules.length }] }
   } }))
+  if (installed.includes(eight)) {
+    await context.route(origin + '/api/modules/ABCDEFGH/books', route => route.fulfill({ json: {
+      books: [{ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 }]
+    } }))
+    await context.route(origin + '/api/read/ABCDEFGH/Gen/1', route => route.fulfill({ json: {
+      module: 'ABCDEFGH', book: 'Gen', bookName: 'Genesis', chapter: 1,
+      verses: [{ n: 1, text: 'Fixture verse', segments: [], notes: [], crossReferences: [] }]
+    } }))
+  }
   await context.route(origin + '/api/modules/NASB95/books', route => route.fulfill({ json: {
     books: [{ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 }]
   } }))
@@ -95,7 +105,7 @@ async function expectNoOverflow(page: Page) {
   expect(overflow.topbar, 'Topbar horizontal overflow').toBeLessThanOrEqual(0)
 }
 
-async function checkReader(page: Page, width: number, translation: Translation) {
+async function checkReader(page: Page, width: number, translation: Translation, installed = translations) {
   const chip = page.locator(chipSelector)
   const code = chip.locator('.chip-code')
   const full = chip.locator('.chip-full-name')
@@ -118,12 +128,16 @@ async function checkReader(page: Page, width: number, translation: Translation) 
     expect(lines.length).toBeGreaterThan(0)
     expect(Math.max(...lines) - Math.min(...lines)).toBeLessThan(1)
     expect((await chapter.boundingBox())!.height).toBeLessThan(40)
+    const chapterLabel = await chapter.locator('.chip-label').evaluate(element => ({
+      scrollWidth: element.scrollWidth, clientWidth: element.clientWidth
+    }))
+    expect(chapterLabel.scrollWidth, 'Chapter title must not be ellipsized').toBeLessThanOrEqual(chapterLabel.clientWidth)
   }
   await expectNoOverflow(page)
   await chip.click()
   const items = page.locator('#reader-translation-picker .trans-item')
-  await expect(items).toHaveCount(translations.length)
-  for (const itemTranslation of translations) {
+  await expect(items).toHaveCount(installed.length)
+  for (const itemTranslation of installed) {
     const item = items.and(page.getByRole('button', { name: accessibleName(itemTranslation), exact: true }))
     await expect(item).toBeVisible()
     const box = (await item.boundingBox())!
@@ -167,6 +181,26 @@ for (const theme of ['paper', 'ink', 'cream'] as const) {
       }
     })
   }
+}
+
+for (const width of [320, 375]) {
+  test(`paper ${width}px eight-character ${eight.code} translation label and targets`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce' })
+    try {
+      const mock = await mockApp(context, 'paper')
+      const installed = [...translations, eight]
+      await addTranslation(context, installed)
+      const page = await context.newPage()
+      await loadReader(page, 'paper', eight)
+      await checkReader(page, width, eight, installed)
+      const faces = await page.evaluate(() => [...document.fonts].filter(face => face.status === 'loaded').map(face => face.family.replace(/["']/g, '')))
+      expect(faces).toContain('Instrument Sans')
+      expect([...mock.blocked]).toEqual([])
+      mock.assertMocked()
+    } finally {
+      await context.close()
+    }
+  })
 }
 
 // Keep the axe check independent of the DOM-text assertion so both regressions

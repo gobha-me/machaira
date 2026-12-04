@@ -173,7 +173,7 @@ describe('responsive translation selector', () => {
       fullName: item.get('.trans-name').text()
     }))).toEqual([
       { name: 'WEB, World English Bible', code: 'WEB', fullName: 'World English Bible' },
-      { name: 'New Am, New American Standard Bible 1995', code: 'New Am', fullName: 'New American Standard Bible 1995' }
+      { name: 'New, New American Standard Bible 1995', code: 'New', fullName: 'New American Standard Bible 1995' }
     ])
     await chip.trigger('click')
     expect(chip.attributes('aria-expanded')).toBe('false')
@@ -188,8 +188,35 @@ describe('responsive translation selector', () => {
       name: item.attributes('aria-label')
     }))).toEqual([
       { text: 'WEB World English Bible', name: 'WEB, World English Bible' },
-      { text: 'New Am New American Standard Bible 1995', name: 'New Am, New American Standard Bible 1995' }
+      { text: 'New New American Standard Bible 1995', name: 'New, New American Standard Bible 1995' }
     ])
+  })
+
+  it('disambiguates both Geneva list codes and accessible names using installed translations', async () => {
+    const first = { ...pathologicalModule, name: 'enggnv1599eb', description: '', abbreviation: '', installed: true }
+    const second = { ...pathologicalModule, name: 'Geneva1560', description: 'Geneva 1560', abbreviation: '', installed: true }
+    useLibrary().modules = [first, second]
+    useReader().moduleName = first.name
+    await flushPromises()
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('.chip-code').text()).toBe('Gen1599')
+    expect(chip.attributes('aria-label')).toBe('Gen1599, Geneva 1599')
+    await chip.trigger('click')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items).toHaveLength(2)
+    expect(items.map(item => ({
+      code: item.get('.trans-tag').text(),
+      fullName: item.get('.trans-name').text(),
+      name: item.attributes('aria-label'),
+      text: item.element.textContent
+    }))).toEqual([
+      { code: 'Gen1599', fullName: 'Geneva 1599', name: 'Gen1599, Geneva 1599', text: 'Gen1599 Geneva 1599' },
+      { code: 'Gen1560', fullName: 'Geneva 1560', name: 'Gen1560, Geneva 1560', text: 'Gen1560 Geneva 1560' }
+    ])
+    useReader().moduleName = second.name
+    await flushPromises()
+    expect(chip.get('.chip-code').text()).toBe('Gen1560')
+    expect(chip.attributes('aria-label')).toBe('Gen1560, Geneva 1560')
   })
 
   it('switches the two label spans using the phone media query', () => {
