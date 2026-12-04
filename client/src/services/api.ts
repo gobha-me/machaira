@@ -218,9 +218,11 @@ export interface AuthUser {
   id: string
   username: string
   role: UserRole
+  mustChangePassword: boolean
+  setupCompleted: boolean
 }
 
-export interface ManagedUser extends AuthUser {
+export interface ManagedUser extends Pick<AuthUser, 'id' | 'username' | 'role'> {
   disabled: boolean
   createdAt: number
 }
@@ -433,6 +435,7 @@ export interface ConversationStreamHandlers {
 }
 
 let unauthorizedHandler: (() => void) | null = null
+let passwordChangeRequiredHandler: (() => Promise<void>) | null = null
 let accountGeneration = 0
 
 export function invalidateAccountRequests(): void {
@@ -443,15 +446,26 @@ export function onUnauthorized(handler: () => void): void {
   unauthorizedHandler = handler
 }
 
-async function request(url: string, init?: RequestInit, notifyUnauthorized = true): Promise<Response> {
+export function onPasswordChangeRequired(handler: () => Promise<void>): void {
+  passwordChangeRequiredHandler = handler
+}
+
+async function request(url: string, init?: RequestInit, notifyAuth = true): Promise<Response> {
   const generation = accountGeneration
   const res = await fetch(url, { credentials: 'same-origin', ...init })
-  if (res.status === 401 && notifyUnauthorized && generation === accountGeneration) unauthorizedHandler?.()
+  if (!notifyAuth || generation !== accountGeneration) return res
+  if (res.status === 401) unauthorizedHandler?.()
+  if (res.status === 403 && passwordChangeRequiredHandler) {
+    const body = (await res.clone().json().catch(() => null)) as ApiErrorBody | null
+    if (body?.error === 'Password change required' && generation === accountGeneration) {
+      await passwordChangeRequiredHandler()
+    }
+  }
   return res
 }
 
-async function requestJson<T>(url: string, init?: RequestInit, notifyUnauthorized = true): Promise<T> {
-  const res = await request(url, init, notifyUnauthorized)
+async function requestJson<T>(url: string, init?: RequestInit, notifyAuth = true): Promise<T> {
+  const res = await request(url, init, notifyAuth)
   if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))) as ApiErrorBody)
   return res.json() as Promise<T>
 }
@@ -932,7 +946,7 @@ export const api = {
   },
 
   async authStatus(): Promise<AuthStatus> {
-    return requestJson<AuthStatus>('/api/auth/status', undefined, false)
+    return requestJson<AuthStatus>('/api/auth/status', { cache: 'no-store' }, false)
   },
 
   async bootstrap(username: string, password: string): Promise<AuthUser> {
@@ -957,6 +971,10 @@ export const api = {
 
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
     return requestVoid('/api/auth/password', json('POST', { currentPassword, newPassword }))
+  },
+
+  async completeSetup(): Promise<void> {
+    return requestVoid('/api/auth/setup-complete', json('POST'))
   },
 
   async users(): Promise<ManagedUser[]> {

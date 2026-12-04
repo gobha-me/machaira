@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { toRaw } from 'vue'
 import {
   parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, type ReaderPreferences, type UserPreferences
 } from '@machaira/scripture'
@@ -14,6 +15,9 @@ import {
 } from '../theme'
 
 const KEY = 'sword.settings.v1'
+export type SetupPreferences = Pick<Partial<ReaderPreferences>,
+  'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI'>
+
 type TypographyField = typeof READER_TYPOGRAPHY_FIELDS[number]
 type PendingTypography = Partial<Record<TypographyField, number>>
 type CachedPreferences = UserPreferences & {
@@ -21,6 +25,7 @@ type CachedPreferences = UserPreferences & {
 }
 
 const settingsKey = (userId: string) => `${KEY}:${encodeURIComponent(userId)}`
+// Components and setup callbacks can hold different Vue proxies for the same store.
 const syncs = new WeakMap<object, AccountCache<CachedPreferences>>()
 
 function parseCachedPreferences(value: unknown): CachedPreferences | null {
@@ -77,6 +82,7 @@ function defaults(): ReaderPreferences {
     maxLineWidth: 620,
     verseLayout: 'paragraph',
     followAlong: true,
+    browserVoiceURI: null,
     drawApocrypha: true,
     alwaysCite: true,
     showFootnotes: true,
@@ -102,9 +108,12 @@ export const useSettings = defineStore('settings', {
   },
   actions: {
     activateUser(userId: string | null) {
-      syncs.get(this)?.activate(null)
+      syncs.get(toRaw(this))?.activate(null)
       this.$reset()
-      if (!userId) return
+      if (!userId) {
+        syncs.delete(toRaw(this))
+        return
+      }
       try {
         const legacy = localStorage.getItem(KEY)
         if (legacy !== null) {
@@ -129,16 +138,36 @@ export const useSettings = defineStore('settings', {
         },
         reconcileSave: acknowledgeTypography
       })
-      syncs.set(this, sync)
+      syncs.set(toRaw(this), sync)
       sync.activate(userId)
     },
     async restore(): Promise<void> {
-      await syncs.get(this)?.restore()
+      await syncs.get(toRaw(this))?.restore()
+    },
+    async saveSetupPreferences(choices: SetupPreferences): Promise<boolean> {
+      const sync = syncs.get(toRaw(this))
+      if (!sync) return false
+      if (Object.keys(choices).length === 0) return true
+      const remote = await api.preferences()
+      if (sync !== syncs.get(toRaw(this))) return false
+      const local = sync.current
+      const latest: CachedPreferences | null = local && local.updated_at > (remote?.updated_at ?? -1) ? local : remote
+      const { pendingTypography: _pending, ...preferences } = latest?.preferences ?? {}
+      const saved = await api.savePreferences({
+        preferences: { ...preferences, ...choices },
+        updated_at: Math.max(Date.now(), (latest?.updated_at ?? 0) + 1)
+      })
+      if (sync !== syncs.get(toRaw(this))) return false
+      for (const key of Object.keys(choices) as (keyof SetupPreferences)[]) {
+        if (saved.preferences[key] !== choices[key]) throw new Error('Your choices could not be saved. Try again.')
+      }
+      return true
     },
     persist(changedTypography?: TypographyField) {
-      const sync = syncs.get(this)
+      const sync = syncs.get(toRaw(this))
       if (!sync) return
       const preferences: CachedPreferences['preferences'] = { ...this.$state }
+      if (preferences.browserVoiceURI === null) delete preferences.browserVoiceURI
       // An absent typography field in the account snapshot only has a display default.
       for (const field of READER_TYPOGRAPHY_FIELDS) {
         if (field !== changedTypography && sync.current?.preferences[field] === undefined) {

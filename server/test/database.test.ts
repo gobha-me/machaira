@@ -13,19 +13,21 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
     const initial = openDatabase(filename)
     try {
       initial.exec(`
-        INSERT INTO users VALUES ('owner', 'Owner', 'owner', 'hash', 'admin', NULL, 1);
-        INSERT INTO users VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
+        INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('owner', 'Owner', 'owner', 'hash', 'admin', NULL, 1);
+        INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
         INSERT INTO reading_cursors VALUES ('reader', 'WEB', 'Gen', 2, 100);
         INSERT INTO user_preferences VALUES ('reader', '{"theme":"ink","followAlong":false}', 101);
         DROP TABLE embedding_provider_opt_outs;
-        DELETE FROM schema_migrations WHERE version = 12;
+        ALTER TABLE users DROP COLUMN must_change_password;
+        ALTER TABLE users DROP COLUMN setup_completed_at;
+        DELETE FROM schema_migrations WHERE version >= 12;
       `)
     } finally { initial.close() }
 
     const migrated = openDatabase(filename)
     try {
       assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 11 ORDER BY version').all(), [
-        { version: 11 }, { version: 12 }
+        { version: 11 }, { version: 12 }, { version: 13 }
       ])
       assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
         user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
@@ -60,10 +62,12 @@ it('does not record a failed v12 migration and can retry without losing v11 read
     const initial = openDatabase(filename)
     try {
       initial.exec(`
-        INSERT INTO users VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
+        INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
         INSERT INTO reading_cursors VALUES ('reader', 'WEB', 'Gen', 2, 100);
         DROP TABLE embedding_provider_opt_outs;
-        DELETE FROM schema_migrations WHERE version = 12;
+        ALTER TABLE users DROP COLUMN must_change_password;
+        ALTER TABLE users DROP COLUMN setup_completed_at;
+        DELETE FROM schema_migrations WHERE version >= 12;
         CREATE VIEW embedding_provider_opt_outs AS SELECT id AS user_id FROM users;
       `)
     } finally { initial.close() }
@@ -78,9 +82,54 @@ it('does not record a failed v12 migration and can retry without losing v11 read
 
     const retried = openDatabase(filename)
     try {
-      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 12 })
+      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 13 })
       assert.deepEqual(retried.prepare('SELECT chapter FROM reading_cursors').get(), { chapter: 2 })
       assert.deepEqual(retried.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [])
     } finally { retried.close() }
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('upgrades v12 accounts without forcing password changes or setup and preserves their data', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'first-sign-in-migration-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const filename = join(dir, 'test.sqlite')
+  const initial = openDatabase(filename)
+  try {
+    initial.exec(`
+      ALTER TABLE users DROP COLUMN must_change_password;
+      ALTER TABLE users DROP COLUMN setup_completed_at;
+      DELETE FROM schema_migrations WHERE version = 13;
+      INSERT INTO users VALUES ('owner', 'Owner', 'owner', 'owner-hash', 'admin', NULL, 10);
+      INSERT INTO users VALUES ('reader', 'Reader', 'reader', 'reader-hash', 'member', 30, 20);
+      INSERT INTO reading_cursors VALUES ('reader', 'WEB', 'Gen', 2, 100);
+      INSERT INTO user_preferences VALUES ('reader', '{"theme":"ink"}', 101);
+      INSERT INTO embedding_provider_opt_outs VALUES ('reader');
+    `)
+    assert.deepEqual(initial.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 12 })
+  } finally { initial.close() }
+
+  const migrated = openDatabase(filename)
+  try {
+    assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 12 ORDER BY version').all(), [
+      { version: 12 }, { version: 13 }
+    ])
+    assert.deepEqual(migrated.prepare('SELECT * FROM users ORDER BY id').all(), [
+      {
+        id: 'owner', username: 'Owner', username_normalized: 'owner', password_hash: 'owner-hash',
+        role: 'admin', disabled_at: null, created_at: 10, must_change_password: 0, setup_completed_at: 10
+      },
+      {
+        id: 'reader', username: 'Reader', username_normalized: 'reader', password_hash: 'reader-hash',
+        role: 'member', disabled_at: 30, created_at: 20, must_change_password: 0, setup_completed_at: 20
+      }
+    ])
+    assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
+      user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
+    }])
+    assert.deepEqual(migrated.prepare('SELECT * FROM user_preferences').all(), [{
+      user_id: 'reader', preferences_json: '{"theme":"ink"}', updated_at: 101
+    }])
+    assert.deepEqual(migrated.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [{ user_id: 'reader' }])
+    assert.deepEqual(migrated.pragma('foreign_key_check'), [])
+  } finally { migrated.close() }
 })

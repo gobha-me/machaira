@@ -176,3 +176,14 @@ describe('account-synced reader contracts', () => {
     }
   })
 })
+
+it('accepts an optional device voice URI and rejects malformed values', () => {
+  assert.deepEqual(parsePreferences({ theme: 'paper' }), { theme: 'paper' })
+  for (const browserVoiceURI of [null, 'A', 'com.apple.voice:English Voice', 'x'.repeat(512)]) {
+    const value = { preferences: { browserVoiceURI }, updated_at: 10 }
+    assert.deepEqual(parseUserPreferences(value), value)
+  }
+  for (const browserVoiceURI of [undefined, '', ' ', ' Voice', 'Voice ', 'x'.repeat(513), 42, false, [], {}]) {
+    assert.equal(parsePreferences({ theme: 'paper', browserVoiceURI }), null)
+  }
+})
