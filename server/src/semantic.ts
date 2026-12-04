@@ -28,9 +28,17 @@ export interface EmbeddingProviderConfig {
   hasApiKey: boolean
 }
 
+interface SemanticIndexSummary {
+  indexedSourceCount: number
+  skippedEmptyCount: number
+  splitCount: number
+  truncatedCount: number
+}
+
 export interface SemanticIndexStatus {
   state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'error'
   chunkCount: number
+  summary: SemanticIndexSummary | null
   modules: string[]
   model: string | null
   updatedAt: number | null
@@ -98,6 +106,10 @@ interface RunRow {
   dimension: number | null
   status: 'building' | 'ready' | 'failed'
   chunk_count: number
+  indexed_source_count: number | null
+  skipped_empty_count: number
+  split_count: number
+  truncated_count: number
   created_at: number
   completed_at: number | null
   error: string | null
@@ -131,6 +143,9 @@ const DEFAULT_URLS: Record<EmbeddingProviderKind, string> = {
 const PROVIDER_KINDS = new Set<EmbeddingProviderKind>(['openai-compatible', 'local'])
 const DEFAULT_REBUILD_BATCH_SIZE = 32
 const MAX_EMBEDDING_BATCH_SIZE = 64
+const MAX_EMBEDDING_INPUT_LENGTH = 20_000
+// Leave 2,000 UTF-16 units of headroom, including the locator prefix.
+const SAFE_EMBEDDING_INPUT_LENGTH = 18_000
 const MAX_DIMENSION = 8192
 const REBUILD_BACKOFF_MS = [2000, 8000, 30_000]
 const MANUAL_REBUILD_WINDOW_MS = 60 * 60 * 1000
@@ -222,6 +237,60 @@ interface CorpusChunk {
   verse: number
   content: string
   locator: string | null
+}
+
+interface StagedChunk extends CorpusChunk {
+  part: number
+  input: string
+}
+
+// A hard cut must not separate the two UTF-16 units of a supplementary character.
+function safeCut(text: string, end: number): number {
+  const last = text.charCodeAt(end - 1)
+  const next = text.charCodeAt(end)
+  return last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+    ? end - 1 : end
+}
+
+function stageChunk(chunk: CorpusChunk, pending: StagedChunk[], summary: SemanticIndexSummary): void {
+  const content = chunk.content.trim()
+  if (!content) {
+    summary.skippedEmptyCount += 1
+    return
+  }
+
+  const suffix = chunk.kind === 'scripture' ? ` ${chunk.chapter}:${chunk.verse}\n` : '\n'
+  let prefix = chunk.bookName + suffix
+  // A pathological title could itself fill the entire input. Shorten only the
+  // embedding prefix in that case, preserving the original display title and locator.
+  if (prefix.length > SAFE_EMBEDDING_INPUT_LENGTH - 2 && prefix.length + content.length > SAFE_EMBEDDING_INPUT_LENGTH) {
+    const titleLimit = Math.floor(SAFE_EMBEDDING_INPUT_LENGTH / 2) - suffix.length
+    prefix = chunk.bookName.slice(0, safeCut(chunk.bookName, titleLimit)) + suffix
+    summary.truncatedCount += 1
+  }
+  const available = SAFE_EMBEDDING_INPUT_LENGTH - prefix.length
+  let part = 0
+  for (let start = 0; start < content.length;) {
+    let end = safeCut(content, Math.min(start + available, content.length))
+    if (end < content.length) {
+      // Prefer whitespace near the end of the piece; hard-split long words.
+      const earliest = start + Math.floor(available * 3 / 4)
+      for (let boundary = end - 1; boundary > earliest; boundary -= 1) {
+        if (/\s/.test(content[boundary])) {
+          end = boundary + 1
+          break
+        }
+      }
+    }
+    const piece = content.slice(start, end).trim()
+    if (piece) {
+      pending.push({ ...chunk, content: piece, part, input: prefix + piece })
+      part += 1
+    }
+    start = end
+  }
+  summary.indexedSourceCount += 1
+  if (part > 1) summary.splitCount += 1
 }
 
 function vectorTable(dimension: number): string {
@@ -375,7 +444,7 @@ export async function requestEmbeddings(
       `Embedding batches must contain between 1 and ${MAX_EMBEDDING_BATCH_SIZE} inputs`
     )
   }
-  if (inputs.some((input) => !input || input.length > 20_000)) {
+  if (inputs.some((input) => !input || input.length > MAX_EMBEDDING_INPUT_LENGTH)) {
     throw new SemanticInputError('Embedding inputs must contain between 1 and 20,000 characters')
   }
   const timeout = AbortSignal.timeout(60_000)
@@ -692,6 +761,12 @@ export class SemanticIndexService {
       state: running ? 'building' : !provider ? 'unconfigured' : active
         ? staleReason ? 'stale' : 'ready' : failure ? 'error' : 'empty',
       chunkCount: provider ? active?.chunk_count ?? 0 : 0,
+      summary: provider && active && active.indexed_source_count !== null ? {
+        indexedSourceCount: active.indexed_source_count,
+        skippedEmptyCount: active.skipped_empty_count,
+        splitCount: active.split_count,
+        truncatedCount: active.truncated_count
+      } : null,
       modules: provider && active ? this.runModules(active.id) : [],
       model: provider && active ? provider.model : null,
       updatedAt: provider ? active?.completed_at ?? null : null,
@@ -799,26 +874,28 @@ export class SemanticIndexService {
         .run(providerSignature(credentials.config), moduleSignature(modules), runId)
 
       // Stage the exact corpus once so the denominator and embedded content agree.
-      const chunks: CorpusChunk[][] = []
+      const chunks: StagedChunk[][] = []
+      const summary: SemanticIndexSummary = {
+        indexedSourceCount: 0, skippedEmptyCount: 0, splitCount: 0, truncatedCount: 0
+      }
       let planned = 0
       for (const module of modules) {
         signal.throwIfAborted()
-        const pending: CorpusChunk[] = []
+        const pending: StagedChunk[] = []
         if (module.kind === 'general-book') {
           const entries = await this.sources.generalBookEntries?.(module.name) ?? []
           signal.throwIfAborted()
           let ordinal = 0
           for (const entry of entries) {
-            if (!entry.content) continue
             ordinal += 1
-            pending.push({ kind: 'general-book', module: module.name, book: entry.key, bookName: entry.title, chapter: 0, verse: ordinal, content: entry.content, locator: entry.key })
+            stageChunk({ kind: 'general-book', module: module.name, book: entry.key, bookName: entry.title, chapter: 0, verse: ordinal, content: entry.content, locator: entry.key }, pending, summary)
           }
         } else {
           for (const book of await this.sources.books(module.name)) {
             for (let chapter = 1; chapter <= book.chapters; chapter += 1) {
               signal.throwIfAborted()
               for (const verse of await this.sources.chapter(module.name, book.code, chapter)) {
-                pending.push({ ...verse, kind: 'scripture', locator: `${verse.book}.${verse.chapter}.${verse.verse}` })
+                stageChunk({ ...verse, kind: 'scripture', locator: `${verse.book}.${verse.chapter}.${verse.verse}` }, pending, summary)
               }
             }
           }
@@ -842,10 +919,7 @@ export class SemanticIndexService {
         for (let start = 0; start < pending.length;) {
           signal.throwIfAborted()
           const batch = pending.slice(start, start + effectiveBatchSize)
-          const result = await requestEmbeddingsAdaptive(credentials, batch.map((chunk) =>
-            chunk.kind === 'scripture'
-              ? `${chunk.bookName} ${chunk.chapter}:${chunk.verse}\n${chunk.content}`
-              : `${chunk.bookName}\n${chunk.content}`), signal, retry)
+          const result = await requestEmbeddingsAdaptive(credentials, batch.map((chunk) => chunk.input), signal, retry)
           signal.throwIfAborted()
           if (result.reducedBatchSize !== null) {
             effectiveBatchSize = Math.min(effectiveBatchSize, result.reducedBatchSize)
@@ -862,8 +936,8 @@ export class SemanticIndexService {
           const table = ensureVectorTable(this.db, dimension)
           const insertChunk = this.db.prepare(`
             INSERT INTO semantic_chunks
-              (run_id, module, book, book_name, chapter, verse, content, kind, locator)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (run_id, module, book, book_name, chapter, verse, content, kind, locator, part)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
           const insertVector = this.db.prepare(`
             INSERT INTO ${table} (chunk_id, embedding, run_id, module) VALUES (?, ?, ?, ?)
@@ -873,7 +947,7 @@ export class SemanticIndexService {
               const verse = batch[index]
               const result = insertChunk.run(
                 runId, verse.module, verse.book, verse.bookName,
-                verse.chapter, verse.verse, verse.content, verse.kind, verse.locator
+                verse.chapter, verse.verse, verse.content, verse.kind, verse.locator, verse.part
               )
               insertVector.run(
                 BigInt(result.lastInsertRowid),
@@ -893,9 +967,11 @@ export class SemanticIndexService {
       previous = this.activeRun(userId)
       this.db.transaction(() => {
         this.db.prepare(`
-          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL
+          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL,
+            indexed_source_count = ?, skipped_empty_count = ?, split_count = ?, truncated_count = ?
           WHERE id = ?
-        `).run(processed, Date.now(), runId)
+        `).run(processed, Date.now(), summary.indexedSourceCount, summary.skippedEmptyCount,
+          summary.splitCount, summary.truncatedCount, runId)
         this.db.prepare(`
           INSERT INTO semantic_active_indexes (user_id, run_id) VALUES (?, ?)
           ON CONFLICT(user_id) DO UPDATE SET run_id = excluded.run_id

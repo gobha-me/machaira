@@ -386,6 +386,12 @@ export interface ProviderDiscoveryInput {
 export interface SemanticIndexStatus {
   state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'error'
   chunkCount: number
+  summary?: {
+    indexedSourceCount: number
+    skippedEmptyCount: number
+    splitCount: number
+    truncatedCount: number
+  } | null
   modules: string[]
   model: string | null
   updatedAt: number | null
