@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
 import SettingsScreen from './SettingsScreen.vue'
+import { semanticStatusCases } from '../test/fixtures/semanticStatus'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { useSttProvider } from '../stores/sttProvider'
 import { useUi } from '../stores/ui'
@@ -488,6 +489,29 @@ describe('Settings voice sample', () => {
 })
 
 describe('durable semantic rebuild controls', () => {
+  it.each(semanticStatusCases)('shows exact Settings status and accent for $name', async ({ status, text, badge, accented, badgeAccented }) => {
+    vi.restoreAllMocks()
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const pinia = createPinia()
+    const semantic = useSemanticIndex(pinia)
+    semantic.status = status
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      const line = wrapper.get('.semantic-job-status')
+      const label = wrapper.get('#semantic-search .soon')
+      expect(line.get('span:first-child').text()).toBe(text)
+      expect(line.get('[aria-live="polite"]').text()).toBe(text)
+      expect(line.classes().includes('failed')).toBe(accented)
+      expect(label.text()).toBe(badge)
+      expect(label.classes().includes('failed')).toBe(badgeAccented)
+    } finally {
+      semantic.reset()
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('C3 shows textual status beneath Rebuild, disables it while building and cancels once; C5 throttles live announcements', async () => {
     vi.restoreAllMocks()
     vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})

@@ -304,7 +304,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
         role="status"
         aria-live="off"
       >
-        <div>
+        <div :class="{ error: semantic.statusHasNotice }">
           {{ semantic.searchStatusText }}
         </div>
         <div v-if="semantic.error">

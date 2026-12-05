@@ -190,6 +190,39 @@ describe('semantic index', () => {
     }
   })
 
+  it('keeps a never-configured account unconfigured without a failure after a rejected manual start', async () => {
+    const db = openDatabase(':memory:')
+    seedUser(db)
+    const providers = new EmbeddingProviderService(db, new SecretStore(db, randomBytes(32)))
+    const index = new SemanticIndexService(db, providers, sources)
+    const app = Fastify()
+    try {
+      app.addHook('onRequest', async (request) => {
+        request.authUser = { id: 'user-1', username: 'Owner', role: 'admin', mustChangePassword: false, setupCompleted: true }
+      })
+      await registerSemantic(app, providers, index)
+      const assertUnconfigured = async () => {
+        const response = await app.inject('/api/semantic-index')
+        assert.equal(response.statusCode, 200)
+        const { index: status } = response.json()
+        assert.equal(status.state, 'unconfigured')
+        assert.equal(status.lastError, null)
+        assert.equal(status.lastErrorAt, null)
+        assert.equal(status.job, null)
+      }
+      await assertUnconfigured()
+      const manual = await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild' })
+      assert.equal(manual.statusCode, 409)
+      assert.deepEqual(manual.json(), { error: 'Configure an embedding provider in Settings first' })
+      await assertUnconfigured()
+      assert.deepEqual(db.prepare('SELECT status FROM semantic_index_runs').all(), [])
+    } finally {
+      await index.stop()
+      await app.close()
+      db.close()
+    }
+  })
+
   it('releases the lock after unconfigured, empty-corpus, and cancelled setup', async () => {
     const db = openDatabase(':memory:')
     seedUser(db)
@@ -1206,7 +1239,15 @@ describe('durable rebuild regressions', () => {
         assert.equal(done.lastError, null)
         assert.deepEqual(f.db.prepare('SELECT status FROM semantic_index_runs').all(), [{ status: 'ready' }])
       } else {
-        assert.match(done.lastError ?? '', outcome === 'unconfigured' ? /Configure an embedding provider/ : /Install a public-domain corpus/)
+        if (outcome === 'unconfigured') {
+          assert.equal(done.lastError, 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.')
+          assert.deepEqual(f.db.prepare('SELECT error FROM semantic_index_runs WHERE id = ?').get(partial), { error: done.lastError })
+          const manual = await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild' })
+          assert.equal(manual.statusCode, 409)
+          assert.deepEqual(manual.json(), { error: 'Configure an embedding provider in Settings first' })
+        } else {
+          assert.match(done.lastError ?? '', /Install a public-domain corpus/)
+        }
         assert.deepEqual(f.db.prepare('SELECT status FROM semantic_index_runs').all(), [{ status: 'failed' }])
         assert.equal(f.count('semantic_chunks', partial), 0)
         assert.equal(f.count('semantic_vectors_d2', partial), 0)

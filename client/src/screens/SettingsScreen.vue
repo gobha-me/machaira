@@ -2025,7 +2025,10 @@ async function cancelSemanticIndex(): Promise<void> {
         tabindex="-1"
       >
         Semantic search
-        <span class="soon">{{ semanticIndex.statusLabel }}</span>
+        <span
+          class="soon"
+          :class="{ failed: semanticIndex.statusLabelHasNotice }"
+        >{{ semanticIndex.statusLabel }}</span>
       </div>
       <div class="card">
         <div
@@ -2079,7 +2082,10 @@ async function cancelSemanticIndex(): Promise<void> {
               Cancel
             </button>
           </div>
-          <div class="row-sub semantic-job-status">
+          <div
+            class="row-sub semantic-job-status"
+            :class="{ failed: semanticIndex.statusHasNotice }"
+          >
             <span>{{ semanticIndex.statusText }}</span>
             <span
               class="semantic-live"
@@ -2535,7 +2541,7 @@ h1 {
 .provider-warning { color: var(--accent); font-size: 12px; }
 .provider-actions { gap: 8px; }
 .provider-message { font-size: 12px; color: var(--muted); }
-.provider-message.failed { color: var(--accent); }
+.provider-message.failed, .semantic-job-status.failed, .soon.failed { color: var(--accent); }
 .save-provider { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .danger { color: var(--accent); }
 .pill.disabled {

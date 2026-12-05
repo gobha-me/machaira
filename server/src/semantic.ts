@@ -122,6 +122,8 @@ const DEFAULT_SOURCES: SemanticSources = {
 }
 
 const API_KEY_SECRET = 'embedding-provider-api-key'
+const PROVIDER_REQUIRED = 'Configure an embedding provider in Settings first'
+const PROVIDER_REMOVED = 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.'
 const DEFAULT_URLS: Record<EmbeddingProviderKind, string> = {
   'openai-compatible': 'https://api.openai.com/v1',
   local: 'http://127.0.0.1:11434/v1'
@@ -354,7 +356,7 @@ export class EmbeddingProviderService {
 
   credentials(userId: string): { config: EmbeddingProviderConfig; apiKey: string | null } {
     const config = this.get(userId)
-    if (!config) throw new SemanticStateError('Configure an embedding provider in Settings first')
+    if (!config) throw new SemanticStateError(PROVIDER_REQUIRED)
     const apiKey = config.deploymentDefault ? null : this.secrets.get(userId, API_KEY_SECRET)
     if (config.kind === 'openai-compatible' && !apiKey) {
       throw new SemanticStateError('The configured embedding provider needs an API key')
@@ -693,7 +695,7 @@ export class SemanticIndexService {
       modules: provider && active ? this.runModules(active.id) : [],
       model: provider && active ? provider.model : null,
       updatedAt: provider ? active?.completed_at ?? null : null,
-      lastError: failure?.error ?? null,
+      lastError: !provider && failure?.error === PROVIDER_REQUIRED ? PROVIDER_REMOVED : failure?.error ?? null,
       lastErrorAt: failure?.completed_at ?? null,
       staleReason,
       nextManualRebuildAt: this.nextManualRebuildAt(userId),
@@ -789,6 +791,7 @@ export class SemanticIndexService {
     let previous: RunRow | null
     try {
       signal.throwIfAborted()
+      if (!setup && !this.providers.get(userId)) throw new SemanticStateError(PROVIDER_REMOVED)
       const credentials = setup?.credentials ?? this.providers.credentials(userId)
       const modules = setup?.modules ?? await this.eligibleModules(userId)
       if (modules.length === 0) throw new SemanticStateError('Install a public-domain corpus or enable an installed module for AI processing first')
