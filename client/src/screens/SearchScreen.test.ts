@@ -9,6 +9,7 @@ import { api, ApiError, type SearchHit, type SemanticSearchHit } from '../servic
 import { useUi } from '../stores/ui'
 import { useLibrary } from '../stores/library'
 import { useSemanticIndex } from '../stores/semanticIndex'
+import { semanticStatusCases } from '../test/fixtures/semanticStatus'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 import SearchScreen from './SearchScreen.vue'
 import { createMemoryHistory } from 'vue-router'
@@ -188,6 +189,15 @@ describe('search request ownership and scopes', () => {
       expect(wrapper.text()).not.toContain('Last rebuild failed:')
     }
   )
+
+  it.each(semanticStatusCases)('shows exact Search status and accent for $name', async ({ status, text, accented }) => {
+    useSemanticIndex().status = status
+    await flushPromises()
+    const line = wrapper.get('.status[role="status"] > div:first-child')
+    expect(line.text()).toBe(text)
+    expect(line.classes().includes('error')).toBe(accented)
+    expect(wrapper.get('.semantic-live[aria-live="polite"]').text()).toBe(text)
+  })
 
   it('C4 displays the building unlock sentence, takes the reader to Settings, and enables meaning only at ready', async () => {
     const semantic = useSemanticIndex()
