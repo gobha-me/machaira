@@ -8,11 +8,12 @@ import readScreenSource from './ReadScreen.vue?raw'
 import { parseVerseMarkup } from '../../../server/src/text'
 import { useLibrary } from '../stores/library'
 import { useReader } from '../stores/reader'
+import { useReadingPlan } from '../stores/readingPlan'
 import { useSettings } from '../stores/settings'
 import { useTtsProvider } from '../stores/ttsProvider'
 import { useUi } from '../stores/ui'
 import { useNotes } from '../stores/notes'
-import { api, ApiError } from '../services/api'
+import { api, ApiError, type BookEntry, type ChapterPayload } from '../services/api'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 
 let wrapper: VueWrapper
@@ -458,6 +459,13 @@ describe('reader keyboard accessibility', () => {
 })
 
 describe('read-aloud listening bar', () => {
+  function passageWithText(module: string, book: BookEntry, chapter: number, text: string): ChapterPayload {
+    return {
+      module, book: book.code, bookName: book.name, chapter,
+      verses: [{ n: 1, text, notes: [], crossReferences: [], segments: [{ kind: 'text', text }] }]
+    }
+  }
+
   function observeVerseBackgrounds() {
     // happy-dom drops color-mix values; observe the style assigned by Vue.
     const backgrounds = wrapper.findAll('.verse').map((verse) =>
@@ -580,6 +588,106 @@ describe('read-aloud listening bar', () => {
     }
     await flushPromises()
   }
+
+  it.each(['success', 'failure'])('hides the old translation and blocks Listen during book discovery (%s)', async (outcome) => {
+    const reader = useReader()
+    const book = reader.books[0]!
+    let resolveBooks!: (books: BookEntry[]) => void
+    let rejectBooks!: (error: Error) => void
+    const pendingBooks = new Promise<BookEntry[]>((resolve, reject) => {
+      resolveBooks = resolve
+      rejectBooks = reject
+    })
+    const books = vi.spyOn(api, 'books').mockReturnValue(pendingBooks)
+    const chapter = vi.spyOn(api, 'chapter').mockResolvedValue(passageWithText('WEB', book, 1, 'New translation text'))
+    const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio']))
+    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', installed: true })
+    await configureLocalAudio()
+
+    const listen = wrapper.get<HTMLButtonElement>('button.listen')
+    expect(listen.element.disabled).toBe(false)
+    expect(wrapper.get('.reading').text()).toContain('In the beginning was the Word')
+    const picker = wrapper.get('[aria-controls="reader-translation-picker"]')
+    await picker.trigger('click')
+    await wrapper.get('#reader-translation-picker button[title^="WEB —"]').trigger('click')
+
+    expect(books).toHaveBeenCalledExactlyOnceWith('WEB')
+    expect(chapter).not.toHaveBeenCalled()
+    expect(picker.attributes('aria-label')).toContain('(WEB)')
+    expect(wrapper.get('.reading').text()).toBe('Loading…')
+    expect(listen.element.disabled).toBe(true)
+    await listen.trigger('click')
+    expect(speech).not.toHaveBeenCalled()
+
+    if (outcome === 'failure') {
+      rejectBooks(new Error('WEB book list unavailable'))
+      await flushPromises()
+      expect(wrapper.get('.reading [role="alert"]').text()).toBe('WEB book list unavailable')
+      expect(wrapper.find('.reading [data-selection-text]').exists()).toBe(false)
+      expect(listen.element.disabled).toBe(true)
+      await listen.trigger('click')
+      expect(speech).not.toHaveBeenCalled()
+    } else {
+      resolveBooks([book])
+      await flushPromises()
+      expect(chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'John', 1)
+      expect(wrapper.get('.reading .meta').text()).toContain('WEB')
+      expect(wrapper.get('.reading [data-selection-text]').text()).toBe('New translation text')
+      expect(listen.element.disabled).toBe(false)
+    }
+  })
+
+  it('waits for Open today before playing and credits the chapter when its audio finishes', async () => {
+    const reader = useReader()
+    const book: BookEntry = { code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }
+    reader.$patch({ books: [book], book: book.code, chapter: 2, data: passageWithText('KJV', book, 2, 'Genesis two text') })
+    const plan = useReadingPlan()
+    plan.enabled = true
+    vi.spyOn(plan, 'persist').mockImplementation(() => {})
+    let resolveChapter!: (passage: ChapterPayload) => void
+    const pendingChapter = new Promise<ChapterPayload>((resolve) => { resolveChapter = resolve })
+    const chapter = vi.spyOn(api, 'chapter').mockReturnValue(pendingChapter)
+    const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    const audios: ListeningAudio[] = []
+    await configureLocalAudio()
+    vi.stubGlobal('Audio', class extends ListeningAudio {
+      constructor() {
+        super()
+        audios.push(this)
+      }
+    })
+
+    const listen = wrapper.get<HTMLButtonElement>('button.listen')
+    expect(listen.element.disabled).toBe(false)
+    expect(wrapper.get('.reading [data-selection-text]').text()).toBe('Genesis two text')
+    await wrapper.get('[aria-controls="passage-tools"]').trigger('click')
+    await wrapper.get('button.plan-open').trigger('click')
+
+    expect(chapter).toHaveBeenCalledExactlyOnceWith('KJV', 'Gen', 1)
+    expect(wrapper.get('[aria-controls="reader-book-picker"]').text()).toContain('Genesis 1')
+    expect(wrapper.find('.reading [data-selection-text]').exists()).toBe(false)
+    expect(listen.element.disabled).toBe(true)
+    await listen.trigger('click')
+    expect(speech).not.toHaveBeenCalled()
+    expect(plan.chaptersRead).toBe(0)
+
+    resolveChapter(passageWithText('KJV', book, 1, 'Genesis one text'))
+    await flushPromises()
+    expect(wrapper.get('.reading [data-selection-text]').text()).toBe('Genesis one text')
+    expect(listen.element.disabled).toBe(false)
+    await listen.trigger('click')
+    await flushPromises()
+    expect(speech.mock.calls.map(([, spoken]) => spoken)).toEqual(['Genesis one text'])
+    expect(plan.chaptersRead).toBe(0)
+
+    expect(audios[0]?.onended).toBeTypeOf('function')
+    audios[0]!.onended?.()
+    await flushPromises()
+    expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
+    expect(plan.isChapterRead('Gen', 1)).toBe(true)
+    expect(plan.isChapterRead('Gen', 2)).toBe(false)
+    expect(plan.chaptersRead).toBe(1)
+  })
 
   it('keeps Close usable while preparing and cancels pending audio', async () => {
     const signals: AbortSignal[] = []
