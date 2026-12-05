@@ -81,6 +81,9 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
             await expect(page.locator('.feature-error')).toHaveCount(0)
             await page.evaluate(() => document.fonts.ready.then(() => undefined))
+            expect.soft(await page.evaluate(() => [...document.fonts]
+              .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
+            `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
             observations.push(await audit(page, { screen, theme, viewport }, baseline))
             writeFileSync('a11y-report/axe-summary.json', summary())
             mock.assertMocked()
@@ -184,6 +187,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
   expect.soft(observations.map(scopeKey).sort(), coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])
+  expect.soft([...blocked].sort(), 'Third-party hosts requested during the audit').toEqual([])
   const newFailures = observations.flatMap(({ findings, ...scope }) => findings.filter(f => f.disposition === 'new').map(f => ({ ...scope, ...f })))
   expect.soft(newFailures, 'New accessibility violations').toEqual([])
   if (stale !== null) expect(stale, 'Stale baseline entries — prune resolved rows').toEqual([])

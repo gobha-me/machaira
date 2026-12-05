@@ -23,8 +23,15 @@ function assertSecurityHeaders(response: {
   assert.deepEqual(directives.get('script-src-attr'), ["'none'"])
   assert.deepEqual(directives.get('connect-src'), ["'self'"])
   assert.deepEqual(directives.get('media-src'), ["'self'", 'blob:'])
-  assert.deepEqual(directives.get('style-src'), ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'])
-  assert.deepEqual(directives.get('font-src'), ["'self'", 'https://fonts.gstatic.com'])
+  assert.deepEqual(directives.get('style-src'), ["'self'", "'unsafe-inline'"])
+  assert.deepEqual(directives.get('font-src'), ["'self'"])
+  assert.doesNotMatch(csp as string, /https?:|fonts\.googleapis\.com|fonts\.gstatic\.com/i)
+  // Reject host sources without a scheme as well, in every directive.
+  for (const [name, sources] of directives) {
+    for (const source of sources) {
+      assert.ok(["'self'", "'none'", "'unsafe-inline'", 'blob:'].includes(source), `${name}: unexpected CSP source ${source}`)
+    }
+  }
   for (const name of ['object-src', 'base-uri', 'frame-ancestors', 'frame-src']) {
     assert.deepEqual(directives.get(name), ["'none'"], name)
   }
