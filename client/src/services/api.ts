@@ -384,12 +384,23 @@ export interface ProviderDiscoveryInput {
 }
 
 export interface SemanticIndexStatus {
-  state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'failed'
+  state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'error'
   chunkCount: number
   modules: string[]
   model: string | null
   updatedAt: number | null
   lastError: string | null
+  lastErrorAt: number | null
+  staleReason: 'embedding provider changed' | 'library changed' | null
+  nextManualRebuildAt: number | null
+  job: {
+    processed: number
+    planned: number
+    percent: number
+    restarted: boolean
+    retries: number
+    startedAt: number
+  } | null
 }
 
 export type ChatMessageStatus = 'streaming' | 'completed' | 'interrupted' | 'failed'
@@ -564,6 +575,7 @@ export interface ApiErrorBody {
   error?: string
   message?: string
   code?: string
+  nextAllowedAt?: number
 }
 
 export class ApiError extends Error {
@@ -728,29 +740,12 @@ export const api = {
     return (await getJson<{ index: SemanticIndexStatus }>('/api/semantic-index')).index
   },
 
-  async rebuildSemanticIndex(
-    onProgress: (progress: { module: string; processed: number; batchSize: number }) => void,
-    signal?: AbortSignal
-  ): Promise<SemanticIndexStatus> {
-    const response = await request('/api/semantic-index/rebuild', { method: 'POST', signal })
-    if (!response.ok) {
-      throw new ApiError(response.status, (await response.json().catch(() => ({}))) as ApiErrorBody)
-    }
-    let status: SemanticIndexStatus | null = null
-    await consumeSseEvents(response, (event, data) => {
-      if (
-        event === 'progress'
-        && typeof data.module === 'string'
-        && typeof data.processed === 'number'
-        && typeof data.batchSize === 'number'
-      ) {
-        onProgress({ module: data.module, processed: data.processed, batchSize: data.batchSize })
-      } else if (event === 'done') {
-        status = data as unknown as SemanticIndexStatus
-      }
-    })
-    if (!status) throw new Error('Index rebuild ended without a final status')
-    return status
+  async rebuildSemanticIndex(): Promise<SemanticIndexStatus> {
+    return (await requestJson<{ index: SemanticIndexStatus }>('/api/semantic-index/rebuild', { method: 'POST' })).index
+  },
+
+  async cancelSemanticIndexRebuild(): Promise<SemanticIndexStatus> {
+    return (await requestJson<{ index: SemanticIndexStatus }>('/api/semantic-index/cancel', { method: 'POST' })).index
   },
 
   async notes(): Promise<Note[]> {

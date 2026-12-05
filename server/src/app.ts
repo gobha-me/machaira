@@ -99,7 +99,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const ai = new AiProviderService(db, secrets)
   const chats = new ChatConversationService(db)
   const embeddingProviders = new EmbeddingProviderService(db, secrets, defaults.embeddings)
-  const semanticIndex = new SemanticIndexService(db, embeddingProviders)
+  const semanticIndex = new SemanticIndexService(db, embeddingProviders, undefined, { logError: (error) => app.log.error(error) })
   const crossReferences = (options.registerFeatureRoutes ?? true)
     ? new CrossReferenceService(options.databasePath === ':memory:' ? ':memory:' : join(dirname(options.databasePath), 'cross-references.sqlite'))
     : undefined
@@ -109,7 +109,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const providerDiscovery = new ProviderDiscoveryService(db, secrets)
   const deploymentProviders = new DeploymentProviderService(defaults)
 
+  semanticIndex.startInterruptedJobs()
   app.addHook('onClose', async () => {
+    await semanticIndex.stop()
     crossReferences?.db.close()
     db.close()
   })

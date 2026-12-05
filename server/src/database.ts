@@ -3,7 +3,7 @@ import * as sqliteVec from 'sqlite-vec'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 13
+const SCHEMA_VERSION = 14
 
 export type MachairaDatabase = Database.Database
 
@@ -332,6 +332,25 @@ export function openDatabase(filename: string): MachairaDatabase {
       `)
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(13, Date.now())
+    })()
+  }
+
+  if (current.version < 14) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE semantic_index_runs ADD COLUMN planned INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE semantic_index_runs ADD COLUMN restarted INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE semantic_index_runs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE semantic_index_runs ADD COLUMN trigger TEXT CHECK (trigger IN ('manual', 'restart'));
+        CREATE TABLE semantic_manual_starts (
+          run_id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          started_at INTEGER NOT NULL
+        );
+        CREATE INDEX semantic_manual_starts_by_user ON semantic_manual_starts(user_id, started_at);
+      `)
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(14, Date.now())
     })()
   }
 
