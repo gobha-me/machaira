@@ -655,6 +655,17 @@ export class SemanticIndexService {
     `).get(userId) as RunRow | undefined ?? null
   }
 
+  private failOrphanedRun(run: RunRow): void {
+    this.db.transaction(() => {
+      this.cleanupVectors(run.id, run.dimension)
+      this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(run.id)
+      this.db.prepare(`
+        UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?
+        WHERE id = ?
+      `).run(Date.now(), 'Index rebuild stopped unexpectedly', run.id)
+    })()
+  }
+
   private nextManualRebuildAt(userId: string, now = Date.now()): number | null {
     const starts = this.db.prepare(`
       SELECT started_at FROM semantic_manual_starts WHERE user_id = ? AND started_at > ?
@@ -703,9 +714,13 @@ export class SemanticIndexService {
   }
 
   async rebuild(userId: string): Promise<SemanticIndexStatus> {
-    if (this.starting.has(userId) || this.buildingRun(userId)) {
+    const run = this.buildingRun(userId)
+    if (this.starting.has(userId) || this.jobs.has(userId) || (run && this.stopping)) {
       throw new SemanticStateError('An index rebuild is already running')
     }
+    // A building row without a live job or a start in flight is orphaned.
+    // Preserve interrupted runs during shutdown for restart instead.
+    if (run) this.failOrphanedRun(run)
     const nextAllowedAt = this.nextManualRebuildAt(userId)
     if (nextAllowedAt !== null) throw new SemanticRebuildLimitError(nextAllowedAt)
     this.starting.add(userId)
@@ -736,9 +751,16 @@ export class SemanticIndexService {
 
   async cancel(userId: string): Promise<SemanticIndexStatus> {
     const job = this.jobs.get(userId)
-    if (!job || !this.buildingRun(userId)) throw new SemanticStateError('No index rebuild is running')
-    job.controller.abort()
-    await job.done
+    const run = this.buildingRun(userId)
+    if (!run || (!job && (this.starting.has(userId) || this.stopping))) {
+      throw new SemanticStateError('No index rebuild is running')
+    }
+    if (job) {
+      job.controller.abort()
+      await job.done
+    } else {
+      this.failOrphanedRun(run)
+    }
     return this.status(userId)
   }
 
