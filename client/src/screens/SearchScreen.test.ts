@@ -214,7 +214,7 @@ describe('search request ownership and scopes', () => {
     expect(wrapper.get('[role="status"] button').text()).toBe('Settings → Semantic search')
   })
 
-  it('keeps meaning search enabled after a failed rebuild and explains that it uses the old index', async () => {
+  it('keeps meaning search enabled after a failed rebuild and shows the Ready failure status', async () => {
     const semantic = useSemanticIndex()
     semantic.status.lastError = 'Embedding request failed after 3 attempts at batch size 1'
     const meaning = vi.spyOn(api, 'semanticSearch').mockResolvedValue([{ ...hit('Previous index result'), distance: 0 }])
@@ -240,7 +240,8 @@ describe('search request ownership and scopes', () => {
     semantic.status.lastError = 'provider offline'
     await flushPromises()
     expect(wrapper.get('[role="status"]').text()).toContain('Error: provider offline')
-    expect(wrapper.get('[role="status"]').text()).not.toContain('still uses the old index')
+    expect(wrapper.get('[role="status"]').text()).not.toContain('The previous index is still in use')
+    expect(wrapper.get('[role="status"]').text()).not.toMatch(/\bReady\b/)
     expect(wrapper.findAll('button.mode')[1].attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('provider offline')
   })
