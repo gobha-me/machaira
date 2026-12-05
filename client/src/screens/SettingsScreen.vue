@@ -254,6 +254,7 @@ const sttReadyToSave = computed(() => sttOrderValid.value
   && cloudSttKeyReady.value)
 
 onMounted(async () => {
+  if (auth.user) void semanticIndex.load().catch(() => undefined)
   if (ui.settingsSection === 'semantic-search') {
     semanticSection.value?.scrollIntoView?.({ block: 'start' })
     ui.settingsSection = null
@@ -788,12 +789,17 @@ async function rebuildSemanticIndex(): Promise<void> {
   embeddingMessage.value = ''
   try {
     await semanticIndex.rebuild()
-    const batch = semanticIndex.effectiveBatchSize
-      ? ` · batches up to ${semanticIndex.effectiveBatchSize}`
-      : ''
-    embeddingMessage.value = `Indexed ${semanticIndex.status.chunkCount.toLocaleString()} verses${batch}`
+    embeddingMessage.value = 'Index rebuild started. You can leave this screen while it runs.'
   } catch (error) {
     embeddingMessage.value = `Rebuild failed: ${(error as Error).message}`
+  }
+}
+async function cancelSemanticIndex(): Promise<void> {
+  embeddingMessage.value = ''
+  try {
+    await semanticIndex.cancel()
+  } catch (error) {
+    embeddingMessage.value = (error as Error).message
   }
 }
 </script>
@@ -2019,7 +2025,7 @@ async function rebuildSemanticIndex(): Promise<void> {
         tabindex="-1"
       >
         Semantic search
-        <span class="soon">{{ semanticIndex.status.state }}</span>
+        <span class="soon">{{ semanticIndex.statusLabel }}</span>
       </div>
       <div class="card">
         <div
@@ -2050,26 +2056,36 @@ async function rebuildSemanticIndex(): Promise<void> {
             Use provider
           </button>
         </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <div class="row-title">
-              Vector index
-            </div>
-            <div class="row-sub">
-              {{ semanticIndex.statusText }}
-              <template v-if="semanticIndex.status.model">
-                · {{ semanticIndex.status.model }}
-              </template>
-            </div>
+        <div class="row bordered semantic-job">
+          <div class="row-title">
+            Vector index
           </div>
-          <div class="spacer" />
-          <button
-            class="pill action hover-line"
-            :disabled="semanticIndex.building || !semanticIndex.provider"
-            @click="rebuildSemanticIndex"
-          >
-            {{ semanticIndex.building ? 'Rebuilding…' : semanticIndex.status.chunkCount ? 'Rebuild' : 'Build index' }}
-          </button>
+          <div class="semantic-job-actions">
+            <button
+              class="pill action hover-line"
+              type="button"
+              :disabled="semanticIndex.building || semanticIndex.pending || !semanticIndex.provider"
+              @click="rebuildSemanticIndex"
+            >
+              {{ semanticIndex.status.chunkCount ? 'Rebuild' : 'Build index' }}
+            </button>
+            <button
+              v-if="semanticIndex.building"
+              class="pill action"
+              type="button"
+              :disabled="semanticIndex.pending"
+              @click="cancelSemanticIndex"
+            >
+              Cancel
+            </button>
+          </div>
+          <div class="row-sub semantic-job-status">
+            <span>{{ semanticIndex.statusText }}</span>
+            <span
+              class="semantic-live"
+              aria-live="polite"
+            >{{ semanticIndex.announcedStatus }}</span>
+          </div>
         </div>
         <div class="row bordered">
           <div class="row-text">
@@ -2299,6 +2315,38 @@ h1 {
   font-size: 34px;
   margin: 0 0 36px;
 }
+.semantic-job {
+  flex-wrap: wrap;
+}
+.semantic-job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+.semantic-job-actions button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.semantic-job-actions button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.semantic-job-status {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.semantic-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#semantic-search { overflow-wrap: anywhere; }
 .section-label {
   font-size: 11px;
   letter-spacing: 0.18em;

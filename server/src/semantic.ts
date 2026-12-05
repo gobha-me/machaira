@@ -29,12 +29,23 @@ export interface EmbeddingProviderConfig {
 }
 
 export interface SemanticIndexStatus {
-  state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'failed'
+  state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'error'
   chunkCount: number
   modules: string[]
   model: string | null
   updatedAt: number | null
   lastError: string | null
+  lastErrorAt: number | null
+  staleReason: 'embedding provider changed' | 'library changed' | null
+  nextManualRebuildAt: number | null
+  job: {
+    processed: number
+    planned: number
+    percent: number
+    restarted: boolean
+    retries: number
+    startedAt: number
+  } | null
 }
 
 export interface SemanticScriptureHit {
@@ -90,6 +101,10 @@ interface RunRow {
   created_at: number
   completed_at: number | null
   error: string | null
+  planned: number
+  restarted: number
+  retries: number
+  trigger: 'manual' | 'restart' | null
 }
 
 export interface SemanticSources {
@@ -115,21 +130,27 @@ const PROVIDER_KINDS = new Set<EmbeddingProviderKind>(['openai-compatible', 'loc
 const DEFAULT_REBUILD_BATCH_SIZE = 32
 const MAX_EMBEDDING_BATCH_SIZE = 64
 const MAX_DIMENSION = 8192
-const EMBEDDING_RETRIES = 2
-const EMBEDDING_RETRY_DELAY_MS = 500
+const REBUILD_BACKOFF_MS = [2000, 8000, 30_000]
+const MANUAL_REBUILD_WINDOW_MS = 60 * 60 * 1000
 const MAX_EMBEDDING_RETRY_DELAY_MS = 30_000
 const CANONICAL_BOOKS = [...new Set(bookReferenceNames().map(bookCode)
   .filter((code): code is string => code !== null && !isDeuterocanonicalBook(code)))]
 
 export class SemanticInputError extends Error {}
 export class SemanticStateError extends Error {}
+export class SemanticRebuildLimitError extends Error {
+  constructor(readonly nextAllowedAt: number) {
+    super('Manual rebuild limit reached')
+  }
+}
 export class EmbeddingProviderError extends Error {
   constructor(
     message: string,
     readonly status?: number,
     readonly responseBody?: string,
     readonly timedOut = false,
-    readonly retryAfterMs?: number
+    readonly retryAfterMs?: number,
+    readonly networkError = false
   ) {
     super(message)
     this.name = 'EmbeddingProviderError'
@@ -376,7 +397,7 @@ export async function requestEmbeddings(
     if (signal?.aborted) throw new EmbeddingProviderError('Embedding request was cancelled')
     if (timeout.aborted) throw new EmbeddingProviderError('Embedding request timed out', undefined, undefined, true)
     if (error instanceof EmbeddingProviderError) throw error
-    throw new EmbeddingProviderError(`Could not reach embedding provider: ${(error as Error).message}`)
+    throw new EmbeddingProviderError(`Could not reach embedding provider: ${(error as Error).message}`, undefined, undefined, false, undefined, true)
   }
 
   if (!response.ok) {
@@ -443,29 +464,31 @@ function embeddingRetryAfterMs(header: string | null): number | undefined {
 
 function isTransientEmbeddingError(error: unknown): error is EmbeddingProviderError {
   return error instanceof EmbeddingProviderError && (
-    error.timedOut || error.status === 429 || (error.status !== undefined && error.status >= 500 && error.status <= 599)
+    error.networkError || error.timedOut || error.status === 408 || error.status === 429 || (error.status !== undefined && error.status >= 500 && error.status <= 599)
   )
+}
+
+interface RetryOptions {
+  backoffMs: readonly number[]
+  onRetry(): void
 }
 
 async function requestEmbeddingsWithRetries(
   credentials: { config: EmbeddingProviderConfig; apiKey: string | null },
   inputs: string[],
-  signal?: AbortSignal
+  signal: AbortSignal,
+  retry: RetryOptions
 ): Promise<number[][]> {
   for (let attempt = 0; ; attempt += 1) {
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     try {
       return await requestEmbeddings(credentials, inputs, signal)
     } catch (error) {
-      if (signal?.aborted || !isTransientEmbeddingError(error)) throw error
-      if (attempt === EMBEDDING_RETRIES) {
-        throw new EmbeddingProviderError(
-          `Embedding request failed after ${attempt + 1} attempts at batch size ${inputs.length} (retry limit reached): ${error.message}`,
-          error.status, error.responseBody, error.timedOut, error.retryAfterMs
-        )
-      }
-      const backoff = EMBEDDING_RETRY_DELAY_MS * 2 ** attempt
+      if (signal.aborted || !isTransientEmbeddingError(error) || attempt === 3) throw error
+      const backoff = retry.backoffMs[attempt] ?? REBUILD_BACKOFF_MS[attempt]
       await timers.setTimeout(Math.max(backoff, error.retryAfterMs ?? 0), undefined, { signal })
+      signal.throwIfAborted()
+      retry.onRetry()
     }
   }
 }
@@ -496,19 +519,20 @@ function reportedBatchLimit(error: EmbeddingProviderError, attempted: number): n
 async function requestEmbeddingsAdaptive(
   credentials: { config: EmbeddingProviderConfig; apiKey: string | null },
   inputs: string[],
-  signal?: AbortSignal
+  signal: AbortSignal,
+  retry: RetryOptions
 ): Promise<AdaptiveEmbeddingResult> {
   try {
-    return { vectors: await requestEmbeddingsWithRetries(credentials, inputs, signal), reducedBatchSize: null }
+    return { vectors: await requestEmbeddingsWithRetries(credentials, inputs, signal, retry), reducedBatchSize: null }
   } catch (error) {
     if (!(error instanceof EmbeddingProviderError) || (!error.timedOut && !isBatchLimitError(error))
       || inputs.length === 1 || signal?.aborted) throw error
 
     // Only timeouts and explicit batch limits suggest smaller batches can help.
     // A permanently timing-out batch of size n takes at most
-    // (EMBEDDING_RETRIES + 1) * (floor(log2(n)) + 1) requests: each level halves
+    // 4 * (floor(log2(n)) + 1) requests: each level halves
     // with floor, and the first failing sub-batch throws before any sibling runs.
-    // For n = 8: three attempts each at 8, 4, 2, 1 = 12 requests, not a full tree.
+    // For n = 8: four attempts each at 8, 4, 2, 1 = 16 requests, not a full tree.
     const chunkSize = (isBatchLimitError(error) ? reportedBatchLimit(error, inputs.length) : null)
       ?? Math.max(1, Math.floor(inputs.length / 2))
     const vectors: number[][] = []
@@ -518,7 +542,8 @@ async function requestEmbeddingsAdaptive(
       const result = await requestEmbeddingsAdaptive(
         credentials,
         batch,
-        signal
+        signal,
+        retry
       )
       start += batch.length
       vectors.push(...result.vectors)
@@ -534,25 +559,54 @@ async function requestEmbeddingsAdaptive(
   }
 }
 
+export interface SemanticIndexOptions {
+  retryBackoffMs?: readonly number[]
+  logError?: (error: unknown) => void
+}
+
 export class SemanticIndexService {
-  private readonly building = new Set<string>()
+  private readonly jobs = new Map<string, { controller: AbortController; done: Promise<void> }>()
+  private readonly starting = new Set<string>()
+  private stopping = false
 
   constructor(
     private readonly db: MachairaDatabase,
     private readonly providers: EmbeddingProviderService,
-    private readonly sources: SemanticSources = DEFAULT_SOURCES
-  ) {
+    private readonly sources: SemanticSources = DEFAULT_SOURCES,
+    private readonly options: SemanticIndexOptions = {}
+  ) {}
+
+  startInterruptedJobs(): void {
     const interrupted = this.db.prepare(`
       SELECT * FROM semantic_index_runs WHERE status = 'building'
     `).all() as RunRow[]
     for (const run of interrupted) {
-      this.cleanupVectors(run.id, run.dimension)
-      this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(run.id)
-      this.db.prepare(`
-        UPDATE semantic_index_runs
-        SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?
-        WHERE id = ?
-      `).run(Date.now(), 'Index rebuild was interrupted by a server restart', run.id)
+      if (this.jobs.has(run.user_id)) continue
+      this.db.transaction(() => {
+        this.cleanupVectors(run.id, run.dimension)
+        this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(run.id)
+        this.db.prepare(`
+          UPDATE semantic_index_runs SET chunk_count = 0, dimension = NULL, planned = 0,
+            retries = 0, restarted = 1, trigger = 'restart', created_at = ?
+          WHERE id = ?
+        `).run(Date.now(), run.id)
+      })()
+      this.launch(run.user_id, run.id)
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true
+    for (const job of this.jobs.values()) job.controller.abort()
+    await Promise.all([...this.jobs.values()].map((job) => job.done))
+  }
+
+  private logError(error: unknown): void {
+    try {
+      if (this.options.logError) this.options.logError(error)
+      else console.error('Semantic index background job:', error)
+    } catch {
+      // Logging must never cause a detached job to reject.
     }
   }
 
@@ -594,86 +648,180 @@ export class SemanticIndexService {
       .sort((left, right) => left.name.localeCompare(right.name))
   }
 
-  async status(userId: string): Promise<SemanticIndexStatus> {
-    return this.readStatus(userId, true)
+  private buildingRun(userId: string): RunRow | null {
+    return this.db.prepare(`
+      SELECT * FROM semantic_index_runs WHERE user_id = ? AND status = 'building'
+      ORDER BY created_at DESC, rowid DESC LIMIT 1
+    `).get(userId) as RunRow | undefined ?? null
   }
 
-  private async readStatus(userId: string, checkBuilding: boolean): Promise<SemanticIndexStatus> {
+  private nextManualRebuildAt(userId: string, now = Date.now()): number | null {
+    const starts = this.db.prepare(`
+      SELECT started_at FROM semantic_manual_starts WHERE user_id = ? AND started_at > ?
+      ORDER BY started_at DESC LIMIT 2
+    `).all(userId, now - MANUAL_REBUILD_WINDOW_MS) as { started_at: number }[]
+    return starts.length === 2 ? starts[1].started_at + MANUAL_REBUILD_WINDOW_MS : null
+  }
+
+  private statusFromRows(userId: string, modules?: RepoModuleInfo[]): SemanticIndexStatus {
     const provider = this.providers.get(userId)
-    if (!provider) {
-      const latest = this.latestRun(userId)
-      return {
-        state: 'unconfigured', chunkCount: 0, modules: [], model: null, updatedAt: null,
-        lastError: latest?.status === 'failed' ? latest.error : null
-      }
-    }
-    const modules = await this.eligibleModules(userId)
     const active = this.activeRun(userId)
-    const latest = this.latestRun(userId)
-    const stale = active !== null && (
-      active.provider_signature !== providerSignature(provider)
-      || active.module_signature !== moduleSignature(modules)
-    )
-    const state = checkBuilding && this.building.has(userId)
-      ? 'building'
-      : active
-        ? stale ? 'stale' : 'ready'
-        : latest?.status === 'failed' ? 'failed' : 'empty'
+    const running = this.buildingRun(userId)
+    const latest = this.latestFinishedRun(userId)
+    const failure = latest?.status === 'failed' ? latest : null
+    const staleReason = active && provider
+      ? active.provider_signature !== providerSignature(provider)
+        ? 'embedding provider changed'
+        : active.module_signature !== (modules ? moduleSignature(modules) : running?.module_signature ?? active.module_signature)
+          ? 'library changed' : null
+      : null
     return {
-      state,
-      chunkCount: active?.chunk_count ?? 0,
-      modules: active ? this.runModules(active.id) : [],
-      model: active ? provider.model : null,
-      updatedAt: active?.completed_at ?? null,
-      lastError: latest?.status === 'failed' ? latest.error : null
+      state: running ? 'building' : !provider ? 'unconfigured' : active
+        ? staleReason ? 'stale' : 'ready' : failure ? 'error' : 'empty',
+      chunkCount: provider ? active?.chunk_count ?? 0 : 0,
+      modules: provider && active ? this.runModules(active.id) : [],
+      model: provider && active ? provider.model : null,
+      updatedAt: provider ? active?.completed_at ?? null : null,
+      lastError: failure?.error ?? null,
+      lastErrorAt: failure?.completed_at ?? null,
+      staleReason,
+      nextManualRebuildAt: this.nextManualRebuildAt(userId),
+      job: running ? {
+        processed: running.chunk_count,
+        planned: running.planned,
+        percent: running.planned ? Math.floor(running.chunk_count / running.planned * 100) : 0,
+        restarted: running.restarted === 1,
+        retries: running.retries,
+        startedAt: running.created_at
+      } : null
     }
   }
 
-  async rebuild(
-    userId: string,
-    onProgress: (progress: { module: string; processed: number; batchSize: number }) => void,
-    signal?: AbortSignal
-  ): Promise<SemanticIndexStatus> {
-    if (this.building.has(userId)) throw new SemanticStateError('An index rebuild is already running')
-    this.building.add(userId)
-    try {
-      return await this.performRebuild(userId, onProgress, signal)
-    } finally {
-      this.building.delete(userId)
+  async status(userId: string): Promise<SemanticIndexStatus> {
+    if (this.buildingRun(userId) || !this.providers.get(userId)) return this.statusFromRows(userId)
+    return this.statusFromRows(userId, await this.eligibleModules(userId))
+  }
+
+  async rebuild(userId: string): Promise<SemanticIndexStatus> {
+    if (this.starting.has(userId) || this.buildingRun(userId)) {
+      throw new SemanticStateError('An index rebuild is already running')
     }
+    const nextAllowedAt = this.nextManualRebuildAt(userId)
+    if (nextAllowedAt !== null) throw new SemanticRebuildLimitError(nextAllowedAt)
+    this.starting.add(userId)
+    try {
+      const credentials = this.providers.credentials(userId)
+      const modules = await this.eligibleModules(userId)
+      if (modules.length === 0) throw new SemanticStateError('Install a public-domain corpus or enable an installed module for AI processing first')
+      if (this.stopping) throw new SemanticStateError('The server is shutting down')
+      const runId = randomUUID()
+      const now = Date.now()
+      this.db.transaction(() => {
+        this.db.prepare(`
+          INSERT INTO semantic_index_runs
+            (id, user_id, provider_signature, module_signature, status, created_at, trigger)
+          VALUES (?, ?, ?, ?, 'building', ?, 'manual')
+        `).run(runId, userId, providerSignature(credentials.config), moduleSignature(modules), now)
+        this.db.prepare('DELETE FROM semantic_manual_starts WHERE user_id = ? AND started_at <= ?')
+          .run(userId, now - MANUAL_REBUILD_WINDOW_MS)
+        this.db.prepare('INSERT INTO semantic_manual_starts (run_id, user_id, started_at) VALUES (?, ?, ?)')
+          .run(runId, userId, now)
+      })()
+      this.launch(userId, runId, { credentials, modules })
+      return this.statusFromRows(userId, modules)
+    } finally {
+      this.starting.delete(userId)
+    }
+  }
+
+  async cancel(userId: string): Promise<SemanticIndexStatus> {
+    const job = this.jobs.get(userId)
+    if (!job || !this.buildingRun(userId)) throw new SemanticStateError('No index rebuild is running')
+    job.controller.abort()
+    await job.done
+    return this.status(userId)
+  }
+
+  private launch(
+    userId: string,
+    runId: string,
+    setup?: { credentials: ReturnType<EmbeddingProviderService['credentials']>; modules: RepoModuleInfo[] }
+  ): void {
+    const controller = new AbortController()
+    const done = Promise.resolve().then(() => this.performRebuild(userId, runId, controller.signal, setup))
+      .catch((error: unknown) => this.logError(error))
+      .finally(() => {
+        if (this.jobs.get(userId)?.controller === controller) this.jobs.delete(userId)
+      })
+      .then(() => undefined)
+    this.jobs.set(userId, { controller, done })
   }
 
   private async performRebuild(
     userId: string,
-    onProgress: (progress: { module: string; processed: number; batchSize: number }) => void,
-    signal?: AbortSignal
-  ): Promise<SemanticIndexStatus> {
-    signal?.throwIfAborted()
-    const credentials = this.providers.credentials(userId)
-    const modules = await this.eligibleModules(userId)
-    if (modules.length === 0) throw new SemanticStateError('Install a public-domain corpus or enable an installed module for AI processing first')
-
-    const runId = randomUUID()
+    runId: string,
+    signal: AbortSignal,
+    setup?: { credentials: ReturnType<EmbeddingProviderService['credentials']>; modules: RepoModuleInfo[] }
+  ): Promise<void> {
     let dimension: number | null = null
-    let processed = 0
-    let effectiveBatchSize = credentials.config.batchSize
-    this.db.prepare(`
-      INSERT INTO semantic_index_runs
-        (id, user_id, provider_signature, module_signature, status, created_at)
-      VALUES (?, ?, ?, ?, 'building', ?)
-    `).run(runId, userId, providerSignature(credentials.config), moduleSignature(modules), Date.now())
-
+    let previous: RunRow | null
     try {
+      signal.throwIfAborted()
+      const credentials = setup?.credentials ?? this.providers.credentials(userId)
+      const modules = setup?.modules ?? await this.eligibleModules(userId)
+      if (modules.length === 0) throw new SemanticStateError('Install a public-domain corpus or enable an installed module for AI processing first')
+      this.db.prepare('UPDATE semantic_index_runs SET provider_signature = ?, module_signature = ? WHERE id = ?')
+        .run(providerSignature(credentials.config), moduleSignature(modules), runId)
+
+      // Stage the exact corpus once so the denominator and embedded content agree.
+      const chunks: CorpusChunk[][] = []
+      let planned = 0
       for (const module of modules) {
+        signal.throwIfAborted()
         const pending: CorpusChunk[] = []
-        const flush = async () => {
-          if (pending.length === 0) return
-          if (signal?.aborted) throw new EmbeddingProviderError('Index rebuild was cancelled')
-          const batch = pending.splice(0, effectiveBatchSize)
+        if (module.kind === 'general-book') {
+          const entries = await this.sources.generalBookEntries?.(module.name) ?? []
+          signal.throwIfAborted()
+          let ordinal = 0
+          for (const entry of entries) {
+            if (!entry.content) continue
+            ordinal += 1
+            pending.push({ kind: 'general-book', module: module.name, book: entry.key, bookName: entry.title, chapter: 0, verse: ordinal, content: entry.content, locator: entry.key })
+          }
+        } else {
+          for (const book of await this.sources.books(module.name)) {
+            for (let chapter = 1; chapter <= book.chapters; chapter += 1) {
+              signal.throwIfAborted()
+              for (const verse of await this.sources.chapter(module.name, book.code, chapter)) {
+                pending.push({ ...verse, kind: 'scripture', locator: `${verse.book}.${verse.chapter}.${verse.verse}` })
+              }
+            }
+          }
+        }
+        planned += pending.length
+        chunks.push(pending)
+      }
+      signal.throwIfAborted()
+      this.db.prepare('UPDATE semantic_index_runs SET planned = ? WHERE id = ?').run(planned, runId)
+      if (planned === 0) throw new SemanticStateError('Installed modules contained no indexable text')
+
+      let processed = 0
+      let effectiveBatchSize = credentials.config.batchSize
+      const retry: RetryOptions = {
+        backoffMs: this.options.retryBackoffMs ?? REBUILD_BACKOFF_MS,
+        onRetry: () => {
+          this.db.prepare('UPDATE semantic_index_runs SET retries = retries + 1 WHERE id = ?').run(runId)
+        }
+      }
+      for (const pending of chunks) {
+        for (let start = 0; start < pending.length;) {
+          signal.throwIfAborted()
+          const batch = pending.slice(start, start + effectiveBatchSize)
           const result = await requestEmbeddingsAdaptive(credentials, batch.map((chunk) =>
             chunk.kind === 'scripture'
               ? `${chunk.bookName} ${chunk.chapter}:${chunk.verse}\n${chunk.content}`
-              : `${chunk.bookName}\n${chunk.content}`), signal)
+              : `${chunk.bookName}\n${chunk.content}`), signal, retry)
+          signal.throwIfAborted()
           if (result.reducedBatchSize !== null) {
             effectiveBatchSize = Math.min(effectiveBatchSize, result.reducedBatchSize)
           }
@@ -682,8 +830,7 @@ export class SemanticIndexService {
           if (dimension === null) {
             dimension = batchDimension
             ensureVectorTable(this.db, dimension)
-            this.db.prepare('UPDATE semantic_index_runs SET dimension = ? WHERE id = ?')
-              .run(dimension, runId)
+            this.db.prepare('UPDATE semantic_index_runs SET dimension = ? WHERE id = ?').run(dimension, runId)
           } else if (batchDimension !== dimension) {
             throw new EmbeddingProviderError('Embedding dimension changed during rebuild')
           }
@@ -710,41 +857,18 @@ export class SemanticIndexService {
                 verse.module
               )
             }
+            processed += batch.length
+            this.db.prepare('UPDATE semantic_index_runs SET chunk_count = ? WHERE id = ?').run(processed, runId)
           })()
-          processed += batch.length
-          this.db.prepare('UPDATE semantic_index_runs SET chunk_count = ? WHERE id = ?')
-            .run(processed, runId)
-          onProgress({ module: module.name, processed, batchSize: effectiveBatchSize })
+          start += batch.length
         }
-
-        if (module.kind === 'general-book') {
-          const entries = await this.sources.generalBookEntries?.(module.name) ?? []
-          let ordinal = 0
-          for (const entry of entries) {
-            if (!entry.content) continue
-            ordinal += 1
-            pending.push({ kind: 'general-book', module: module.name, book: entry.key, bookName: entry.title, chapter: 0, verse: ordinal, content: entry.content, locator: entry.key })
-            if (pending.length === effectiveBatchSize) await flush()
-          }
-        } else {
-          for (const book of await this.sources.books(module.name)) {
-            for (let chapter = 1; chapter <= book.chapters; chapter += 1) {
-              for (const verse of await this.sources.chapter(module.name, book.code, chapter)) {
-                pending.push({ ...verse, kind: 'scripture', locator: `${verse.book}.${verse.chapter}.${verse.verse}` })
-                if (pending.length === effectiveBatchSize) await flush()
-              }
-            }
-          }
-        }
-        while (pending.length > 0) await flush()
       }
-      if (processed === 0 || dimension === null) throw new SemanticStateError('Installed modules contained no indexable text')
 
-      const previous = this.activeRun(userId)
+      signal.throwIfAborted()
+      previous = this.activeRun(userId)
       this.db.transaction(() => {
         this.db.prepare(`
-          UPDATE semantic_index_runs
-          SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL
+          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL
           WHERE id = ?
         `).run(processed, Date.now(), runId)
         this.db.prepare(`
@@ -752,17 +876,32 @@ export class SemanticIndexService {
           ON CONFLICT(user_id) DO UPDATE SET run_id = excluded.run_id
         `).run(userId, runId)
       })()
-      if (previous && previous.id !== runId) this.removeRun(previous)
-      return await this.readStatus(userId, false)
     } catch (error) {
-      this.cleanupVectors(runId, dimension)
-      this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(runId)
-      this.db.prepare(`
-        UPDATE semantic_index_runs
-        SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?
-        WHERE id = ?
-      `).run(Date.now(), (error as Error).message.slice(0, 2000), runId)
-      throw error
+      // Shutdown leaves the durable row building; the next boot starts it afresh.
+      if (this.stopping) return
+      const message = signal.aborted
+        ? this.activeRun(userId)
+          ? 'Cancelled. The previous index is still in use.'
+          : 'Cancelled. No index has been built yet.'
+        : (error as Error).message
+      this.db.transaction(() => {
+        this.cleanupVectors(runId, dimension)
+        this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(runId)
+        this.db.prepare(`
+          UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?
+          WHERE id = ?
+        `).run(Date.now(), message.slice(0, 2000), runId)
+      })()
+      return
+    }
+
+    // Promotion is the commit point. Neither cleanup nor a status failure can
+    // roll back a published run or reach the staged-run failure handler above.
+    try {
+      if (previous && previous.id !== runId) this.removeRun(previous)
+      await this.status(userId)
+    } catch (error) {
+      this.logError(error)
     }
   }
 
@@ -784,6 +923,7 @@ export class SemanticIndexService {
       throw new SemanticInputError('Result limit must be between 1 and 100')
     }
 
+    if (this.buildingRun(userId)) throw new SemanticStateError('The semantic index is building; wait until it is ready')
     const credentials = this.providers.credentials(userId)
     const installed = await this.eligibleModules(userId)
     const active = this.activeRun(userId)
@@ -1013,9 +1153,9 @@ export class SemanticIndexService {
     `).get(userId) as RunRow | undefined ?? null
   }
 
-  private latestRun(userId: string): RunRow | null {
+  private latestFinishedRun(userId: string): RunRow | null {
     return this.db.prepare(`
-      SELECT * FROM semantic_index_runs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1
+      SELECT * FROM semantic_index_runs WHERE user_id = ? AND status != 'building' ORDER BY completed_at DESC, rowid DESC LIMIT 1
     `).get(userId) as RunRow | undefined ?? null
   }
 

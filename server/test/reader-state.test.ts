@@ -152,11 +152,16 @@ it('migrates an existing v10 database without losing users and persists reader s
       DROP TABLE embedding_provider_opt_outs;
       ALTER TABLE users DROP COLUMN must_change_password;
       ALTER TABLE users DROP COLUMN setup_completed_at;
+      DROP TABLE semantic_manual_starts;
+      ALTER TABLE semantic_index_runs DROP COLUMN planned;
+      ALTER TABLE semantic_index_runs DROP COLUMN restarted;
+      ALTER TABLE semantic_index_runs DROP COLUMN retries;
+      ALTER TABLE semantic_index_runs DROP COLUMN trigger;
       DELETE FROM schema_migrations WHERE version >= 11;
     `)
     initial.close()
     const migrated = openDatabase(filename)
-    assert.equal((migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }).version, 13)
+    assert.equal((migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }).version, 14)
     migrated.prepare('INSERT INTO reading_cursors VALUES (?, ?, ?, ?, ?)').run('reader', 'WEB', 'Gen', 2, 100)
     migrated.prepare('INSERT INTO user_preferences VALUES (?, ?, ?)').run('reader', '{"theme":"ink"}', 100)
     migrated.close()
