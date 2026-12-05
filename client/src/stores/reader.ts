@@ -4,6 +4,7 @@ import { bookCode, parseReadingCursor, type ReadingCursor, type ScriptureTarget 
 import { AccountCache } from '../services/accountCache'
 import { api, type BookEntry, type ChapterPayload } from '../services/api'
 import { formatPassageRef } from '../utils/passageRef'
+import { adjacentChapter, type ChapterLocation } from '../utils/chapterNav'
 import { moduleLabel } from '../utils/moduleLabel'
 import { useLibrary } from './library'
 import { useSettings } from './settings'
@@ -111,6 +112,13 @@ export const useReader = defineStore('reader', {
     },
     bookName(): string {
       return this.currentBook?.name ?? this.book ?? ''
+    },
+    // Sequential chapter neighbours in the current translation's own book list; null at the ends.
+    previousChapter(state): ChapterLocation | null {
+      return adjacentChapter(state.books, state.book, state.chapter, -1)
+    },
+    nextChapter(state): ChapterLocation | null {
+      return adjacentChapter(state.books, state.book, state.chapter, 1)
     },
     selectionBounds(state): { lo: number; hi: number } | null {
       if (state.selectedVerse == null) return null
@@ -302,6 +310,8 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
+      // Chapter navigation needs the active translation's book list.
+      if (name !== this.moduleName) this.books = []
       this.moduleName = name
       this.error = null
       let books: BookEntry[]
@@ -352,7 +362,9 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
-      if (module !== this.moduleName) {
+      // A reference opened during a switch supersedes the pending book list request.
+      if (module !== this.moduleName || this.books.length === 0) {
+        this.books = []
         this.moduleName = module
         try {
           const books = await api.books(module)
@@ -403,6 +415,8 @@ export const useReader = defineStore('reader', {
       }
 
       const generation = ++referenceOpenGeneration
+      const moduleGeneration = moduleLoadGeneration
+      const chapterGeneration = chapterLoadGeneration
       const originBook = this.book
       const originChapter = this.chapter
       let data: ChapterPayload
@@ -413,6 +427,8 @@ export const useReader = defineStore('reader', {
       }
       if (
         generation !== referenceOpenGeneration ||
+        moduleGeneration !== moduleLoadGeneration ||
+        chapterGeneration !== chapterLoadGeneration ||
         this.activeUserId !== userId ||
         this.moduleName !== moduleName ||
         this.book !== originBook ||
@@ -442,6 +458,13 @@ export const useReader = defineStore('reader', {
       this.error = null
       this.persistPos()
       return { ok: true }
+    },
+    // Move to the previous (-1) or next (1) chapter, crossing book boundaries. No-op at the ends.
+    async stepChapter(direction: -1 | 1): Promise<boolean> {
+      const target = direction === 1 ? this.nextChapter : this.previousChapter
+      if (!target) return false
+      const result = await this.openAvailableRef({ ...target, verseStart: null, verseEnd: null })
+      return result.ok
     },
     async setChapter(n: number): Promise<void> {
       this.chapter = n

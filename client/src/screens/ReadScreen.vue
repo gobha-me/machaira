@@ -104,6 +104,48 @@ async function pickChapter(n: number) {
   stopListening()
 }
 
+// ── Sequential chapter navigation: top/bottom controls and a horizontal swipe on touch ──
+const bodyEl = ref<HTMLElement | null>(null)
+function chapterLabel(target: { book: string; chapter: number } | null): string {
+  if (!target) return ''
+  const name = reader.books.find((b) => b.code === target.book)?.name ?? target.book
+  return `${name} ${target.chapter}`
+}
+const previousChapterLabel = computed(() => chapterLabel(reader.previousChapter))
+const nextChapterLabel = computed(() => chapterLabel(reader.nextChapter))
+
+async function goChapter(direction: -1 | 1) {
+  const moved = await reader.stepChapter(direction)
+  if (moved && bodyEl.value) bodyEl.value.scrollTop = 0
+}
+
+const SWIPE_MIN_DISTANCE = 60
+const SWIPE_MAX_DURATION = 800
+let swipeStart: { x: number; y: number; time: number } | null = null
+function onSwipeStart(event: TouchEvent) {
+  swipeStart = null
+  if (event.touches.length !== 1 || menuOpen.value || toolsOpen.value || bookOpen.value || transOpen.value) return
+  const touch = event.touches[0]
+  swipeStart = { x: touch.clientX, y: touch.clientY, time: Date.now() }
+}
+function onSwipeEnd(event: TouchEvent) {
+  const start = swipeStart
+  swipeStart = null
+  if (!start || event.changedTouches.length !== 1) return
+  // A long-press or drag that selected text is a selection gesture, not a page turn.
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed) return
+  const touch = event.changedTouches[0]
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
+  if (Date.now() - start.time > SWIPE_MAX_DURATION) return
+  if (Math.abs(dx) < SWIPE_MIN_DISTANCE || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  void goChapter(dx < 0 ? 1 : -1)
+}
+function onSwipeCancel() {
+  swipeStart = null
+}
+
 async function pickModule(name: string) {
   transOpen.value = false
   await reader.setModule(name)
@@ -680,13 +722,45 @@ function menuNote() {
     </div>
 
     <!-- body -->
-    <div class="body">
+    <div
+      ref="bodyEl"
+      class="body"
+      @touchstart.passive="onSwipeStart"
+      @touchend="onSwipeEnd"
+      @touchcancel="onSwipeCancel"
+    >
       <div class="cols">
         <div
           ref="readingEl"
           class="reading"
           :style="{ maxWidth: `${settings.maxLineWidth}px` }"
         >
+          <nav
+            v-if="reader.book"
+            class="chapter-nav chapter-nav-top"
+            aria-label="Chapter navigation"
+          >
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.previousChapter"
+              :aria-label="reader.previousChapter ? `Previous chapter: ${previousChapterLabel}` : 'Previous chapter'"
+              :title="reader.previousChapter ? previousChapterLabel : 'No previous chapter'"
+              @click="goChapter(-1)"
+            >
+              ← <span class="chapter-step-label">{{ reader.previousChapter ? previousChapterLabel : 'Previous' }}</span>
+            </button>
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.nextChapter"
+              :aria-label="reader.nextChapter ? `Next chapter: ${nextChapterLabel}` : 'Next chapter'"
+              :title="reader.nextChapter ? nextChapterLabel : 'No next chapter'"
+              @click="goChapter(1)"
+            >
+              <span class="chapter-step-label">{{ reader.nextChapter ? nextChapterLabel : 'Next' }}</span> →
+            </button>
+          </nav>
           <div
             v-if="reader.loadingChapter"
             class="loading"
@@ -844,6 +918,32 @@ function menuNote() {
               </div>
             </div>
           </template>
+          <nav
+            v-if="reader.book"
+            class="chapter-nav chapter-nav-bottom"
+            aria-label="Chapter navigation"
+          >
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.previousChapter"
+              :aria-label="reader.previousChapter ? `Previous chapter: ${previousChapterLabel}` : 'Previous chapter'"
+              :title="reader.previousChapter ? previousChapterLabel : 'No previous chapter'"
+              @click="goChapter(-1)"
+            >
+              ← <span class="chapter-step-label">{{ reader.previousChapter ? previousChapterLabel : 'Previous' }}</span>
+            </button>
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.nextChapter"
+              :aria-label="reader.nextChapter ? `Next chapter: ${nextChapterLabel}` : 'Next chapter'"
+              :title="reader.nextChapter ? nextChapterLabel : 'No next chapter'"
+              @click="goChapter(1)"
+            >
+              <span class="chapter-step-label">{{ reader.nextChapter ? nextChapterLabel : 'Next' }}</span> →
+            </button>
+          </nav>
         </div>
 
         <div
@@ -1380,6 +1480,45 @@ function menuNote() {
 .reading {
   min-width: 0;
 }
+.chapter-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.chapter-nav-top {
+  margin-bottom: 28px;
+}
+.chapter-nav-bottom {
+  margin-top: 44px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.chapter-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 48%;
+  min-height: 40px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+.chapter-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chapter-step:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
 .eyebrow {
   font-size: 11px;
   letter-spacing: 0.28em;
@@ -1860,6 +1999,9 @@ h1 {
   }
   .meta {
     margin-bottom: 26px;
+  }
+  .chapter-step {
+    min-height: 44px;
   }
   .verse {
     padding: 3px 2px;
