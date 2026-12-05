@@ -140,6 +140,113 @@ describe('translation picker labels', () => {
   })
 })
 
+describe('responsive translation selector', () => {
+  const web = { ...pathologicalModule, name: 'WEB', abbreviation: 'WEB', description: 'World English Bible', installed: true }
+  const longName = { ...pathologicalModule, name: 'opaque', abbreviation: '', description: 'New American Standard Bible 1995', installed: true }
+
+  beforeEach(async () => {
+    useLibrary().modules = [web, longName]
+    useReader().moduleName = web.name
+    await flushPromises()
+  })
+
+  it('renders both label variants and names the chip independently of its responsive appearance', () => {
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('span.chip-code').text()).toBe('WEB')
+    expect(chip.get('span.chip-full-name').text()).toBe('World English Bible')
+    expect(chip.attributes('aria-label')).toBe('WEB, World English Bible')
+    expect(chip.attributes('aria-description')).toBe('Choose translation')
+    expect(chip.get('.caret').attributes('aria-hidden')).toBe('true')
+  })
+
+  it('shows NASB in the chip when the chosen translation lacks an abbreviation', async () => {
+    useReader().moduleName = longName.name
+    await flushPromises()
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('.chip-code').text()).toBe('NASB')
+    expect(chip.get('.chip-full-name').text()).toBe('New American Standard Bible 1995')
+    expect(chip.attributes('aria-label')).toBe('NASB, New American Standard Bible 1995')
+  })
+
+  it('toggles the controlled list with names matching each code and description, including missing abbreviations', async () => {
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('#reader-translation-picker').exists()).toBe(false)
+    await chip.trigger('click')
+    expect(chip.attributes('aria-expanded')).toBe('true')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items).toHaveLength(2)
+    expect(items.map(item => ({
+      name: item.attributes('aria-label'),
+      code: item.get('.trans-tag').text(),
+      fullName: item.get('.trans-name').text()
+    }))).toEqual([
+      { name: 'WEB, World English Bible', code: 'WEB', fullName: 'World English Bible' },
+      { name: 'NASB, New American Standard Bible 1995', code: 'NASB', fullName: 'New American Standard Bible 1995' }
+    ])
+    await chip.trigger('click')
+    expect(chip.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('#reader-translation-picker').exists()).toBe(false)
+  })
+
+  it('preserves exactly one DOM text space between list codes and names', async () => {
+    await wrapper.get('[aria-controls="reader-translation-picker"]').trigger('click')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items.map(item => ({
+      text: item.element.textContent,
+      name: item.attributes('aria-label')
+    }))).toEqual([
+      { text: 'WEB World English Bible', name: 'WEB, World English Bible' },
+      { text: 'NASB New American Standard Bible 1995', name: 'NASB, New American Standard Bible 1995' }
+    ])
+  })
+
+  it('disambiguates both Geneva list codes and accessible names using installed translations', async () => {
+    const first = { ...pathologicalModule, name: 'enggnv1599eb', description: '', abbreviation: '', installed: true }
+    const second = { ...pathologicalModule, name: 'Geneva1560', description: 'Geneva 1560', abbreviation: '', installed: true }
+    useLibrary().modules = [first, second]
+    useReader().moduleName = first.name
+    await flushPromises()
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('.chip-code').text()).toBe('Gen1599')
+    expect(chip.attributes('aria-label')).toBe('Gen1599, Geneva 1599')
+    await chip.trigger('click')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items).toHaveLength(2)
+    expect(items.map(item => ({
+      code: item.get('.trans-tag').text(),
+      fullName: item.get('.trans-name').text(),
+      name: item.attributes('aria-label'),
+      text: item.element.textContent
+    }))).toEqual([
+      { code: 'Gen1599', fullName: 'Geneva 1599', name: 'Gen1599, Geneva 1599', text: 'Gen1599 Geneva 1599' },
+      { code: 'Gen1560', fullName: 'Geneva 1560', name: 'Gen1560, Geneva 1560', text: 'Gen1560 Geneva 1560' }
+    ])
+    useReader().moduleName = second.name
+    await flushPromises()
+    expect(chip.get('.chip-code').text()).toBe('Gen1560')
+    expect(chip.attributes('aria-label')).toBe('Gen1560, Geneva 1560')
+  })
+
+  it('switches the two label spans using the phone media query', () => {
+    const stylesheet = document.createElement('style')
+    stylesheet.textContent = readScreenSource.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
+    document.head.append(stylesheet)
+    try {
+      const rules = [...stylesheet.sheet!.cssRules]
+      const phone = rules.find(rule => rule instanceof CSSMediaRule && rule.conditionText === '(max-width: 479.98px)') as CSSMediaRule | undefined
+      expect(phone).toBeDefined()
+      const phoneRules = [...phone!.cssRules].filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+      expect(phoneRules.find(rule => rule.selectorText === '.chip-code')?.style.display).toBe('block')
+      expect(phoneRules.find(rule => rule.selectorText === '.chip-full-name')?.style.display).toBe('none')
+      expect(rules.filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+        .find(rule => rule.selectorText === '.chip-code')?.style.display).toBe('none')
+    } finally {
+      stylesheet.remove()
+    }
+  })
+})
+
 describe('word and phrase selection actions', () => {
   it('cancels a pending tagged-word lookup for double-click selection, Escape, and navigation', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
