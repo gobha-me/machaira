@@ -74,7 +74,7 @@ beforeEach(() => {
   vi.spyOn(api, 'aiProvider').mockResolvedValue(null)
   vi.spyOn(api, 'embeddingProvider').mockResolvedValue(null)
   vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue({
-    state: 'unconfigured', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: null
+    state: 'unconfigured', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
   })
   vi.spyOn(api, 'ttsConfig').mockResolvedValue({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 })
   vi.spyOn(api, 'sttConfig').mockResolvedValue({ order: ['browser'], local: null, cloud: null })
@@ -738,7 +738,7 @@ describe('hash navigation and passage URLs', () => {
 
   it.each(['success', 'failure'] as const)('keeps Search query, scope, mode and pending %s across navigation', async (outcome) => {
     vi.mocked(api.semanticIndexStatus).mockResolvedValue({
-      state: 'ready', chunkCount: 1, modules: ['WEB'], model: 'configured-model', updatedAt: 1, lastError: null
+      state: 'ready', chunkCount: 1, modules: ['WEB'], model: 'configured-model', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
     })
     const pending = deferred<Awaited<ReturnType<typeof api.semanticSearch>>>()
     vi.spyOn(api, 'semanticSearch').mockReturnValueOnce(pending.promise)

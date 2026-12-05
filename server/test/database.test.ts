@@ -20,6 +20,11 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
         DROP TABLE embedding_provider_opt_outs;
         ALTER TABLE users DROP COLUMN must_change_password;
         ALTER TABLE users DROP COLUMN setup_completed_at;
+        DROP TABLE semantic_manual_starts;
+        ALTER TABLE semantic_index_runs DROP COLUMN planned;
+        ALTER TABLE semantic_index_runs DROP COLUMN restarted;
+        ALTER TABLE semantic_index_runs DROP COLUMN retries;
+        ALTER TABLE semantic_index_runs DROP COLUMN trigger;
         DELETE FROM schema_migrations WHERE version >= 12;
       `)
     } finally { initial.close() }
@@ -27,7 +32,7 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
     const migrated = openDatabase(filename)
     try {
       assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 11 ORDER BY version').all(), [
-        { version: 11 }, { version: 12 }, { version: 13 }
+        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }
       ])
       assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
         user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
@@ -67,6 +72,11 @@ it('does not record a failed v12 migration and can retry without losing v11 read
         DROP TABLE embedding_provider_opt_outs;
         ALTER TABLE users DROP COLUMN must_change_password;
         ALTER TABLE users DROP COLUMN setup_completed_at;
+        DROP TABLE semantic_manual_starts;
+        ALTER TABLE semantic_index_runs DROP COLUMN planned;
+        ALTER TABLE semantic_index_runs DROP COLUMN restarted;
+        ALTER TABLE semantic_index_runs DROP COLUMN retries;
+        ALTER TABLE semantic_index_runs DROP COLUMN trigger;
         DELETE FROM schema_migrations WHERE version >= 12;
         CREATE VIEW embedding_provider_opt_outs AS SELECT id AS user_id FROM users;
       `)
@@ -82,7 +92,7 @@ it('does not record a failed v12 migration and can retry without losing v11 read
 
     const retried = openDatabase(filename)
     try {
-      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 13 })
+      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 14 })
       assert.deepEqual(retried.prepare('SELECT chapter FROM reading_cursors').get(), { chapter: 2 })
       assert.deepEqual(retried.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [])
     } finally { retried.close() }
@@ -98,7 +108,12 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
     initial.exec(`
       ALTER TABLE users DROP COLUMN must_change_password;
       ALTER TABLE users DROP COLUMN setup_completed_at;
-      DELETE FROM schema_migrations WHERE version = 13;
+      DROP TABLE semantic_manual_starts;
+      ALTER TABLE semantic_index_runs DROP COLUMN planned;
+      ALTER TABLE semantic_index_runs DROP COLUMN restarted;
+      ALTER TABLE semantic_index_runs DROP COLUMN retries;
+      ALTER TABLE semantic_index_runs DROP COLUMN trigger;
+      DELETE FROM schema_migrations WHERE version >= 13;
       INSERT INTO users VALUES ('owner', 'Owner', 'owner', 'owner-hash', 'admin', NULL, 10);
       INSERT INTO users VALUES ('reader', 'Reader', 'reader', 'reader-hash', 'member', 30, 20);
       INSERT INTO reading_cursors VALUES ('reader', 'WEB', 'Gen', 2, 100);
@@ -111,7 +126,7 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
   const migrated = openDatabase(filename)
   try {
     assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 12 ORDER BY version').all(), [
-      { version: 12 }, { version: 13 }
+      { version: 12 }, { version: 13 }, { version: 14 }
     ])
     assert.deepEqual(migrated.prepare('SELECT * FROM users ORDER BY id').all(), [
       {
