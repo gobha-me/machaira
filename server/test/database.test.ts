@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import Database from 'better-sqlite3'
 import { openDatabase } from '../src/database.ts'
+import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 
 it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with foreign-key enforcement', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'provider-migration-'))
@@ -12,6 +13,7 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
   try {
     const initial = openDatabase(filename)
     try {
+      rollbackSemanticV15(initial)
       initial.exec(`
         INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('owner', 'Owner', 'owner', 'hash', 'admin', NULL, 1);
         INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
@@ -32,7 +34,7 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
     const migrated = openDatabase(filename)
     try {
       assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 11 ORDER BY version').all(), [
-        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }
+        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }
       ])
       assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
         user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
@@ -66,6 +68,7 @@ it('does not record a failed v12 migration and can retry without losing v11 read
   try {
     const initial = openDatabase(filename)
     try {
+      rollbackSemanticV15(initial)
       initial.exec(`
         INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
         INSERT INTO reading_cursors VALUES ('reader', 'WEB', 'Gen', 2, 100);
@@ -92,7 +95,7 @@ it('does not record a failed v12 migration and can retry without losing v11 read
 
     const retried = openDatabase(filename)
     try {
-      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 14 })
+      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 16 })
       assert.deepEqual(retried.prepare('SELECT chapter FROM reading_cursors').get(), { chapter: 2 })
       assert.deepEqual(retried.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [])
     } finally { retried.close() }
@@ -105,6 +108,7 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
   const filename = join(dir, 'test.sqlite')
   const initial = openDatabase(filename)
   try {
+    rollbackSemanticV15(initial)
     initial.exec(`
       ALTER TABLE users DROP COLUMN must_change_password;
       ALTER TABLE users DROP COLUMN setup_completed_at;
@@ -126,7 +130,7 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
   const migrated = openDatabase(filename)
   try {
     assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 12 ORDER BY version').all(), [
-      { version: 12 }, { version: 13 }, { version: 14 }
+      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }
     ])
     assert.deepEqual(migrated.prepare('SELECT * FROM users ORDER BY id').all(), [
       {

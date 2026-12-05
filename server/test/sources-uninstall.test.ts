@@ -33,6 +33,7 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   export const readChapter = unexpectedCall
   export const readCommentaryChapter = unexpectedCall
   export const readPlainChapter = unexpectedCall
+  export const readPlainChapterWithSummary = unexpectedCall
   export const refreshLocalModules = () => { if (!SWORD_DATA_DIR) unexpectedCall() }
   export const refreshRepoConfig = unexpectedCall
   export const repositoryDiagnostics = unexpectedCall

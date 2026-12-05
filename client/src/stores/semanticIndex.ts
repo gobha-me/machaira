@@ -39,6 +39,41 @@ function rebuildNotice(status: SemanticIndexStatus): string | null {
   return null
 }
 
+function rebuildError(message: string | null): string {
+  if (!message) return 'The rebuild could not finish.'
+  if (/Embedding inputs must contain between 1 and 20,?000 characters/i.test(message)) {
+    return 'Some text was too long or empty for the embedding service. Try rebuilding the index.'
+  }
+  if (message.startsWith('Embedding provider rejected')) {
+    const status = Number(message.match(/\((\d{3})\)/)?.[1])
+    if (status === 401 || status === 403) {
+      return 'The embedding service refused access. Check its settings and credentials.'
+    }
+    if (status === 429) return 'The embedding service is busy. Try rebuilding later.'
+    if (status >= 500 || status === 408) return 'The embedding service is temporarily unavailable. Try rebuilding later.'
+    if (status === 413 || status === 400 || status === 422) {
+      return 'The embedding service could not accept the text or request. Check its settings and try rebuilding.'
+    }
+    return 'The embedding service could not complete the request. Check its settings and try rebuilding.'
+  }
+  if (message.startsWith('Could not reach embedding provider:')) {
+    return 'Could not connect to the embedding service. Check its settings and try rebuilding.'
+  }
+  return message
+}
+
+function readySummary(status: SemanticIndexStatus): string | null {
+  if (status.state !== 'ready' || !status.summary) return null
+  const { indexedSourceCount, skippedEmptyCount, skippedTooLongCount, splitCount, truncatedCount } = status.summary
+  const count = (value: number) => value.toLocaleString()
+  const parts = [`Indexed ${count(indexedSourceCount)} text ${indexedSourceCount === 1 ? 'item' : 'items'}`]
+  if (skippedEmptyCount) parts.push(`skipped ${count(skippedEmptyCount)} empty`)
+  if (skippedTooLongCount) parts.push(`skipped ${count(skippedTooLongCount)} too long`)
+  if (splitCount) parts.push(`split ${count(splitCount)} long ${splitCount === 1 ? 'item' : 'items'} into smaller pieces`)
+  if (truncatedCount) parts.push(`shortened the embedding title for ${count(truncatedCount)} ${truncatedCount === 1 ? 'item' : 'items'}`)
+  return parts.join('; ') + '.'
+}
+
 function label(status: SemanticIndexStatus, announce = false): string {
   let text: string
   switch (status.state) {
@@ -48,12 +83,12 @@ function label(status: SemanticIndexStatus, announce = false): string {
       const percent = status.job?.percent ?? 0
       return `Building ${announce ? Math.floor(percent / 10) * 10 : percent}%`
     }
-    case 'error': return rebuildNotice(status) ?? `Error: ${status.lastError}`
+    case 'error': return rebuildNotice(status) ?? `Error: ${rebuildError(status.lastError)}`
     case 'ready': text = 'Ready'; break
     case 'stale': text = `Out of date: ${status.staleReason}`; break
   }
   if (status.lastError) {
-    text += ` · ${rebuildNotice(status) ?? `Last rebuild failed: ${status.lastError}`}`
+    text += ` · ${rebuildNotice(status) ?? `Last rebuild failed: ${rebuildError(status.lastError)}`}`
   }
   return text
 }
@@ -67,8 +102,10 @@ function statusLine(status: SemanticIndexStatus, announce = false, search = fals
   const text = label(status, announce)
   const parts = [search && status.state === 'building' ? `${text}. Meaning search unlocks when it finishes.` : text]
   if (status.lastError && (status.state === 'building' || status.state === 'unconfigured')) {
-    parts.push(rebuildNotice(status) ?? `Last rebuild failed: ${status.lastError}`)
+    parts.push(rebuildNotice(status) ?? `Last rebuild failed: ${rebuildError(status.lastError)}`)
   }
+  const summary = readySummary(status)
+  if (summary) parts.push(summary)
   if (status.job?.restarted) parts.push('Restarted after server restart')
   const cap = capText(status)
   if (cap) parts.push(cap)

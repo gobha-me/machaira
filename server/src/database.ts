@@ -3,7 +3,7 @@ import * as sqliteVec from 'sqlite-vec'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 14
+const SCHEMA_VERSION = 16
 
 export type MachairaDatabase = Database.Database
 
@@ -351,6 +351,55 @@ export function openDatabase(filename: string): MachairaDatabase {
       `)
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(14, Date.now())
+    })()
+  }
+
+  if (current.version < 15) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE semantic_index_runs ADD COLUMN indexed_source_count INTEGER;
+        ALTER TABLE semantic_index_runs ADD COLUMN skipped_empty_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE semantic_index_runs ADD COLUMN split_count INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE semantic_index_runs ADD COLUMN truncated_count INTEGER NOT NULL DEFAULT 0;
+      `)
+      // Preserve existing chunk IDs: the vector tables refer to them directly.
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'semantic_chunks'").get()) {
+        db.exec(`
+          CREATE TABLE semantic_chunks_v15 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL REFERENCES semantic_index_runs(id) ON DELETE CASCADE,
+            module TEXT NOT NULL,
+            book TEXT NOT NULL,
+            book_name TEXT NOT NULL,
+            chapter INTEGER NOT NULL,
+            verse INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'scripture' CHECK (kind IN ('scripture', 'general-book')),
+            locator TEXT,
+            part INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (run_id, module, book, chapter, verse, part)
+          );
+          INSERT INTO semantic_chunks_v15 (id, run_id, module, book, book_name, chapter, verse, content, kind, locator)
+            SELECT id, run_id, module, book, book_name, chapter, verse, content, kind, locator FROM semantic_chunks;
+          UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+            (SELECT seq FROM sqlite_sequence WHERE name = 'semantic_chunks'), 0))
+            WHERE name = 'semantic_chunks_v15';
+          DROP TABLE semantic_chunks;
+          ALTER TABLE semantic_chunks_v15 RENAME TO semantic_chunks;
+          CREATE INDEX semantic_chunks_by_run ON semantic_chunks(run_id);
+        `)
+      }
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(15, Date.now())
+    })()
+  }
+
+  if (current.version < 16) {
+    db.transaction(() => {
+      // Older indexes have no measurement of provider-side length skips.
+      db.exec('ALTER TABLE semantic_index_runs ADD COLUMN skipped_too_long_count INTEGER')
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(16, Date.now())
     })()
   }
 

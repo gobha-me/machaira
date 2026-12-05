@@ -18,7 +18,8 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
     getModuleBooks = rec('getModuleBooks'), installModule = rec('installModule'), listAvailableModules = rec('listAvailableModules'),
     listCatalog = rec('listCatalog'), listInstalledModules = rec('listInstalledModules'), listRepositories = rec('listRepositories'),
     lookupStrongs = rec('lookupStrongs'), mapModuleReferences = rec('mapModuleReferences'), readChapter = rec('readChapter'),
-    readCommentaryChapter = rec('readCommentaryChapter'), readPlainChapter = rec('readPlainChapter'), refreshLocalModules = rec('refreshLocalModules'),
+    readCommentaryChapter = rec('readCommentaryChapter'), readPlainChapter = rec('readPlainChapter'),
+    readPlainChapterWithSummary = rec('readPlainChapterWithSummary'), refreshLocalModules = rec('refreshLocalModules'),
     refreshRepoConfig = rec('refreshRepoConfig'), repositoryDiagnostics = rec('repositoryDiagnostics'), searchModules = rec('searchModules'),
     uninstallModule = rec('uninstallModule')
 `)}`

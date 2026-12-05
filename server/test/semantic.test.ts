@@ -9,8 +9,11 @@ import timers from 'node:timers/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import Database from 'better-sqlite3'
 import Fastify from 'fastify'
+import NodeSwordInterface from 'node-sword-interface'
+import { readPlainChapter, readPlainChapterWithSummary } from '../src/sword.ts'
 import { registerSemantic } from '../src/routes/semantic.ts'
 import { openDatabase } from '../src/database.ts'
+import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 import { SecretStore } from '../src/secrets.ts'
 import {
   EmbeddingProviderService,
@@ -362,7 +365,7 @@ describe('semantic index', () => {
     const index = new SemanticIndexService(db, providers, sources, { retryBackoffMs: [0, 0, 0] })
     try {
       assert.deepEqual(await index.status('user-1'), {
-        state: 'unconfigured', chunkCount: 0, modules: [], model: null,
+        state: 'unconfigured', chunkCount: 0, summary: null, modules: [], model: null,
         updatedAt: null, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
       })
       providers.save('user-1', { kind: 'local', baseUrl: upstream.baseUrl, model: 'tiny' })
@@ -988,7 +991,7 @@ describe('semantic provider migration', () => {
       const provider = db.prepare(`
         SELECT batch_size FROM embedding_provider_configs WHERE user_id = 'user-1'
       `).get() as { batch_size: number }
-      assert.equal(version.version, 14)
+      assert.equal(version.version, 16)
       assert.equal(provider.batch_size, 32)
     } finally {
       db.close()
@@ -1089,6 +1092,450 @@ async function until(check: () => boolean, message: string) {
   }
   assert.fail(message)
 }
+
+describe('rebuild input limits (#346)', () => {
+  it('counts empty and whitespace-only verses dropped by the real plain chapter reader', async (t) => {
+    // Stub only the SWORD binding: exercise the real reader/filter and the
+    // default semantic corpus wiring, without downloading a Bible module.
+    t.mock.method(NodeSwordInterface.prototype, 'getAllLocalModules', (type: string) =>
+      type === 'BIBLE' ? [{ name: 'WEB', distributionLicense: 'Public Domain' }] : [])
+    t.mock.method(NodeSwordInterface.prototype, 'getBookList', () => ['John'])
+    t.mock.method(NodeSwordInterface.prototype, 'getBookChapterCount', () => 1)
+    const disableMarkup = t.mock.method(NodeSwordInterface.prototype, 'disableMarkup', () => {})
+    const chapterText = t.mock.method(NodeSwordInterface.prototype, 'getChapterText',
+      (module: string, book: string, chapter: number) => [
+        { bibleBookShortTitle: book, verseNr: 1, content: ' First verse. ' },
+        { bibleBookShortTitle: book, verseNr: 2, content: '' },
+        { bibleBookShortTitle: book, verseNr: 3, content: ' \t\n  ' },
+        { bibleBookShortTitle: book, verseNr: 4, content: 'Last verse.' },
+        // SWORD may over-read a single-chapter book; these are not part of John.
+        { bibleBookShortTitle: 'Acts', verseNr: 1, content: '' },
+        { bibleBookShortTitle: 'Acts', verseNr: 2, content: 'Other book.' }
+      ].map((verse) => ({ ...verse, moduleCode: module, chapter, absoluteVerseNr: verse.verseNr })))
+    const expected = [
+      { module: 'WEB', book: 'John', bookName: 'John', chapter: 1, verse: 1, content: 'First verse.' },
+      { module: 'WEB', book: 'John', bookName: 'John', chapter: 1, verse: 4, content: 'Last verse.' }
+    ]
+    assert.deepEqual(await readPlainChapter('WEB', 'John', 1), expected)
+    assert.deepEqual(await readPlainChapterWithSummary('WEB', 'John', 1), {
+      verses: expected, skippedEmptyCount: 2
+    })
+
+    const sent: string[] = []
+    const f = await jobFixture(t, (inputs, response) => {
+      sent.push(...inputs)
+      sendVectors(response, inputs)
+    })
+    const index = new SemanticIndexService(f.db, f.providers)
+    try {
+      const done = await rebuild(index)
+      assert.equal(done.state, 'ready')
+      assert.equal(done.lastError, null)
+      assert.equal(done.chunkCount, 2)
+      assert.deepEqual(done.summary, {
+        indexedSourceCount: 2, skippedEmptyCount: 2, skippedTooLongCount: 0, splitCount: 0, truncatedCount: 0
+      })
+      assert.deepEqual(sent, ['John 1:1\nFirst verse.', 'John 1:4\nLast verse.'])
+      assert.deepEqual(f.db.prepare('SELECT planned, chunk_count FROM semantic_index_runs').all(), [
+        { planned: 2, chunk_count: 2 }
+      ])
+      assert.equal(f.count('semantic_vectors_d2', f.active()!), 2)
+      assert.deepEqual(chapterText.mock.calls.map((call) => call.arguments), Array.from({ length: 3 }, () => ['WEB', 'John', 1]))
+      assert.equal(disableMarkup.mock.callCount(), 3)
+    } finally { await index.stop() }
+  })
+
+  it('isolates and skips a provider-rejected input, but keeps the ready index on a non-length 422', async (t) => {
+    const good = 'John 1:1\nFirst.'
+    const rejected = 'John 1:2\n' + 'x'.repeat(80)
+    const last = 'John 1:3\nLast.'
+    const corpus: SemanticSources = {
+      ...sources,
+      async chapter() {
+        return (await sources.chapter('WEB', 'John', 1)).map((verse, i) => ({
+          ...verse, content: ['First.', 'x'.repeat(80), 'Last.'][i]
+        }))
+      }
+    }
+    const requests: string[][] = []
+    let fatal = false
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (fatal && inputs.includes(last)) {
+        response.writeHead(422)
+        response.end('Requested embedding model is unavailable')
+      } else if (!fatal && inputs.some((input) => input.length > 32)) {
+        response.writeHead(422)
+        response.end('Embedding input length exceeds maximum of 32 characters')
+      } else sendVectors(response, inputs)
+    }, corpus)
+    const index = f.service()
+    const app = await f.routes(index)
+    const done = await rebuild(index)
+    assert.deepEqual(requests, [[good, rejected], [good], [rejected], [last]])
+    assert.equal(done.state, 'ready')
+    assert.equal(done.lastError, null)
+    assert.equal(done.job, null)
+    assert.equal(done.chunkCount, 2)
+    assert.deepEqual(done.summary, {
+      indexedSourceCount: 2, skippedEmptyCount: 0, skippedTooLongCount: 1, splitCount: 0, truncatedCount: 0
+    })
+    assert.deepEqual(await f.get(app), done)
+    const active = f.active()!
+    const chunks = () => f.db.prepare('SELECT * FROM semantic_chunks ORDER BY id').all()
+    const vectors = () => f.db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+    const publishedChunks = chunks()
+    const publishedVectors = vectors()
+    assert.deepEqual(f.db.prepare('SELECT verse, part, content FROM semantic_chunks ORDER BY verse').all(), [
+      { verse: 1, part: 0, content: 'First.' },
+      { verse: 3, part: 0, content: 'Last.' }
+    ])
+    assert.equal(publishedVectors.length, 2)
+    assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, skipped_too_long_count FROM semantic_index_runs').all(), [
+      { status: 'ready', planned: 2, chunk_count: 2, skipped_too_long_count: 1 }
+    ])
+
+    // The next rebuild can stage its first batch, but an unrelated 422 must
+    // fail the run (not silently skip the third item and publish partial data).
+    fatal = true
+    requests.length = 0
+    const failed = await rebuild(index)
+    assert.deepEqual(requests, [[good, rejected], [last]])
+    assert.equal(failed.state, 'ready')
+    assert.match(failed.lastError ?? '', /Embedding provider rejected the request \(422\): Requested embedding model is unavailable/)
+    assert.equal(failed.job, null)
+    assert.equal(failed.chunkCount, done.chunkCount)
+    assert.deepEqual(failed.summary, done.summary)
+    assert.equal(f.active(), active)
+    assert.deepEqual(chunks(), publishedChunks)
+    assert.deepEqual(vectors(), publishedVectors)
+    assert.deepEqual(f.db.prepare('SELECT status, chunk_count FROM semantic_index_runs ORDER BY rowid').all(), [
+      { status: 'ready', chunk_count: 2 }, { status: 'failed', chunk_count: 0 }
+    ])
+    assert.deepEqual((await index.search('user-1', { query: 'first', modules: ['WEB'] })).map((hit) => hit.verse).sort(), [1, 3])
+  })
+
+  it('isolates and skips an input rejected with 413 Input is too large and publishes a ready index', async (t) => {
+    const good = 'John 1:1\nFirst.'
+    const rejected = 'John 1:2\n' + 'x'.repeat(80)
+    const last = 'John 1:3\nLast.'
+    const corpus: SemanticSources = {
+      ...sources,
+      async chapter() {
+        return (await sources.chapter('WEB', 'John', 1)).map((verse, i) => ({
+          ...verse, content: ['First.', 'x'.repeat(80), 'Last.'][i]
+        }))
+      }
+    }
+    const requests: string[][] = []
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (inputs.some((input) => input.length > 32)) {
+        response.writeHead(413)
+        response.end('Input is too large')
+      } else sendVectors(response, inputs)
+    }, corpus)
+    const done = await rebuild(f.service())
+    assert.deepEqual(requests, [[good, rejected], [good], [rejected], [last]])
+    assert.equal(done.state, 'ready')
+    assert.equal(done.lastError, null)
+    assert.equal(done.job, null)
+    assert.equal(done.chunkCount, 2)
+    assert.deepEqual(done.summary, {
+      indexedSourceCount: 2, skippedEmptyCount: 0, skippedTooLongCount: 1, splitCount: 0, truncatedCount: 0
+    })
+    const active = f.active()
+    assert.ok(active)
+    assert.deepEqual(f.db.prepare('SELECT verse, part, content FROM semantic_chunks WHERE run_id = ? ORDER BY verse').all(active), [
+      { verse: 1, part: 0, content: 'First.' },
+      { verse: 3, part: 0, content: 'Last.' }
+    ])
+    assert.equal(f.count('semantic_vectors_d2', active), 2)
+    assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, skipped_too_long_count FROM semantic_index_runs WHERE id = ?').get(active), {
+      status: 'ready', planned: 2, chunk_count: 2, skipped_too_long_count: 1
+    })
+  })
+
+  for (const previous of [false, true]) {
+    it(`fails an all-skipped length-rejected rebuild ${previous ? 'without replacing the previous ready index' : 'without publishing an empty index'}`, async (t) => {
+      const message = 'Nothing could be indexed. Your previous index is still in use.'
+      const query = { query: 'love', modules: ['WEB'] }
+      const requests: string[][] = []
+      let rejecting = false
+      const f = await jobFixture(t, (inputs, response) => {
+        requests.push(inputs)
+        if (rejecting && inputs.some((input) => input.startsWith('John '))) {
+          response.writeHead(413)
+          response.end('Input is too large')
+        } else sendVectors(response, inputs)
+      })
+      const index = f.service()
+      const ready = previous ? await rebuild(index) : null
+      const active = f.active()
+      const chunks = () => f.db.prepare('SELECT * FROM semantic_chunks ORDER BY id').all()
+      const vectors = () => f.db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+      const publishedChunks = chunks()
+      const publishedVectors = previous ? vectors() : []
+      const hits = previous ? await index.search('user-1', query) : []
+      if (ready) {
+        assert.equal(ready.state, 'ready')
+        assert.ok(active)
+        assert.equal(ready.chunkCount, 3)
+        assert.deepEqual(hits.map((hit) => hit.verse).sort(), [1, 2, 3])
+      } else assert.equal(active, undefined)
+
+      rejecting = true
+      requests.length = 0
+      const failed = await rebuild(index)
+      const first = 'John 1:1\nLove one another.'
+      const second = 'John 1:2\nGrace and truth.'
+      const last = 'John 1:3\nA lamp in darkness.'
+      assert.deepEqual(requests, [[first, second], [first], [second], [last]])
+      assert.equal(failed.state, previous ? 'ready' : 'error')
+      assert.equal(failed.lastError, message)
+      assert.equal(failed.job, null)
+      assert.equal(failed.chunkCount, ready?.chunkCount ?? 0)
+      assert.deepEqual(failed.summary, ready?.summary ?? null)
+      assert.equal(f.active(), active)
+      assert.deepEqual(chunks(), publishedChunks)
+      assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, error FROM semantic_index_runs ORDER BY rowid').all(), [
+        ...(previous ? [{ status: 'ready', planned: 3, chunk_count: 3, error: null }] : []),
+        { status: 'failed', planned: 0, chunk_count: 0, error: message }
+      ])
+      if (ready) {
+        assert.deepEqual(vectors(), publishedVectors)
+        assert.deepEqual(await index.search('user-1', query), hits)
+      }
+    })
+  }
+
+  for (const sourceCount of [1, 8]) {
+    it(`bounds length recovery and counts each of ${sourceCount} rejected 18,000-character source(s) once`, async (t) => {
+      const corpus: SemanticSources = {
+        ...sources,
+        async chapter() {
+          const [verse] = await sources.chapter('WEB', 'John', 1)
+          return [
+            ...Array.from({ length: sourceCount }, (_, i) => ({
+              ...verse, verse: i + 1, content: 'x'.repeat(18_000)
+            })),
+            { ...verse, verse: sourceCount + 1, content: 'Good verse.' }
+          ]
+        }
+      }
+      let lengthRejections = 0
+      const accepted: string[] = []
+      const f = await jobFixture(t, (inputs, response) => {
+        // Reject every piece of a long source, regardless of its current size.
+        if (inputs.some((input) => input.includes('x'))) {
+          lengthRejections++
+          response.writeHead(422)
+          response.end('Embedding input length exceeds maximum of 32 characters')
+        } else {
+          accepted.push(...inputs)
+          sendVectors(response, inputs)
+        }
+      }, corpus)
+      const done = await rebuild(f.service())
+      // Each long source starts as two staged chunks (including the locator
+      // prefix), hence one initial batch per source. Isolation costs two calls;
+      // only the long chunk can branch to four more levels (30 descendant calls).
+      // Eight sources would exceed the 200-call recovery budget without a run cap.
+      const maxPerSourceRecovery = 2 + (2 ** 5 - 2)
+      const recoveryBudget = 200
+      assert.equal(lengthRejections, sourceCount + Math.min(sourceCount * maxPerSourceRecovery, recoveryBudget))
+      assert.deepEqual(accepted, [`John 1:${sourceCount + 1}\nGood verse.`])
+      assert.equal(done.state, 'ready')
+      assert.equal(done.lastError, null)
+      assert.equal(done.chunkCount, 1)
+      assert.deepEqual(done.summary, {
+        indexedSourceCount: 1, skippedEmptyCount: 0, skippedTooLongCount: sourceCount,
+        splitCount: sourceCount, truncatedCount: 0
+      })
+      const active = f.active()!
+      assert.equal(f.count('semantic_vectors_d2', active), 1)
+      assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count, skipped_too_long_count FROM semantic_index_runs').all(), [
+        { status: 'ready', planned: 1, chunk_count: 1, skipped_too_long_count: sourceCount }
+      ])
+    })
+  }
+
+  for (const previous of [false, true]) {
+    it(`treats a model-name character limit as fatal ${previous ? 'with a previous ready index' : 'on the first rebuild'}`, async (t) => {
+      const first = 'John 1:1\nLove one another.'
+      const second = 'John 1:2\nGrace and truth.'
+      const last = 'John 1:3\nA lamp in darkness.'
+      const message = 'Input validation error: model name must be at most 64 characters'
+      const requests: string[][] = []
+      let failing = false
+      const f = await jobFixture(t, (inputs, response) => {
+        requests.push(inputs)
+        // Allow the first batch to stage before rejecting the model on the second.
+        if (failing && inputs.includes(last)) {
+          response.writeHead(422)
+          response.end(message)
+        } else sendVectors(response, inputs)
+      })
+      const index = f.service()
+      const ready = previous ? await rebuild(index) : null
+      if (ready) {
+        assert.equal(ready.state, 'ready')
+        assert.equal(ready.chunkCount, 3)
+      }
+      const active = f.active()
+      if (previous) assert.ok(active)
+      else assert.equal(active, undefined)
+      const chunks = () => f.db.prepare('SELECT * FROM semantic_chunks ORDER BY id').all()
+      const vectors = () => f.db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+      const publishedChunks = chunks()
+      // The dimension-specific vector table is created by the first accepted batch.
+      const publishedVectors = previous ? vectors() : []
+
+      failing = true
+      requests.length = 0
+      const failed = await rebuild(index)
+      assert.deepEqual(requests, [[first, second], [last]])
+      assert.equal(failed.state, previous ? 'ready' : 'error')
+      assert.equal(failed.lastError, `Embedding provider rejected the request (422): ${message}`)
+      assert.equal(failed.job, null)
+      assert.equal(f.active(), active)
+      assert.deepEqual(chunks(), publishedChunks)
+      assert.deepEqual(vectors(), publishedVectors)
+      assert.deepEqual(f.db.prepare('SELECT status, chunk_count, skipped_too_long_count FROM semantic_index_runs ORDER BY rowid').all(), [
+        ...(previous ? [{ status: 'ready', chunk_count: 3, skipped_too_long_count: 0 }] : []),
+        { status: 'failed', chunk_count: 0, skipped_too_long_count: null }
+      ])
+      if (ready) {
+        assert.equal(failed.chunkCount, ready.chunkCount)
+        assert.deepEqual(failed.summary, ready.summary)
+        failing = false
+        assert.deepEqual((await index.search('user-1', { query: 'love', modules: ['WEB'] })).map((hit) => hit.verse).sort(), [1, 2, 3])
+      }
+    })
+  }
+
+  it('halves a provider-rejected singleton and increases the planned count for accepted pieces', async (t) => {
+    const content = 'x'.repeat(400) + 'y'.repeat(400)
+    const full = 'John 1:2\n' + content
+    const first = full.slice(0, Math.floor(full.length / 2))
+    const second = full.slice(first.length)
+    const good = 'John 1:1\nFirst.'
+    const last = 'John 1:3\nLast.'
+    const corpus: SemanticSources = {
+      ...sources,
+      async chapter() {
+        return (await sources.chapter('WEB', 'John', 1)).map((verse, i) => ({
+          ...verse, content: ['First.', content, 'Last.'][i]
+        }))
+      }
+    }
+    const requests: string[][] = []
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (inputs.some((input) => input.length > 450)) {
+        response.writeHead(422)
+        response.end('Input length exceeds maximum of 450 characters')
+      } else sendVectors(response, inputs)
+    }, corpus)
+    const done = await rebuild(f.service())
+    assert.deepEqual(requests, [[good, full], [good], [full], [first], [second], [last]])
+    assert.equal(done.state, 'ready')
+    assert.equal(done.lastError, null)
+    assert.equal(done.chunkCount, 4)
+    assert.deepEqual(done.summary, {
+      indexedSourceCount: 3, skippedEmptyCount: 0, skippedTooLongCount: 0, splitCount: 1, truncatedCount: 0
+    })
+    assert.deepEqual(f.db.prepare('SELECT planned, chunk_count FROM semantic_index_runs').all(), [
+      { planned: 4, chunk_count: 4 }
+    ])
+    assert.deepEqual(f.db.prepare('SELECT part, content FROM semantic_chunks WHERE verse = 2 ORDER BY part').all(), [
+      { part: 0, content: first.slice('John 1:2\n'.length) }, { part: 1, content: second }
+    ])
+    assert.equal(f.count('semantic_vectors_d2', f.active()!), 4)
+  })
+
+  for (const scenario of [
+    { name: 'an empty verse', extraVerses: [''], longEntry: false },
+    { name: 'a whitespace-only verse', extraVerses: [' \t\n  '], longEntry: false },
+    { name: 'a 20,001-character general-book entry', extraVerses: [], longEntry: true },
+    { name: 'empty, whitespace-only and long items together', extraVerses: ['', ' \t\n  '], longEntry: true }
+  ]) {
+    it(`completes a rebuild with ${scenario.name} and reports exact source counts`, async (t) => {
+      const longContent = 'x'.repeat(20_000) + 'z'
+      const title = 'Long entry'
+      const locator = '/Ancient/Long'
+      const corpus: SemanticSources = {
+        ...sources,
+        async installed() {
+          const [bible] = await sources.installed()
+          return scenario.longEntry
+            ? [bible, { ...bible, id: 'Local:Ancient', name: 'Ancient', type: 'GENBOOK', kind: 'general-book', collection: 'ancient-writings' }]
+            : [bible]
+        },
+        async chapter(module, book, chapter) {
+          const ordinary = await sources.chapter(module, book, chapter)
+          return [...ordinary, ...scenario.extraVerses.map((content, i) => ({
+            module, book, bookName: 'John', chapter, verse: 4 + i, content
+          }))]
+        },
+        async generalBookEntries() {
+          return [{ key: locator, title, content: longContent }]
+        }
+      }
+      const sent: string[] = []
+      const f = await jobFixture(t, (inputs, response) => {
+        sent.push(...inputs)
+        // Model the provider's strict per-input limit, including the title prefix.
+        if (inputs.some((input) => input.length < 1 || input.length > 20_000)) {
+          response.writeHead(400)
+          response.end('Embedding inputs must contain between 1 and 20,000 characters')
+          return
+        }
+        sendVectors(response, inputs)
+      }, corpus)
+      const index = f.service()
+      const app = await f.routes(index)
+      const done = await rebuild(index)
+      const expectedChunks = scenario.longEntry ? 5 : 3
+      assert.equal(done.state, 'ready')
+      assert.equal(done.lastError, null)
+      assert.equal(done.job, null)
+      assert.equal(done.chunkCount, expectedChunks)
+      assert.deepEqual(done.summary, {
+        indexedSourceCount: scenario.longEntry ? 4 : 3,
+        skippedEmptyCount: scenario.extraVerses.length,
+        skippedTooLongCount: 0,
+        splitCount: scenario.longEntry ? 1 : 0,
+        truncatedCount: 0
+      })
+      assert.deepEqual(await f.get(app), done)
+      assert.equal(sent.length, expectedChunks)
+      assert.ok(sent.every((input) => input.length > 0 && input.length <= 20_000))
+      assert.deepEqual(sent.filter((input) => input.startsWith('John ')), [
+        'John 1:1\nLove one another.', 'John 1:2\nGrace and truth.', 'John 1:3\nA lamp in darkness.'
+      ])
+      const active = f.active()!
+      assert.equal(f.count('semantic_chunks', active), expectedChunks)
+      assert.equal(f.count('semantic_vectors_d2', active), expectedChunks)
+      assert.deepEqual(f.db.prepare('SELECT status, planned, chunk_count FROM semantic_index_runs').all(), [
+        { status: 'ready', planned: expectedChunks, chunk_count: expectedChunks }
+      ])
+      const parts = f.db.prepare(`
+        SELECT part, content, locator, book_name FROM semantic_chunks WHERE run_id = ? AND kind = 'general-book' ORDER BY part
+      `).all(active) as { part: number; content: string; locator: string; book_name: string }[]
+      if (scenario.longEntry) {
+        assert.equal(longContent.length, 20_001)
+        assert.deepEqual(parts.map((part) => part.part), [0, 1])
+        assert.deepEqual(parts.map((part) => part.locator), [locator, locator])
+        assert.deepEqual(parts.map((part) => part.book_name), [title, title])
+        assert.equal(parts.map((part) => part.content).join(''), longContent)
+        assert.deepEqual(sent.filter((input) => input.startsWith(title + '\n')), parts.map((part) => title + '\n' + part.content))
+      } else {
+        assert.deepEqual(parts, [])
+      }
+    })
+  }
+})
 
 describe('durable rebuild regressions', () => {
   it('R1/R9 accepts over HTTP before embeddings finish, survives socket close and exposes exact progress', async (t) => {
@@ -1499,6 +1946,7 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     assert.equal(previous.active.length, 1)
     assert.equal(previous.chunks.length, 3)
     assert.equal(previous.vectors.length, 3)
+    rollbackSemanticV15(db)
     db.exec(`
       DROP TABLE semantic_manual_starts;
       ALTER TABLE semantic_index_runs DROP COLUMN planned;
@@ -1510,8 +1958,9 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     db.close()
     db = openDatabase(filename)
     index = new SemanticIndexService(db, new EmbeddingProviderService(db, new SecretStore(db, key)), sources)
-    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 14 })
+    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 16 })
     assert.deepEqual(snapshot(), previous)
+    assert.equal((await index.status('user-1')).summary, null)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
     assert.equal((await index.status('user-1')).state, 'ready')
     assert.equal((await index.search('user-1', { query: 'love', modules: ['WEB'] })).length, 3)

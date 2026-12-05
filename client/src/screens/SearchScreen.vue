@@ -299,7 +299,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
         {{ semantic.announcedSearchStatus }}
       </div>
       <div
-        v-if="!semantic.searchable || semantic.status.lastError || semantic.error || semantic.status.nextManualRebuildAt"
+        v-if="!semantic.searchable || semantic.status.summary || semantic.status.lastError || semantic.error || semantic.status.nextManualRebuildAt"
         class="status"
         role="status"
         aria-live="off"
