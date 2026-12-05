@@ -27,6 +27,18 @@ type Polling = {
 }
 const polls = new WeakMap<object, Polling>()
 
+const PROVIDER_REMOVED = 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.'
+
+function rebuildNotice(status: SemanticIndexStatus): string | null {
+  const error = status.lastError
+  if (error?.startsWith('Cancelled. ') || error === PROVIDER_REMOVED) return error
+  // Older durable failures used the manual-start rejection as their status message.
+  if (status.state === 'unconfigured' && error === 'Configure an embedding provider in Settings first') {
+    return PROVIDER_REMOVED
+  }
+  return null
+}
+
 function label(status: SemanticIndexStatus, announce = false): string {
   let text: string
   switch (status.state) {
@@ -36,13 +48,12 @@ function label(status: SemanticIndexStatus, announce = false): string {
       const percent = status.job?.percent ?? 0
       return `Building ${announce ? Math.floor(percent / 10) * 10 : percent}%`
     }
-    case 'error': return `Error: ${status.lastError}`
+    case 'error': return rebuildNotice(status) ?? `Error: ${status.lastError}`
     case 'ready': text = 'Ready'; break
     case 'stale': text = `Out of date: ${status.staleReason}`; break
   }
   if (status.lastError) {
-    text += status.lastError.startsWith('Cancelled. ')
-      ? ` · ${status.lastError}` : ` · Last rebuild failed: ${status.lastError}`
+    text += ` · ${rebuildNotice(status) ?? `Last rebuild failed: ${status.lastError}`}`
   }
   return text
 }
@@ -56,7 +67,7 @@ function statusLine(status: SemanticIndexStatus, announce = false, search = fals
   const text = label(status, announce)
   const parts = [search && status.state === 'building' ? `${text}. Meaning search unlocks when it finishes.` : text]
   if (status.lastError && (status.state === 'building' || status.state === 'unconfigured')) {
-    parts.push(status.lastError.startsWith('Cancelled. ') ? status.lastError : `Last rebuild failed: ${status.lastError}`)
+    parts.push(rebuildNotice(status) ?? `Last rebuild failed: ${status.lastError}`)
   }
   if (status.job?.restarted) parts.push('Restarted after server restart')
   const cap = capText(status)
@@ -78,6 +89,9 @@ export const useSemanticIndex = defineStore('semanticIndex', {
     building: (state): boolean => state.status.state === 'building',
     searchable: (state): boolean => state.status.state === 'ready',
     statusLabel: (state): string => label(state.status),
+    statusLabelHasNotice: (state): boolean =>
+      ['error', 'ready', 'stale'].includes(state.status.state) && rebuildNotice(state.status) !== null,
+    statusHasNotice: (state): boolean => state.status.state !== 'empty' && rebuildNotice(state.status) !== null,
     statusText: (state): string => statusLine(state.status),
     announcedStatus: (state): string => statusLine(state.status, true),
     searchStatusText: (state): string => statusLine(state.status, false, true),
