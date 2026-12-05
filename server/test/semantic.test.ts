@@ -1249,6 +1249,124 @@ describe('durable rebuild regressions', () => {
     })
   }
 
+  for (const recovery of ['rebuild', 'capped rebuild', 'cancel'] as const) {
+    it(`R-orphan recovers a faulted failure handler via ${recovery} and preserves the ready index`, async (t) => {
+      let hold = false
+      let batches = 0
+      const f = await jobFixture(t, (inputs, response) => {
+        if (!hold || ++batches === 1) sendVectors(response, inputs)
+      })
+      const index = f.service()
+      const app = await f.routes(index)
+      const start = () => app.inject({ method: 'POST', url: '/api/semantic-index/rebuild' })
+      const cancel = () => app.inject({ method: 'POST', url: '/api/semantic-index/cancel' })
+      const search = async () => {
+        const response = await app.inject({
+          method: 'POST', url: '/api/semantic-search', payload: { query: 'love', modules: ['WEB'] }
+        })
+        assert.equal(response.statusCode, 200, response.body)
+        const results = response.json().results as { content: string; distance: number }[]
+        return results.sort((a, b) => a.content.localeCompare(b.content))
+      }
+      assert.equal((await start()).statusCode, 202)
+      assert.equal((await waitForTerminal(index)).state, 'ready')
+      const active = f.active()
+      assert.ok(active)
+      assert.equal(f.count('semantic_chunks', active), 3)
+      assert.equal(f.count('semantic_vectors_d2', active), 3)
+      const previous = await search()
+      assert.equal(previous.length, 3)
+      const snapshot = () => ({
+        run: f.db.prepare('SELECT * FROM semantic_index_runs WHERE id = ?').get(active),
+        chunks: f.db.prepare('SELECT * FROM semantic_chunks WHERE run_id = ? ORDER BY id').all(active),
+        vectors: f.db.prepare('SELECT * FROM semantic_vectors_d2 WHERE run_id = ? ORDER BY chunk_id').all(active)
+      })
+      const ready = snapshot()
+      const assertReadyPreserved = () => {
+        assert.equal(f.active(), active, 'previous ready run must remain active')
+        assert.deepEqual(snapshot(), ready, 'previous ready run, chunks and vectors must remain unchanged')
+      }
+
+      hold = true
+      assert.equal((await start()).statusCode, 202)
+      await until(() => batches === 2, 'partial rebuild did not reach its held second batch')
+      const orphan = f.building()
+      assert.notEqual(orphan, active)
+      assert.equal(f.count('semantic_chunks', orphan), 2)
+      assert.equal(f.count('semantic_vectors_d2', orphan), 2)
+      const duplicate = await start()
+      assert.equal(duplicate.statusCode, 409)
+      assert.equal(duplicate.json().error, 'An index rebuild is already running')
+
+      // Simulate a transient database fault inside the failure handler, after
+      // the first batch committed. The cleanup transaction must roll back.
+      f.db.exec(`
+        CREATE TRIGGER fail_status_update BEFORE UPDATE OF status ON semantic_index_runs
+        WHEN NEW.status = 'failed'
+        BEGIN SELECT RAISE(ABORT, 'injected failure-handler fault'); END
+      `)
+      const interrupted = await cancel()
+      assert.equal(interrupted.statusCode, 200)
+      assert.equal(f.log.length, 1)
+      assert.match(String(f.log[0]), /injected failure-handler fault/)
+      f.db.exec('DROP TRIGGER fail_status_update')
+      const faulted = await f.get(app)
+      assert.equal(faulted.state, 'building')
+      assert.equal(f.building(), orphan)
+      assert.equal(f.count('semantic_chunks', orphan), 2)
+      assert.equal(f.count('semantic_vectors_d2', orphan), 2)
+      assertReadyPreserved()
+      const cap = faulted.nextManualRebuildAt
+      assert.ok(cap)
+
+      if (recovery === 'rebuild') {
+        // Free exactly one slot without changing the orphan or the ready run.
+        f.db.prepare('UPDATE semantic_manual_starts SET started_at = ? WHERE run_id = ?')
+          .run(Date.now() - 3600001, active)
+        const restarted = await start()
+        assert.equal(restarted.statusCode, 202, restarted.body)
+        assert.equal(restarted.json().index.state, 'building')
+        assert.notEqual(f.building(), orphan)
+        await until(() => batches === 3, 'replacement rebuild did not reach its held first batch')
+      } else if (recovery === 'capped rebuild') {
+        const limited = await start()
+        assert.equal(limited.statusCode, 429, limited.body)
+        assert.equal(limited.json().nextAllowedAt, cap)
+      } else {
+        const recovered = await cancel()
+        assert.equal(recovered.statusCode, 200, recovered.body)
+        assert.equal(recovered.json().index.state, 'ready')
+        assert.equal(recovered.json().index.job, null)
+        assert.equal(recovered.json().index.lastError, 'Index rebuild stopped unexpectedly')
+      }
+      assert.deepEqual(f.db.prepare('SELECT status, chunk_count, error FROM semantic_index_runs WHERE id = ?').get(orphan), {
+        status: 'failed', chunk_count: 0, error: 'Index rebuild stopped unexpectedly'
+      })
+      assert.equal(f.count('semantic_chunks', orphan), 0)
+      assert.equal(f.count('semantic_vectors_d2', orphan), 0)
+      assertReadyPreserved()
+      assert.deepEqual(f.db.prepare('SELECT count(*) AS n FROM semantic_manual_starts').get(), { n: 2 })
+
+      if (recovery === 'rebuild') {
+        assert.equal((await cancel()).statusCode, 200)
+      } else {
+        const status = await f.get(app)
+        assert.equal(status.lastError, 'Index rebuild stopped unexpectedly')
+        assert.equal(status.nextManualRebuildAt, cap)
+      }
+      const done = await f.get(app)
+      assert.equal(done.state, 'ready')
+      assert.equal(done.job, null)
+      assert.equal(done.chunkCount, 3)
+      assertReadyPreserved()
+      hold = false
+      assert.deepEqual(await search(), previous)
+      const idle = await cancel()
+      assert.equal(idle.statusCode, 409)
+      assert.equal(idle.json().error, 'No index rebuild is running')
+    })
+  }
+
   it('R7 only accepted manual starts count; restart, retries, 409 and cancel do not consume slots', async (t) => {
     let hold = true
     let requests = 0

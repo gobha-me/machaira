@@ -36,7 +36,8 @@ const chapter: ChapterPayload = {
 }
 const index: SemanticIndexStatus = {
   state: 'ready', chunkCount: 3, modules: ['WEB'], model: 'fixture-embedding',
-  updatedAt: now, lastError: 'Fixture rebuild failed.'
+  updatedAt: now, lastError: 'Fixture rebuild failed.', lastErrorAt: now,
+  staleReason: null, nextManualRebuildAt: null, job: null
 }
 const hits: SearchHit[] = [
   { kind: 'scripture', module: 'WEB', book: 'Gen', bookName: 'Genesis', chapter: 1, verse: 3,
