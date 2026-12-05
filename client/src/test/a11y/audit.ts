@@ -56,6 +56,17 @@ export function staleEntries(entries: BaselineEntry[], observations: Observation
   return entries.filter(entry => !matched.has(entry.issue))
 }
 
+export function scopeKey(scope: Scope): string {
+  return `${scope.theme}/${scope.viewport}/${scope.screen}`
+}
+
+export function baselineCoverage(expected: readonly string[], observations: Observation[], entries: BaselineEntry[]) {
+  const observed = new Set(observations.map(scopeKey))
+  const missing = expected.filter(scope => !observed.has(scope))
+  // A row cannot be judged stale until all expected scopes have been audited.
+  return { missing, stale: missing.length === 0 ? staleEntries(entries, observations) : null }
+}
+
 export async function audit(page: Page, scope: Scope, baseline: BaselineEntry[]): Promise<Observation> {
   const findings: Finding[] = []
   for (const aaa of [false, true]) {

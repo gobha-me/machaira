@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
-import { audit, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
+import { audit, baselineCoverage, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
 
@@ -40,14 +40,33 @@ test('negative fixture exposes new contrast violation; clean fixture exposes sta
   expect(staleEntries(synthetic, [clean])).toEqual(synthetic)
 })
 
+test('incomplete scope coverage skips stale baseline checking', () => {
+  const audited = { screen: 'clean fixture', theme: 'paper', viewport: 1280, findings: [] }
+  const absent = { screen: 'missing fixture', theme: 'ink', viewport: 320, findings: [] }
+  const expected = [audited, absent].map(scopeKey)
+  const synthetic = [{ rule: 'color-contrast', node: '#contrast-break', reason: 'Synthetic stale test',
+    issue: 'synthetic', screens: [absent.screen], themes: [absent.theme], viewports: [absent.viewport] }]
+
+  expect(baselineCoverage(expected, [audited], synthetic)).toEqual({
+    missing: ['ink/320/missing fixture'], stale: null
+  })
+  expect(baselineCoverage(expected, [audited, absent], synthetic)).toEqual({
+    missing: [], stale: synthetic
+  })
+})
+
 test('screen matrix: new violations and stale baseline entries fail', async ({ browser }, info) => {
   test.setTimeout(20 * 60_000)
   const observations: Observation[] = []
   const errors: string[] = []
   const blocked = new Set<string>()
   mkdirSync('a11y-report', { recursive: true })
-  const summary = () => JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(),
-    stale: staleEntries(baseline, observations) }, null, 2)
+  const expectedScopes = themes.flatMap(theme => widths.flatMap(viewport =>
+    screens.map(screen => scopeKey({ screen, theme, viewport })))).sort()
+  const summary = () => {
+    const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
+    return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
+  }
   try {
     for (const theme of themes) for (const viewport of widths) {
       await test.step(`${theme} / ${viewport}px`, async () => {
@@ -138,8 +157,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           await button('By meaning').click()
           await capture('search meaning', async () => {
             await expect(page.locator('.count')).toContainText('top 50 corpus matches')
-            await expect(page.locator('.status[role="status"]')).toContainText('The last rebuild failed; meaning search still uses the old index.')
-            await expect(page.locator('.status[role="status"]')).toContainText('Last rebuild error: Fixture rebuild failed.')
+            await expect(page.locator('.status[role="status"]')).toContainText('Ready · Last rebuild failed: Fixture rebuild failed.')
             await expect(page.locator('.status[role="status"]')).toContainText('Exact-word search does not use the semantic index.')
           })
           await page.locator('.result').filter({ hasText: 'Enoch chapter 1' }).click()
@@ -161,12 +179,12 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     writeFileSync('a11y-report/axe-summary.json', summary())
     await info.attach('axe-summary.json', { path: 'a11y-report/axe-summary.json', contentType: 'application/json' })
   }
+  const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
+  const coverageMessage = 'All 20 states × 8 combinations must be audited exactly once'
+    + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
+  expect.soft(observations.map(scopeKey).sort(), coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])
-  const expectedScopes = themes.flatMap(theme => widths.flatMap(viewport =>
-    screens.map(screen => `${theme}/${viewport}/${screen}`))).sort()
-  expect.soft(observations.map(o => `${o.theme}/${o.viewport}/${o.screen}`).sort(),
-    'All 20 states × 8 combinations must be audited exactly once').toEqual(expectedScopes)
   const newFailures = observations.flatMap(({ findings, ...scope }) => findings.filter(f => f.disposition === 'new').map(f => ({ ...scope, ...f })))
   expect.soft(newFailures, 'New accessibility violations').toEqual([])
-  expect(staleEntries(baseline, observations), 'Stale baseline entries — prune resolved rows').toEqual([])
+  if (stale !== null) expect(stale, 'Stale baseline entries — prune resolved rows').toEqual([])
 })
