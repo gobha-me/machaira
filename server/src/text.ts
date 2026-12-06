@@ -109,15 +109,25 @@ const NOTE_TOKEN = new RegExp(`^${SENT}(\\d+)${SENT}$`)
 const WORD_TOKEN = new RegExp(`^${WSENT}(\\d+)${WSENT}$`)
 
 // `<w>` carries per-word Strong's keys as `lemma="strong:G3056"` (a lemma may list
-// several space-separated tokens). Only tagged modules (e.g. KJVA) emit these.
-const W_TAG = /<w\b([^>]*)>([\s\S]*?)<\/w>/gi
-const LEMMA = /strong:([GH]\d+)/gi
+// several space-separated tokens). The native renderer also uses `class` for these
+// tokens. Other attributes and partial tokens must not invent a lookup key.
+const W_TAG = /<w(?=[\s>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/w>/gi
+const W_ATTRIBUTE = /(?:^|\s)([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g
+// XML character references for tab, line feed, carriage return and space.
+const XML_WHITESPACE_REFERENCE = /&#(?:0*(?:9|10|13|32)|x0*(?:9|[aAdD]|20));/g
+const LEMMA = /^strong:([GH]\d+)$/i
 
 function parseLemma(attrs: string): string[] {
   const out: string[] = []
-  LEMMA.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = LEMMA.exec(attrs)) !== null) out.push(m[1].toUpperCase())
+  for (const attribute of attrs.matchAll(W_ATTRIBUTE)) {
+    const name = attribute[1].toLowerCase()
+    if (name !== 'lemma' && name !== 'class') continue
+    const value = attribute[2] ?? attribute[3] ?? attribute[4]
+    for (const token of value.replace(XML_WHITESPACE_REFERENCE, ' ').split(/\s+/)) {
+      const match = token.match(LEMMA)
+      if (match) out.push(match[1].toUpperCase())
+    }
+  }
   return out
 }
 
@@ -146,12 +156,11 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
 
   const wordTokens: { text: string; strongs: string[] }[] = []
   const takeWord = (attrs: string, inner: string): string => {
-    const innerText = stripInline(inner)
     const strongs = parseLemma(attrs)
-    // No Strong's key → let it fall through as ordinary (non-tappable) text.
-    if (strongs.length === 0) return ` ${innerText} `
+    // Keep untagged content encoded until the verse-wide tag strip and entity decode.
+    if (strongs.length === 0) return ` ${inner} `
     const j = wordTokens.length
-    wordTokens.push({ text: innerText, strongs })
+    wordTokens.push({ text: stripInline(inner), strongs })
     return `${WSENT}${j}${WSENT}`
   }
 
