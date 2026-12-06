@@ -24,9 +24,9 @@ const categories: Array<{ key: LibraryCategory; label: string }> = [
 
 const canonModules = computed(() => library.modules.filter((module) => module.collection === 'deuterocanon'))
 
-// Ethiopian-canon books are only claimed when a configured repository actually lists them.
+// A catalog mention alone does not establish coverage of all three books.
 const MEQABYAN = /meqabyan|maccabees\s+\(?ethiopi|ethiopian\s+maccabees/i
-const meqabyanAvailable = computed(() => library.modules.some((module) =>
+const meqabyanListed = computed(() => library.modules.some((module) =>
   MEQABYAN.test(`${module.name} ${module.description} ${module.about}`)))
 
 function readBook(name: string): void {
@@ -218,11 +218,16 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
           />
         </div>
         <p
-          v-if="library.category === 'ancient-writings' && !meqabyanAvailable"
+          v-if="library.category === 'ancient-writings'"
           class="coverage-note"
           role="note"
         >
-          1–3 Meqabyan are not published in your configured SWORD repositories. A complete English Ethiopian canon is unavailable from those sources.
+          <template v-if="meqabyanListed">
+            Availability of the full set of 1–3 Meqabyan in English has not been verified in your configured SWORD repositories. A complete English Ethiopian canon is not guaranteed.
+          </template>
+          <template v-else>
+            1–3 Meqabyan are not published in your configured SWORD repositories. A complete English Ethiopian canon is unavailable from those sources.
+          </template>
         </p>
         <div
           v-if="!library.filteredModules.length"
