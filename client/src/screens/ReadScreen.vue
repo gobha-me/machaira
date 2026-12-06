@@ -1446,18 +1446,36 @@ h1 {
   transition: background 0.15s;
 }
 .vnum {
+  position: relative;
   border: 0;
   background: transparent;
-  padding: 4px 6px;
+  padding: 0 5px;
   vertical-align: super;
   cursor: pointer;
-  font-size: 0.58em;
+  font-size: 0.7em;
+  line-height: 1;
   color: var(--accent);
   font-weight: 600;
   margin-right: 4px;
   font-family: 'Instrument Sans', sans-serif;
 }
+/* Small inline reader controls keep their visual size but get a centred 44x44 hit
+   area that overflows the element without affecting line height or wrapping. */
+.vnum::before,
+.noteref::before,
+.verse-note-marker::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 100%;
+  min-width: 44px;
+  height: 100%;
+  min-height: 44px;
+  transform: translate(-50%, -50%);
+}
 .noteref {
+  position: relative;
   font-size: 0.62em;
   color: var(--gold);
   font-weight: 700;
@@ -1575,7 +1593,7 @@ h1 {
   color: var(--accent);
   margin: 0;
 }
-.verse-note-marker { border: 0; background: transparent; color: var(--muted); font: 13px sans-serif; cursor: pointer; padding: 3px 5px; vertical-align: super; }
+.verse-note-marker { position: relative; border: 0; background: transparent; color: var(--muted); font: 13px sans-serif; cursor: pointer; padding: 3px 5px; vertical-align: super; }
 .verse-note-marker:focus-visible { outline: 2px solid var(--accent); }
 .inline-confirmation, .inline-undo { font: 13px/1.5 'Instrument Sans', sans-serif; color: var(--muted); }
 .inline-confirmation a, .inline-undo button { color: var(--accent); }
@@ -1722,8 +1740,8 @@ h1 {
   .listen-spinner { animation: none; }
 }
 .seek {
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   border: 1px solid var(--line);
   background: var(--soft);
