@@ -175,7 +175,9 @@ describe('word and phrase selection actions', () => {
     expect(reader.selectedVerses).toEqual([])
     await wrapper.findAll('.verse')[0].trigger('click', { detail: 1 })
     expect(reader.selectedVerses).toEqual([1])
-    expect(wrapper.findAll('.verse')[1].attributes('style')).toContain('opacity: 0.7')
+    const verseOpacities = () => wrapper.findAll('.verse')
+      .map((verse) => Number((verse.element as HTMLElement).style.opacity || 1))
+    expect(verseOpacities()).toEqual([1, 1])
     const shiftDown = new MouseEvent('mousedown', { shiftKey: true, bubbles: true, cancelable: true })
     prose[1].element.dispatchEvent(shiftDown)
     expect(shiftDown.defaultPrevented).toBe(false)
@@ -183,7 +185,7 @@ describe('word and phrase selection actions', () => {
     expect(reader.selectedVerses).toEqual([1])
     await wrapper.findAll('.verse')[1].trigger('click', { shiftKey: true, detail: 1 })
     expect(reader.selectedVerses).toEqual([1, 2])
-    expect(wrapper.findAll('.verse').every((verse) => verse.attributes('style')?.includes('opacity: 1'))).toBe(true)
+    expect(verseOpacities()).toEqual([1, 1])
   })
 
   it('searches partial text across verses without changing the verse selection or blocking native copy', async () => {
