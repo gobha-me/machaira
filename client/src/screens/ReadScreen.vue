@@ -128,7 +128,8 @@ function onSwipeStart(event: TouchEvent) {
 function onSwipeEnd(event: TouchEvent) {
   const start = swipeStart
   swipeStart = null
-  if (!start || event.changedTouches.length !== 1) return
+  // A verse-number long press can open the passage menu after touchstart.
+  if (!start || event.changedTouches.length !== 1 || menuOpen.value) return
   // A long-press or drag that selected text is a selection gesture, not a page turn.
   const selection = window.getSelection()
   if (selection && !selection.isCollapsed) return
