@@ -309,6 +309,9 @@ export const useReader = defineStore('reader', {
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
       this.moduleName = name
+      // The previous book list is not valid for the requested module. A navigation that
+      // supersedes this discovery must fetch its own list, even for the same module name.
+      this.books = []
       this.error = null
       // Book-list discovery is part of loading the passage: keep the previous payload hidden.
       this.loadingChapter = true
@@ -362,8 +365,9 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
-      if (module !== this.moduleName) {
+      if (module !== this.moduleName || !this.books.length) {
         this.moduleName = module
+        this.books = []
         this.error = null
         this.loadingChapter = true
         try {
