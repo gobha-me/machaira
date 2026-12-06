@@ -117,6 +117,7 @@ async function pickModule(name: string) {
 }
 
 // ── Listen: explicit browser/local/cloud providers, with verse follow-along ──
+let listenedChapter: { book: string; chapter: number } | null = null
 const {
   supported: hasTTS,
   active: listening,
@@ -141,12 +142,19 @@ const {
   next: playNext,
   stop: stopListening
 } = useReadAloud({
-  verses: () => reader.data?.verses ?? [],
+  // Read once per start: snapshot the loaded passage whose verses are queued, so completion
+  // credits the chapter that actually played rather than the reader's live coordinates.
+  verses: () => {
+    const passage = reader.loadedPassage
+    listenedChapter = passage ? { book: passage.book, chapter: passage.chapter } : null
+    return passage?.verses ?? []
+  },
   startVerse: () => reader.selectedVerse,
   browserVoice: () => settings.browserVoiceURI ?? null,
   onComplete: () => {
     // Only a natural end marks the chapter read; cancellation and synthesis errors do not.
-    if (plan.enabled && reader.book) plan.markChapterRead(reader.book, reader.chapter)
+    const listened = listenedChapter
+    if (plan.enabled && listened) plan.markChapterRead(listened.book, listened.chapter)
   }
 })
 
@@ -186,8 +194,8 @@ if (paintSpokenWord) {
 // Footnotes pulled out of each verse, collected under the chapter (keyed by verse+label).
 const chapterNotes = computed(() => {
   const out: { verse: number; label: string; text: string }[] = []
-  if (!reader.data) return out
-  for (const v of reader.data.verses) {
+  if (!reader.loadedPassage) return out
+  for (const v of reader.loadedPassage.verses) {
     for (const note of v.notes) out.push({ verse: v.n, label: note.label, text: note.text })
   }
   return out
@@ -296,7 +304,7 @@ function fallbackWordFragment(verse: number, index = 0) {
 
 // Returned tags describe this chapter; their absence cannot establish module-wide support.
 const chapterHasStrongs = computed(
-  () => !!reader.data?.verses.some((v) => v.segments?.some((s) => s.kind === 'word' && s.strongs.length > 0))
+  () => !!reader.loadedPassage?.verses.some((v) => v.segments?.some((s) => s.kind === 'word' && s.strongs.length > 0))
 )
 
 function openWordStudy() {
@@ -399,7 +407,7 @@ onMounted(() => { composerHost.value = document.createElement('div') })
 onBeforeUnmount(() => composerHost.value?.remove())
 const expandedNotes = ref<string[]>([])
 const inlineError = ref<string | null>(null)
-const verseNumbers = computed(() => reader.data?.verses.map((verse) => verse.n) ?? [])
+const verseNumbers = computed(() => reader.loadedPassage?.verses.map((verse) => verse.n) ?? [])
 const filedNote = computed(() => notes.list.find((note) => note.id === savedNote.value?.id))
 function noteVerses(note: Pick<Note, 'refs'>) {
   return inlineNoteVerses(note.refs, reader.bookName, reader.chapter, verseNumbers.value)
@@ -688,7 +696,7 @@ function menuNote() {
       <button
         class="listen"
         :class="{ disabled: !hasTTS }"
-        :disabled="!hasTTS || !reader.data?.verses.length"
+        :disabled="!hasTTS || !reader.loadedPassage?.verses.length"
         :aria-pressed="listening"
         :title="hasTTS ? 'Read aloud' : 'Configure a read-aloud provider in Settings'"
         @click="toggleListen"
@@ -718,7 +726,7 @@ function menuNote() {
           >
             {{ reader.error }}
           </p>
-          <template v-else-if="reader.data">
+          <template v-else-if="reader.loadedPassage">
             <div class="eyebrow">
               {{ sectionLabels[reader.currentBook?.section ?? 'nt'] }}
             </div>
@@ -729,7 +737,7 @@ function menuNote() {
               class="meta"
               :title="activeTranslationLabel"
             >
-              {{ reader.data.verses.length }} verses · {{ reader.moduleName }}
+              {{ reader.loadedPassage.verses.length }} verses · {{ reader.moduleName }}
             </div>
 
             <p
@@ -759,7 +767,7 @@ function menuNote() {
               :style="versesStyle"
             >
               <template
-                v-for="v in reader.data.verses"
+                v-for="v in reader.loadedPassage.verses"
                 :key="v.n"
               >
                 <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Prose gestures supplement the native verse-number and word buttons. -->

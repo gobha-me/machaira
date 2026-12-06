@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
 import StudyScreen from './StudyScreen.vue'
-import { api } from '../services/api'
+import { api, type BookEntry } from '../services/api'
 import { useReader } from '../stores/reader'
 import { useLibrary } from '../stores/library'
 import { useNotes } from '../stores/notes'
@@ -57,6 +57,56 @@ function mockNoteCreation() {
     id: `note-${++nextId}`, title: '', body: '', tags: [], refs: [], createdAt: 1, updatedAt: 1, ...note
   }))
 }
+
+describe('passage navigation', () => {
+  it('hides the previous passage and actions until the latest translation loads', async () => {
+    const reader = useReader()
+    const books = [...reader.books]
+    const verse = reader.data!.verses[0]!
+    const text = 'Latest translation text'
+    const nextPassage = {
+      ...reader.data!,
+      module: 'BSB',
+      verses: [{ ...verse, text, segments: [{ kind: 'text' as const, text }] }]
+    }
+    let releaseSupersededBooks!: (value: BookEntry[]) => void
+    let releaseLatestBooks!: (value: BookEntry[]) => void
+    const supersededBooks = new Promise<BookEntry[]>((resolve) => { releaseSupersededBooks = resolve })
+    const latestBooks = new Promise<BookEntry[]>((resolve) => { releaseLatestBooks = resolve })
+    const discover = vi.spyOn(api, 'books').mockReturnValueOnce(supersededBooks).mockReturnValueOnce(latestBooks)
+    const chapter = vi.spyOn(api, 'chapter').mockResolvedValue(nextPassage)
+
+    expect(wrapper.get('[data-passage-context]').text()).toContain('Verse 1')
+    await wrapper.get('.cverse').trigger('contextmenu', { clientX: 20, clientY: 20 })
+    expect(document.querySelector('[aria-label="Passage actions"]')).not.toBeNull()
+
+    const superseded = reader.setModule('WEB')
+    await flushPromises()
+    expect(wrapper.get('.verse-picker .sub').text()).toBe('WEB')
+    expect(wrapper.get('[role="status"].loading').text()).toBe('Loading passage…')
+    expect(wrapper.find('[data-passage-context]').exists()).toBe(false)
+    expect(document.querySelector('[aria-label="Passage actions"]')).toBeNull()
+
+    const latest = reader.setModule('BSB')
+    releaseSupersededBooks(books)
+    await superseded
+    await flushPromises()
+    expect(discover.mock.calls).toEqual([['WEB'], ['BSB']])
+    expect(chapter).not.toHaveBeenCalled()
+    expect(wrapper.get('.verse-picker .sub').text()).toBe('BSB')
+    expect(wrapper.get('[role="status"].loading').text()).toBe('Loading passage…')
+    expect(wrapper.find('[data-passage-context]').exists()).toBe(false)
+
+    releaseLatestBooks(books)
+    await latest
+    await flushPromises()
+    expect(chapter).toHaveBeenCalledExactlyOnceWith('BSB', 'John', 1)
+    expect(wrapper.get('.verse-picker .sub').text()).toBe('BSB')
+    expect(wrapper.get('[data-passage-context] [data-selection-text]').text()).toBe(text)
+    await wrapper.get('.cverse').trigger('contextmenu', { clientX: 20, clientY: 20 })
+    expect(document.querySelector('[aria-label="Passage actions"]')).not.toBeNull()
+  })
+})
 
 describe('focused Study tools', () => {
   it('offers an install action without mistaking a tagged Bible, another dictionary, or catalog-only modules for installed Strong’s lexicons', async () => {
