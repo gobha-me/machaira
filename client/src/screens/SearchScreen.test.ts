@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
+import { getByRole } from '@testing-library/dom'
 import { useReader } from '../stores/reader'
 import { useNotes } from '../stores/notes'
 import { api, ApiError, type SearchHit, type SemanticSearchHit } from '../services/api'
@@ -569,29 +570,20 @@ describe('search accessibility', () => {
     expect(wrapper.find('.hint').exists()).toBe(false)
   })
 
-  it('opens a named ancient-writing dialog from the keyboard and returns focus after close', async () => {
+  it('opens the correctly named ancient-writing result from the keyboard', async () => {
     const user = userEvent.setup()
+    const open = vi.spyOn(useUi(), 'openGeneralBook').mockImplementation(() => undefined)
     vi.spyOn(api, 'search').mockResolvedValue([
       { kind: 'general-book', module: 'Ancient', key: 'Entry', title: 'Entry <script>', content: '<script>unsafe</script>' }
     ])
     await search('entry')
     await flushPromises()
     const result = wrapper.get('button.result').element as HTMLElement
+    expect(getByRole(wrapper.element as HTMLElement, 'button', { name: /Entry <script>.*Ancient.*<script>unsafe<\/script>/ })).toBe(result)
+    expect(result.querySelector('script')).toBeNull()
     result.focus()
     await user.keyboard('{Enter}')
-    const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.getAttribute('aria-modal')).toBe('true')
-    expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent).toBe('Entry <script>')
-    expect(dialog.querySelector('script')).toBeNull()
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Close')
-    await user.tab()
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Close')
-    await user.keyboard('{Escape}')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(document.activeElement).toBe(result)
-    await user.keyboard(' ')
-    await user.keyboard('{Enter}')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(open).toHaveBeenCalledExactlyOnceWith('Ancient', 'Entry')
     expect(document.activeElement).toBe(result)
   })
 })

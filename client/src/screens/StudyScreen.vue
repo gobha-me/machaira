@@ -82,7 +82,7 @@ const activeTab = ref<StudyTab>('compare')
 const notesOpen = ref(false)
 const notesDisclosure = ref<HTMLDetailsElement | null>(null)
 const passage = computed(() => ({ verseStart: focus.value, verseEnd: focusEnd.value }))
-const focusedVerses = computed(() => reader.data?.verses.filter(
+const focusedVerses = computed(() => reader.loadedPassage?.verses.filter(
   (verse) => verse.n >= focus.value && verse.n <= focusEnd.value
 ) ?? [])
 // Catalog descriptions are not evidence of which words in this passage carry tags.
@@ -272,7 +272,7 @@ function menuNote() {
         <span class="sub">{{ reader.moduleName }}</span>
       </div>
       <div
-        v-if="reader.data"
+        v-if="reader.loadedPassage"
         ref="selectionRoot"
         data-passage-context
         class="context serif"
@@ -375,7 +375,7 @@ function menuNote() {
           <ComparePanel
             v-if="tab.id === 'compare'"
             variant="page"
-            :rows="rows.filter((row) => row.verses.some((verse) => verse.text?.trim()))"
+            :rows="rows.filter((row) => row.status === 'unavailable' || row.verses.some((verse) => verse.text?.trim()))"
             :comparing="comparing"
             :error="compareError"
           />
