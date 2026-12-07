@@ -96,3 +96,25 @@ describe('Geneva commentary note markers', () => {
     )
   })
 })
+
+it('handles adjacent references in the quotation', () => {
+  const raw = geneva.replace('In {1} the {a} beginning', 'In the {1}{a} beginning')
+  assert.doesNotMatch(parseCommentaryMarkup(raw, 'Geneva').text, /\{[1a-e]\}|\([1a-e]\)/)
+})
+
+it('preserves individually quoted literal references', () => {
+  const raw = geneva.replace('In {1} the {a} beginning', 'In the notation “{a}”, then in {1} the {a} beginning')
+  const { text } = parseCommentaryMarkup(raw, 'Geneva')
+  assert.match(text, /In the notation “\{a\}”, then in the beginning/)
+  assert.doesNotMatch(text, /\(a\) From the beginning/)
+})
+
+it('does not move the quote boundary into an explanation', () => {
+  const raw = 'The {a} Word.<br /> (a) The note uses {x} and {y} as symbols.<br /> (x) is the first symbol. (y) is the second.'
+  assert.equal(parseCommentaryMarkup(raw, 'Geneva').text, 'The Word. The note uses {x} and {y} as symbols. (x) is the first symbol. (y) is the second.')
+})
+
+it('recognizes the leading explanation even when it starts with a lowercase word', () => {
+  const raw = 'The {a} Word.<br /> (a) meaning the Son. (a) This is a literal example.'
+  assert.equal(parseCommentaryMarkup(raw, 'Geneva').text, 'The Word. meaning the Son. (a) This is a literal example.')
+})
