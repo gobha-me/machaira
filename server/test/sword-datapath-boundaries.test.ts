@@ -33,6 +33,11 @@ describe('SWORD module layout validation', () => {
     assert.throws(() => validateSwordModuleFiles(config, files), SwordImportError)
   })
 
+  it('requires the files for the configured compression block type', () => {
+    const config = parseSwordModuleConfig(asv.replace('BlockType=BOOK', 'BlockType=CHAPTER'))
+    assert.throws(() => validateSwordModuleFiles(config, asvFiles), SwordImportError)
+  })
+
   for (const suffix of ['.dat', '.idx']) {
     it(`rejects a RawLD module missing its ${suffix} file`, () => {
       const config = parseSwordModuleConfig(dictionary)

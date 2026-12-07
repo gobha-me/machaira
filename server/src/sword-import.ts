@@ -101,7 +101,7 @@ export function validSwordModuleName(name: unknown): name is string {
   return typeof name === 'string' && name !== '.' && name !== '..' && /^[A-Za-z0-9_.-]{1,80}$/.test(name)
 }
 
-export function parseSwordModuleConfig(text: string): { name: string; driver: string; dataPath: string } {
+export function parseSwordModuleConfig(text: string): { name: string; driver: string; dataPath: string; blockType?: string } {
   const sections = [...text.matchAll(/^\s*\[([^\]]+)]\s*$/gm)]
   if (sections.length !== 1) throw new SwordImportError('Each module configuration must contain exactly one module')
   const section = sections[0][1].trim()
@@ -120,6 +120,11 @@ export function parseSwordModuleConfig(text: string): { name: string; driver: st
   }
   const clean = posix.normalize(dataPath).replace(/\/+$/, '')
   if (!clean.startsWith('modules/')) throw new SwordImportError('Module configuration has an unsafe DataPath')
+  if (driver === 'zText' || driver === 'zCom') {
+    const block = text.match(/^\s*BlockType\s*=\s*(.+?)\s*$/mi)?.[1]?.trim().toUpperCase()
+    const blockType = block === 'BOOK' ? 'b' : block === 'VERSE' ? 'v' : 'c'
+    return { name: section, driver, dataPath: clean, blockType }
+  }
   return { name: section, driver, dataPath: clean }
 }
 
@@ -139,8 +144,8 @@ export function validateSwordModuleFiles(config: ReturnType<typeof parseSwordMod
     ? stemSuffixes.every((suffix) => paths.has(`${dataPrefix}${suffix}`))
     : ['ot', 'nt'].some((testament) => {
       if (config.driver === 'zText' || config.driver === 'zCom') {
-        return ['b', 'c', 'v'].some((block) => ['zs', 'zv', 'zz'].every((suffix) =>
-          paths.has(`${dataPrefix}/${testament}.${block}${suffix}`)))
+        return ['zs', 'zv', 'zz'].every((suffix) =>
+          paths.has(`${dataPrefix}/${testament}.${config.blockType ?? 'c'}${suffix}`))
       }
       return paths.has(`${dataPrefix}/${testament}`) && paths.has(`${dataPrefix}/${testament}.vss`)
     })
