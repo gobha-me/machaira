@@ -54,17 +54,28 @@ watch(() => auth.state, (state) => {
 }, { flush: 'sync', immediate: true })
 
 const optionalFeatures = reactive([
-  { label: 'Notes', load: () => notes.load() },
-  { label: 'Highlights', load: () => reader.loadHighlights() },
+  { label: 'Notes', load: () => notes.load(), loaded: () => notes.loaded },
+  { label: 'Highlights', load: () => reader.loadHighlights(), loaded: () => reader.highlightsLoaded },
   { label: 'Reading plan', load: () => readingPlan.load() },
   { label: 'Study partner', load: () => aiProvider.load() },
   { label: 'Meaning search', load: () => semanticIndex.load() },
   { label: 'Read aloud', load: () => ttsProvider.load() },
   { label: 'Voice input', load: () => sttProvider.load() },
   { label: 'Chat history', load: () => chatConversations.load() }
-].map((feature) => ({ ...feature, loading: false, error: null as string | null })))
+].map((feature): { label: string; load: () => Promise<void>; loaded?: () => boolean } => feature)
+  .map((feature) => ({ ...feature, loading: false, error: null as string | null })))
 type OptionalFeature = typeof optionalFeatures[number]
 const degradedFeatures = computed(() => optionalFeatures.filter((feature) => feature.error !== null))
+
+// Settings can retry notes or highlights directly; drop the stale failure once the data arrives.
+watch(
+  () => optionalFeatures.map((feature) => feature.loaded?.() ?? false),
+  (loaded) => {
+    loaded.forEach((done, index) => {
+      if (done) optionalFeatures[index].error = null
+    })
+  }
+)
 
 // Fall back to Read if the plan gets turned off while its (now-hidden) tab is active.
 watch([() => ui.screen, () => readingPlan.enabled, personalReady], ([screen, enabled, ready]) => {
