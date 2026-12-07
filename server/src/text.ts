@@ -203,3 +203,189 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
     crossReferenceTargets: targets
   }
 }
+
+type GenevaMarker = { label: string; start: number; end: number }
+type GenevaExplanation = GenevaMarker & { startsWithCapital: boolean }
+type GenevaMatch = {
+  explanation: GenevaExplanation
+  previous: GenevaMatch | undefined
+  count: number
+  capitalCount: number
+}
+
+const GENEVA_SENTENCE_END = /[.!?]["'”’)\]]*(?=\s|$)/g
+
+function genevaReferences(quote: string): GenevaMarker[] {
+  // Complete outer brace expressions are literal. An incomplete outer brace
+  // can still contain a valid reference later in the quotation.
+  const open: number[] = []
+  const pairs: Array<[start: number, end: number]> = []
+  for (const { 0: brace, index } of quote.matchAll(/[{}]/g)) {
+    if (brace === '{') open.push(index)
+    else if (open.length > 0) pairs.push([open.pop()!, index + 1])
+  }
+
+  const sentenceEnds = quote.matchAll(GENEVA_SENTENCE_END)
+  let nextSentenceEnd = sentenceEnds.next()
+  let sentence = 0
+  let enclosingEnd = -1
+  let previousReferenceEnd = -1
+  const references: Array<GenevaMarker & { sentence: number }> = []
+  const referenceSentences = new Map<string, Set<number>>()
+  for (const [start, end] of pairs.sort((a, b) => a[0] - b[0])) {
+    if (start < enclosingEnd) continue
+    enclosingEnd = end
+    // A closing brace can precede an adjacent reference, but only if it
+    // belongs to a reference we already recognized, not a stray brace.
+    if (quote[start - 1] === '{' || quote[end] === '}' ||
+        (quote[start - 1] === '}' && previousReferenceEnd !== start)) continue
+    const label = /^\{([a-z]|\d+)\}$/.exec(quote.slice(start, end))?.[1]
+    if (!label) continue
+    // An individually quoted token is literal notation, even if its label
+    // also occurs as a genuine reference elsewhere in the quotation.
+    const left = quote.slice(0, start).trimEnd().slice(-1)
+    const right = quote.slice(end).trimStart()[0]
+    if ((left === '“' && right === '”') || (left === '‘' && right === '’') ||
+        (left === '"' && right === '"') || (left === "'" && right === "'")) continue
+    previousReferenceEnd = end
+
+    while (!nextSentenceEnd.done && nextSentenceEnd.value.index < start) {
+      sentence++
+      nextSentenceEnd = sentenceEnds.next()
+    }
+    references.push({ label, start, end, sentence })
+    // Geneva puts references before the words they annotate. When the same
+    // token stands alone in another sentence, preserve that occurrence as prose.
+    if (/^(?:\{(?:[a-z]|\d+)\})*\s*[\p{L}\p{N}]/u.test(quote.slice(end))) {
+      let sentences = referenceSentences.get(label)
+      if (!sentences) referenceSentences.set(label, (sentences = new Set()))
+      sentences.add(sentence)
+    }
+  }
+
+  return references.filter(({ label, sentence }) => referenceSentences.get(label)?.has(sentence) ?? true)
+}
+
+function betterGenevaMatch(candidate: GenevaMatch, current: GenevaMatch | undefined): boolean {
+  if (!current) return true
+  if (candidate.count !== current.count) return candidate.count > current.count
+  return candidate.capitalCount > current.capitalCount
+}
+
+function genevaExplanationLabels(
+  references: GenevaMarker[], explanations: GenevaExplanation[], leading: GenevaExplanation | undefined
+): GenevaMarker[] {
+  const order = new Map<string, number>()
+  for (const { label } of references) {
+    if (!order.has(label)) order.set(label, order.size)
+  }
+
+  // Find the longest sequence of explanations in quotation order. A duplicate
+  // can be literal prose, especially if the words after it continue a sentence.
+  const matches: Array<GenevaMatch | undefined> = []
+  const candidates = new Map<string, GenevaExplanation[]>()
+  let best: GenevaMatch | undefined
+  for (const explanation of explanations) {
+    // A matching label immediately after the quotation break starts an
+    // explanation even when the note text begins with a lowercase word.
+    // Later occurrences of that label are prose, not alternative starts.
+    if (explanation.label === leading?.label) continue
+    const rank = order.get(explanation.label)
+    if (rank === undefined) continue
+    let sameLabel = candidates.get(explanation.label)
+    if (!sameLabel) candidates.set(explanation.label, (sameLabel = []))
+    sameLabel.push(explanation)
+
+    let previous: GenevaMatch | undefined
+    for (let i = 0; i < rank; i++) {
+      const match = matches[i]
+      if (match && betterGenevaMatch(match, previous)) previous = match
+    }
+    const match = {
+      explanation,
+      previous,
+      count: (previous?.count ?? 0) + 1,
+      capitalCount: (previous?.capitalCount ?? 0) + Number(explanation.startsWithCapital)
+    }
+    if (betterGenevaMatch(match, matches[rank])) matches[rank] = match
+    if (betterGenevaMatch(match, best)) best = match
+  }
+
+  const paired = new Map<string, GenevaMarker>()
+  if (leading) paired.set(leading.label, leading)
+  for (let match = best; match; match = match.previous) {
+    paired.set(match.explanation.label, match.explanation)
+  }
+  // Use reference order to resolve duplicates, while accepting a unique
+  // explanation even when the module lists its notes out of order.
+  for (const [label, occurrences] of candidates) {
+    if (occurrences.length === 1) paired.set(label, occurrences[0])
+  }
+  return Array.from(paired.values()).sort((a, b) => a.start - b.start)
+}
+
+/** Parse commentary while keeping module-specific conventions out of Scripture text. */
+export function parseCommentaryMarkup(raw: string, module: string): ParsedVerse {
+  if (module.toLowerCase() !== 'geneva') return parseVerseMarkup(raw)
+
+  // Keep offsets into the original ThML while hiding markup and structured notes.
+  // A visible break separates the quotation from the explanations.
+  const mask = (markup: string): string => ' '.repeat(markup.length)
+  const breaks: Array<[start: number, end: number]> = []
+  const visible = raw
+    .replace(NOTE_DIV, mask)
+    .replace(TITLE_DIV, mask)
+    .replace(GBF_NOTE, mask)
+    .replace(OSIS_NOTE_BLOCKS, mask)
+    .replace(TAG, (tag, offset: number) => {
+      if (!/^<br\b[^>]*>$/i.test(tag)) return mask(tag)
+      breaks.push([offset, offset + tag.length])
+      return '\n' + ' '.repeat(tag.length - 1)
+    })
+    .replace(/&(?:nbsp|#0*160|#x0*a0);/gi, mask)
+    // Encoded quotes keep their width but read as quote characters.
+    .replace(/&(?:quot|apos|ldquo|rdquo|lsquo|rsquo|#0*(?:34|39|8216|8217|8220|8221)|#x0*(?:22|27|2018|2019|201c|201d));/gi, (entity) => '"'.repeat(entity.length))
+  if (breaks.length === 0) return parseVerseMarkup(raw)
+
+  const explanations: GenevaExplanation[] = []
+  for (const match of visible.matchAll(/(?:\n|[.!?]["'”’)\]]*(?=\s))\s*(\(([a-z]|\d+)\))(?=\s)/g)) {
+    const [prefixAndMarker, marker, label] = match
+    const end = match.index + prefixAndMarker.length
+    const startsWithCapital = /^\s+["'“‘([]*\p{Lu}/u.test(visible.slice(end))
+    explanations.push({ label, start: end - marker.length, end, startsWithCapital })
+  }
+
+  let markers: GenevaMarker[] = []
+  let pairCount = 0
+  for (const [quoteEnd, bodyStart] of breaks) {
+    const references = genevaReferences(visible.slice(0, quoteEnd))
+    const candidates = explanations.filter(({ start }) => start >= bodyStart)
+    const first = candidates[0]
+    const leading = first && !/\S/.test(visible.slice(bodyStart, first.start)) &&
+      references.some(({ label }) => label === first.label) ? first : undefined
+    const labels = genevaExplanationLabels(references, candidates, leading)
+    // Once a break introduces a paired explanation, later breaks are part
+    // of the note body, even if they offer more apparent reference pairs.
+    // For entries with introductory prose, retain the pair-count fallback.
+    if (!leading && labels.length <= pairCount) continue
+    const paired = new Set(labels.map(({ label }) => label))
+    markers = references.filter(({ label }) => paired.has(label)).concat(labels)
+    pairCount = labels.length
+    if (leading) break
+  }
+
+  let cleaned = ''
+  let offset = 0
+  for (let i = 0; i < markers.length; i++) {
+    const { start } = markers[i]
+    let { end } = markers[i]
+    // Treat consecutive markers as one removed span so deleting them cannot
+    // glue the surrounding words together.
+    while (i + 1 < markers.length && markers[i + 1].start === end) end = markers[++i].end
+    cleaned += raw.slice(offset, start)
+    if (/[\p{L}\p{N}\p{M}]$/u.test(raw.slice(0, start)) &&
+        /^[\p{L}\p{N}\p{M}]/u.test(raw.slice(end))) cleaned += ' '
+    offset = end
+  }
+  return parseVerseMarkup(cleaned + raw.slice(offset))
+}
