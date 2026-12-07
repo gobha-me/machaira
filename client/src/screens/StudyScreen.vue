@@ -82,7 +82,7 @@ const activeTab = ref<StudyTab>('compare')
 const notesOpen = ref(false)
 const notesDisclosure = ref<HTMLDetailsElement | null>(null)
 const passage = computed(() => ({ verseStart: focus.value, verseEnd: focusEnd.value }))
-const focusedVerses = computed(() => reader.data?.verses.filter(
+const focusedVerses = computed(() => reader.loadedPassage?.verses.filter(
   (verse) => verse.n >= focus.value && verse.n <= focusEnd.value
 ) ?? [])
 // Catalog descriptions are not evidence of which words in this passage carry tags.
@@ -151,8 +151,8 @@ const {
   menuOpen,
   selectionLabel,
   selectionHighlighted,
-  verseOpacity,
   verseBg,
+  verseClass,
   onVerseClick,
   onVerseContext,
   onVerseKeydown,
@@ -272,7 +272,7 @@ function menuNote() {
         <span class="sub">{{ reader.moduleName }}</span>
       </div>
       <div
-        v-if="reader.data"
+        v-if="reader.loadedPassage"
         ref="selectionRoot"
         data-passage-context
         class="context serif"
@@ -282,8 +282,9 @@ function menuNote() {
           v-for="v in focusedVerses"
           :key="v.n"
           class="cverse"
+          :class="verseClass(v.n)"
           :data-verse="v.n"
-          :style="{ background: cverseBg(v.n), opacity: verseOpacity(v.n) }"
+          :style="{ background: cverseBg(v.n) }"
           @mousedown="onVerseMouseDown"
           @pointerdown="onVersePointerDown(v.n, $event)"
           @pointermove="onVersePointerMove"
@@ -374,7 +375,7 @@ function menuNote() {
           <ComparePanel
             v-if="tab.id === 'compare'"
             variant="page"
-            :rows="rows.filter((row) => row.verses.some((verse) => verse.text?.trim()))"
+            :rows="rows.filter((row) => row.status === 'unavailable' || row.verses.some((verse) => verse.text?.trim()))"
             :comparing="comparing"
             :error="compareError"
           />
@@ -655,6 +656,23 @@ function menuNote() {
   cursor: text;
   border-radius: 3px;
   padding: 1px 2px;
+}
+/* Non-colour state markers shared with Read (#256). */
+.cverse.is-highlighted {
+  text-decoration: underline;
+  text-decoration-thickness: 3px;
+  text-decoration-color: color-mix(in oklab, var(--gold) 70%, var(--ink));
+  text-underline-offset: 4px;
+  text-decoration-skip-ink: none;
+}
+.cverse.is-selected {
+  outline: 1.5px dashed var(--ink);
+  outline-offset: 1px;
+}
+.cverse.is-selected .cvnum {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+  border-radius: 3px;
 }
 .wtap {
   user-select: text;

@@ -4,6 +4,7 @@ import { bookCode, parseReadingCursor, type ReadingCursor, type ScriptureTarget 
 import { AccountCache } from '../services/accountCache'
 import { api, type BookEntry, type ChapterPayload } from '../services/api'
 import { formatPassageRef } from '../utils/passageRef'
+import { adjacentChapter, type ChapterLocation } from '../utils/chapterNav'
 import { moduleLabel } from '../utils/moduleLabel'
 import { useLibrary } from './library'
 import { useSettings } from './settings'
@@ -20,6 +21,10 @@ interface ReaderState {
   rangeEnd: number | null
   highlights: Record<string, string>
   highlightError: string | null
+  // Whether the account's saved highlights have been fetched; `highlights` is incomplete until then.
+  highlightsLoaded: boolean
+  highlightsLoading: boolean
+  highlightsLoadError: string | null
   loadingChapter: boolean
   error: string | null
   ready: boolean
@@ -33,6 +38,9 @@ let readerGeneration = 0
 let moduleLoadGeneration = 0
 let chapterLoadGeneration = 0
 let highlightLoadGeneration = 0
+let latestHighlightLoad = 0
+// Keys changed by successful highlight edits while the latest highlight load is in flight.
+let touchedDuringLoad: Set<string> | null = null
 let referenceOpenGeneration = 0
 const positionSyncs = new WeakMap<object, AccountCache<ReadingCursor>>()
 const highlightMutations = new WeakMap<object, Promise<void>>()
@@ -83,6 +91,9 @@ export const useReader = defineStore('reader', {
     rangeEnd: null,
     highlights: {},
     highlightError: null,
+    highlightsLoaded: false,
+    highlightsLoading: false,
+    highlightsLoadError: null,
     loadingChapter: false,
     error: null,
     ready: false
@@ -106,11 +117,25 @@ export const useReader = defineStore('reader', {
         bibles[0]
       return preferred?.name ?? null
     },
+    // The chapter payload only while it is the settled passage. During navigation (book-list
+    // discovery or chapter loading) or after a failed one, this is null so no screen can present
+    // or act on the previous passage under the new reference.
+    loadedPassage(state): ChapterPayload | null {
+      if (state.loadingChapter || state.error) return null
+      return state.data
+    },
     currentBook(state): BookEntry | undefined {
       return state.books.find((b) => b.code === state.book)
     },
     bookName(): string {
       return this.currentBook?.name ?? this.book ?? ''
+    },
+    // Sequential chapter neighbours in the current translation's own book list; null at the ends.
+    previousChapter(state): ChapterLocation | null {
+      return adjacentChapter(state.books, state.book, state.chapter, -1)
+    },
+    nextChapter(state): ChapterLocation | null {
+      return adjacentChapter(state.books, state.book, state.chapter, 1)
     },
     selectionBounds(state): { lo: number; hi: number } | null {
       if (state.selectedVerse == null) return null
@@ -219,14 +244,41 @@ export const useReader = defineStore('reader', {
       if (generation === readerGeneration && this.activeUserId === userId) this.ready = true
       return initialResult
     },
-    async loadHighlights(): Promise<void> {
+    async loadHighlights({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
+      const accountGeneration = readerGeneration
       const generation = ++highlightLoadGeneration
-      const all = await api.highlights()
-      if (generation !== highlightLoadGeneration) return
-      const map: Record<string, string> = {}
-      for (const h of all) map[h.key] = h.color
-      this.highlights = map
-      this.highlightError = null
+      latestHighlightLoad = generation
+      const owns = () => accountGeneration === readerGeneration && latestHighlightLoad === generation
+      const touched = new Set<string>()
+      touchedDuringLoad = touched
+      this.highlightsLoading = true
+      if (refresh) this.highlightsLoaded = false
+      this.highlightsLoadError = null
+      try {
+        const all = await api.highlights()
+        if (!owns()) return
+        const map: Record<string, string> = {}
+        for (const h of all) map[h.key] = h.color
+        if (generation !== highlightLoadGeneration) {
+          // If the local map is incomplete, merge concurrent edits over the fetched set.
+          if (!owns() || this.highlightsLoaded) return
+          for (const key of touched) {
+            const color = this.highlights[key]
+            if (color) map[key] = color
+            else delete map[key]
+          }
+        }
+        this.highlights = map
+        this.highlightError = null
+        this.highlightsLoaded = true
+      } catch (error) {
+        if (!owns()) return
+        this.highlightsLoadError = (error as Error).message
+        throw error
+      } finally {
+        if (owns()) this.highlightsLoading = false
+        if (touchedDuringLoad === touched) touchedDuringLoad = null
+      }
     },
     async openRoute(
       target: PassageLocation,
@@ -303,7 +355,12 @@ export const useReader = defineStore('reader', {
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
       this.moduleName = name
+      // The previous book list is not valid for the requested module. A navigation that
+      // supersedes this discovery must fetch its own list, even for the same module name.
+      this.books = []
       this.error = null
+      // Book-list discovery is part of loading the passage: keep the previous payload hidden.
+      this.loadingChapter = true
       let books: BookEntry[]
       try {
         books = await api.books(name)
@@ -314,6 +371,7 @@ export const useReader = defineStore('reader', {
           this.activeUserId !== userId
         ) return
         this.books = []
+        this.loadingChapter = false
         this.error = (e as Error).message
         return
       }
@@ -335,11 +393,14 @@ export const useReader = defineStore('reader', {
       else {
         this.data = null
         this.clearSelection()
+        this.loadingChapter = false
       }
     },
-    async setBook(code: string): Promise<void> {
+    // Switch book and chapter together so a picker jump (e.g. John 3 -> Psalms 23) loads,
+    // persists and records in history only the requested chapter, never chapter 1 first.
+    async setBook(code: string, chapter = 1): Promise<void> {
       this.book = code
-      this.chapter = 1
+      this.chapter = chapter
       await this.loadChapter()
     },
     async openRef(
@@ -352,8 +413,12 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
-      if (module !== this.moduleName) {
+      // A reference opened during a switch supersedes the pending book list request.
+      if (module !== this.moduleName || !this.books.length) {
         this.moduleName = module
+        this.books = []
+        this.error = null
+        this.loadingChapter = true
         try {
           const books = await api.books(module)
           if (
@@ -368,6 +433,7 @@ export const useReader = defineStore('reader', {
             moduleGeneration !== moduleLoadGeneration ||
             this.activeUserId !== userId
           ) return
+          this.loadingChapter = false
           this.error = (e as Error).message
           return
         }
@@ -403,6 +469,8 @@ export const useReader = defineStore('reader', {
       }
 
       const generation = ++referenceOpenGeneration
+      const moduleGeneration = moduleLoadGeneration
+      const chapterGeneration = chapterLoadGeneration
       const originBook = this.book
       const originChapter = this.chapter
       let data: ChapterPayload
@@ -413,6 +481,8 @@ export const useReader = defineStore('reader', {
       }
       if (
         generation !== referenceOpenGeneration ||
+        moduleGeneration !== moduleLoadGeneration ||
+        chapterGeneration !== chapterLoadGeneration ||
         this.activeUserId !== userId ||
         this.moduleName !== moduleName ||
         this.book !== originBook ||
@@ -443,6 +513,13 @@ export const useReader = defineStore('reader', {
       this.persistPos()
       return { ok: true }
     },
+    // Move to the previous (-1) or next (1) chapter, crossing book boundaries. No-op at the ends.
+    async stepChapter(direction: -1 | 1): Promise<boolean> {
+      const target = direction === 1 ? this.nextChapter : this.previousChapter
+      if (!target) return false
+      const result = await this.openAvailableRef({ ...target, verseStart: null, verseEnd: null })
+      return result.ok
+    },
     async setChapter(n: number): Promise<void> {
       this.chapter = n
       await this.loadChapter()
@@ -451,12 +528,14 @@ export const useReader = defineStore('reader', {
       if (!this.moduleName || !this.book) return
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
+      const moduleGeneration = moduleLoadGeneration
       const loadGeneration = ++chapterLoadGeneration
       const moduleName = this.moduleName
       const book = this.book
       const chapter = this.chapter
       const stale = () =>
         readerLoadGeneration !== readerGeneration ||
+        moduleGeneration !== moduleLoadGeneration ||
         loadGeneration !== chapterLoadGeneration ||
         this.activeUserId !== userId ||
         this.moduleName !== moduleName ||
@@ -476,7 +555,7 @@ export const useReader = defineStore('reader', {
         this.data = null
         this.error = (e as Error).message
       } finally {
-        if (loadGeneration === chapterLoadGeneration) this.loadingChapter = false
+        if (!stale()) this.loadingChapter = false
       }
     },
     async restorePosition(): Promise<void> {
@@ -526,6 +605,7 @@ export const useReader = defineStore('reader', {
           )
           if (generation !== readerGeneration) return
           highlightLoadGeneration += 1
+          for (const key of keys) touchedDuringLoad?.add(key)
           const next = { ...this.highlights }
           for (const key of keys) {
             if (allOn) delete next[key]
@@ -555,6 +635,7 @@ export const useReader = defineStore('reader', {
       highlightLoadGeneration += 1
       referenceOpenGeneration += 1
       highlightMutations.delete(this)
+      touchedDuringLoad = null
       this.activeUserId = userId
       this.moduleName = null
       this.books = []
@@ -565,6 +646,9 @@ export const useReader = defineStore('reader', {
       this.rangeEnd = null
       this.highlights = {}
       this.highlightError = null
+      this.highlightsLoaded = false
+      this.highlightsLoading = false
+      this.highlightsLoadError = null
       this.loadingChapter = false
       this.error = null
       this.ready = false

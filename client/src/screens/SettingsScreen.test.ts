@@ -137,6 +137,26 @@ async function selectOpenOption(wrapper: VueWrapper, inputId: string, query: str
   await option!.trigger('mousedown')
 }
 
+describe('Settings theme controls', () => {
+  it('updates the pressed state of both theme buttons after choosing Ink', async () => {
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const wrapper = await mountSettings()
+    try {
+      const themeButtons = wrapper.findAll('button').filter((button) => ['Paper', 'Ink'].includes(button.text()))
+      expect(themeButtons.map((button) => [button.text(), button.attributes('aria-pressed')])).toEqual([
+        ['Paper', 'true'], ['Ink', 'false']
+      ])
+      await themeButtons.find((button) => button.text() === 'Ink')!.trigger('click')
+      expect(themeButtons.map((button) => [button.text(), button.attributes('aria-pressed')])).toEqual([
+        ['Paper', 'false'], ['Ink', 'true']
+      ])
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+})
+
 it('lets readers change typography alongside the existing text size and spacing controls', async () => {
   const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
   const pinia = createPinia()
