@@ -45,6 +45,28 @@ input, textarea { font-family: 'Instrument Sans', sans-serif; }
 
 .serif { font-family: var(--font-scripture); }
 
+/* Reduce motion (#257): e-ink panels ghost on every animated frame. App.vue sets
+   data-motion="reduce" from the member's setting (or the OS / E-ink theme), and
+   data-motion="full" when the member chose "Always off", which overrides the OS query. */
+:root[data-motion="reduce"],
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]),
+  :root:not([data-motion="full"]) *,
+  :root:not([data-motion="full"]) *::before,
+  :root:not([data-motion="full"]) *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Thin, unobtrusive scrollbars to match the calm aesthetic. */
 *::-webkit-scrollbar { width: 10px; height: 10px; }
 *::-webkit-scrollbar-thumb {

@@ -102,6 +102,16 @@ export function chapterKey(book: string, chapter: number): string {
   return `${book}/${chapter}`
 }
 
+const PLAN_CHAPTER_KEYS = new Set(FLAT.map((r) => chapterKey(r.book, r.chapter)))
+
+export function isPlanChapterKey(key: string): boolean {
+  return PLAN_CHAPTER_KEYS.has(key)
+}
+
+export function isPlanChapter(book: string, chapter: number): boolean {
+  return PLAN_CHAPTER_KEYS.has(chapterKey(book, chapter))
+}
+
 // The contiguous run of chapters assigned to a given day (0-based), ~3–4 chapters each.
 export function daySlice(day: number): Reading[] {
   const d = Math.max(0, Math.min(PLAN_DAYS - 1, day))

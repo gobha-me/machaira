@@ -56,6 +56,7 @@ export function createAppRouter(history: RouterHistory = createWebHashHistory())
     history,
     routes: [
       { path: '/read/:module?/:book?/:chapter?/:verse?', name: 'read', component: ReadScreen },
+      { path: '/books/:module', name: 'book', component: () => import('./screens/GeneralBookScreen.vue') },
       { path: '/plan', name: 'plan', component: PlanScreen },
       { path: '/map', name: 'map', component: () => import('./screens/MapScreen.vue') },
       { path: '/study', name: 'study', component: StudyScreen },

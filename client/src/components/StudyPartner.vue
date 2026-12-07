@@ -9,6 +9,7 @@ import { useUi } from '../stores/ui'
 import type { ChatMessage } from '../services/api'
 import MarkdownContent from './MarkdownContent.vue'
 import VoiceInputButton from './VoiceInputButton.vue'
+import { useReducedMotion } from '../composables/useReducedMotion'
 
 const props = defineProps<{
   passage: { reference: string; module: string; content: string }
@@ -19,6 +20,7 @@ const emit = defineEmits<{ close: [] }>()
 const aiProvider = useAiProvider()
 const chats = useChatConversations()
 const settings = useSettings()
+const reducedMotion = useReducedMotion()
 const reader = useReader()
 const ui = useUi()
 const bodyEl = ref<HTMLElement | null>(null)
@@ -396,7 +398,12 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
                 @open-scripture="openScripture(message.id, $event)"
               />
               <span
-                v-if="message.status === 'streaming'"
+                v-if="message.status === 'streaming' && reducedMotion"
+                class="stream-status"
+                role="status"
+              >Writing…</span>
+              <span
+                v-else-if="message.status === 'streaming'"
                 class="stream-cursor"
               />
               <div
@@ -528,6 +535,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .send.cancel { font-size: 11px; }
 .send:disabled, .composer input:disabled { opacity: .5; cursor: not-allowed; }
 @keyframes pulse { to { opacity: .35; } }
+.stream-status { margin-left: 4px; color: var(--muted); font-size: 12px; font-style: italic; }
 @media (max-width: 768px) {
   .partner { width: 100%; flex: 1; }
   .model { display: none; }

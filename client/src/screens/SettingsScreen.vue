@@ -13,7 +13,7 @@ import { useSemanticIndex } from '../stores/semanticIndex'
 import { useTtsProvider } from '../stores/ttsProvider'
 import { useReadAloud } from '../composables/useReadAloud'
 import { useSttProvider } from '../stores/sttProvider'
-import { ACCENTS, THEMES } from '../theme'
+import { ACCENTS, REDUCE_MOTION_OPTIONS, THEMES } from '../theme'
 import {
   exportAll,
   legacyImportComplete,
@@ -323,7 +323,33 @@ function resetPlan() {
   }
 }
 
+// Export only complete snapshots: both the notes and the highlights of this account must have loaded.
+const exportReady = computed(() => !importing.value
+  && notes.loaded && !notes.loading && !notes.loadError && reader.highlightsLoaded && !reader.highlightsLoading)
+const notesLoadError = computed(() => (!notes.loading ? notes.loadError : null))
+const highlightsLoadError = computed(() => (
+  !reader.highlightsLoaded && !reader.highlightsLoading ? reader.highlightsLoadError : null
+))
+const exportLoadFailed = computed(() => !exportReady.value
+  && !importing.value && !notes.loading && !reader.highlightsLoading
+  && (notesLoadError.value !== null || highlightsLoadError.value !== null))
+const exportLoadMessage = computed(() => {
+  const failed = [
+    notesLoadError.value !== null ? 'notes' : null,
+    highlightsLoadError.value !== null ? 'highlights' : null
+  ].filter(Boolean).join(' and ')
+  return `Couldn’t load your ${failed}: ${notesLoadError.value ?? highlightsLoadError.value}`
+})
+
+async function retryExportData() {
+  await Promise.allSettled([
+    notes.loaded && !notes.loadError ? null : notes.load(),
+    reader.highlightsLoaded || reader.highlightsLoading ? null : reader.loadHighlights()
+  ])
+}
+
 async function doExport() {
+  if (!exportReady.value || exporting.value) return
   exporting.value = true
   try {
     const highlights = Object.entries(reader.highlights).map(([key, color]) => ({ key, color }))
@@ -336,12 +362,13 @@ async function doExport() {
 }
 
 async function importLegacyData() {
-  if (!auth.user || importDone.value) return
+  const user = auth.user
+  if (!user || importing.value || importDone.value) return
   const noteCount = legacyNotes.value.length
   const highlightCount = legacyHighlights.value.length
   const confirmed = window.confirm(
     `Import ${noteCount} browser note${noteCount === 1 ? '' : 's'} and `
-      + `${highlightCount} highlight${highlightCount === 1 ? '' : 's'} into ${auth.user.username}? `
+      + `${highlightCount} highlight${highlightCount === 1 ? '' : 's'} into ${user.username}? `
       + 'Existing server records will not be overwritten.'
   )
   if (!confirmed) return
@@ -349,10 +376,15 @@ async function importLegacyData() {
   importMessage.value = ''
   try {
     const result = await api.importPersonalData(legacyNotes.value, legacyHighlights.value)
-    markLegacyImportComplete(auth.user.id)
+    if (auth.user?.id !== user.id) return
+    const refresh = Promise.allSettled([
+      notes.load({ refresh: true }),
+      reader.loadHighlights({ refresh: true })
+    ])
+    markLegacyImportComplete(user.id)
     importDone.value = true
     importMessage.value = `Imported ${result.notesImported} notes and ${result.highlightsImported} highlights`
-    await Promise.all([notes.load(), reader.loadHighlights()])
+    await refresh
   } catch (error) {
     importMessage.value = `Import failed: ${(error as Error).message}`
   } finally {
@@ -856,6 +888,40 @@ async function cancelSemanticIndex(): Promise<void> {
               @click="settings.setTheme(t.id)"
             >
               {{ t.label }}
+            </button>
+          </div>
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <div
+              id="reduce-motion-label"
+              class="row-title"
+            >
+              Reduce motion
+            </div>
+            <div class="row-sub">
+              Stops animations and fades; helps e-ink screens
+            </div>
+          </div>
+          <div class="spacer" />
+          <div
+            class="segmented"
+            role="radiogroup"
+            aria-labelledby="reduce-motion-label"
+          >
+            <button
+              v-for="option in REDUCE_MOTION_OPTIONS"
+              :key="option.value"
+              class="seg"
+              role="radio"
+              :aria-checked="settings.reduceMotion === option.value"
+              :style="{
+                background: settings.reduceMotion === option.value ? 'var(--accent)' : 'transparent',
+                color: settings.reduceMotion === option.value ? 'var(--on-accent)' : 'var(--muted)'
+              }"
+              @click="settings.setReduceMotion(option.value)"
+            >
+              {{ option.label }}
             </button>
           </div>
         </div>
@@ -2298,14 +2364,36 @@ async function cancelSemanticIndex(): Promise<void> {
             <div class="row-sub">
               Notes and highlights as Markdown + JSON — yours, portable
             </div>
+            <div
+              v-if="exportLoadFailed"
+              class="row-sub"
+              role="alert"
+            >
+              {{ exportLoadMessage }}
+            </div>
+            <div
+              v-else-if="!exportReady"
+              class="row-sub"
+              role="status"
+            >
+              Loading your notes and highlights…
+            </div>
           </div>
           <div class="spacer" />
           <button
+            v-if="exportLoadFailed"
             class="pill action hover-line"
-            :disabled="exporting"
+            @click="retryExportData"
+          >
+            Retry loading
+          </button>
+          <button
+            v-else
+            class="pill action hover-line"
+            :disabled="exporting || !exportReady"
             @click="doExport"
           >
-            {{ exporting ? 'Exporting…' : 'Export' }}
+            {{ exporting ? 'Exporting…' : exportReady ? 'Export' : 'Loading…' }}
           </button>
         </div>
       </div>
@@ -2421,6 +2509,14 @@ h1 {
   padding: 8px 16px;
   font-size: 12.5px;
   font-weight: 600;
+}
+/* The chosen theme carries a check and heavier weight, not only the fill (#256). */
+.seg[aria-pressed='true'] {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.seg[aria-pressed='true']::before {
+  content: '\2713\00a0';
 }
 .swatches {
   display: flex;

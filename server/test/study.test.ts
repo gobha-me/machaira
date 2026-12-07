@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { after, before, describe, it } from 'node:test'
+import type { FastifyInstance } from 'fastify'
+import { cp, mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { SESSION_COOKIE } from '../src/auth.ts'
+import { installStudySwordFixtures } from './fixtures/study-sword.ts'
+
+const repeatedQueries = [
+  ['/api/search?q=light&q=dark', 'q'],
+  ['/api/search?q=&q=', 'q'],
+  ['/api/search?q=%20&q=%09', 'q'],
+  ['/api/search?q=light%20%26%20dark&q=light%20%26%20dark', 'q'],
+  ['/api/search?q=light&modules=ASV&modules=KJV', 'modules'],
+  ['/api/search?q=light&modules=&modules=', 'modules'],
+  ['/api/search?q=light&modules=ASV%2CKJV&modules=WEB', 'modules'],
+  ['/api/compare/John/3/16?modules=ASV&modules=KJV', 'modules'],
+  ['/api/compare/John/3/16?modules=&modules=', 'modules'],
+  ['/api/compare/John/3/16?modules=ASV%2CKJV&modules=WEB', 'modules']
+] as const
+
+describe('study route query parameters', () => {
+  let app: FastifyInstance
+  let cookie: string
+  let sandbox: string
+  let sword: typeof import('../src/sword.ts')
+
+  before(async () => {
+    sandbox = await mkdtemp(join(tmpdir(), 'machaira-study-test-'))
+    const server = join(sandbox, 'server')
+    await mkdir(server)
+    await cp(new URL('../src/', import.meta.url), join(server, 'src'), { recursive: true })
+    await cp(new URL('../package.json', import.meta.url), join(server, 'package.json'))
+    await symlink(await realpath(new URL('../../node_modules', import.meta.url)), join(sandbox, 'node_modules'), 'dir')
+    await symlink(fileURLToPath(new URL('../resources/', import.meta.url)), join(server, 'resources'), 'dir')
+    const moduleUrl = (name: string) => pathToFileURL(join(server, 'src', name)).href
+    const { buildApp } = await import(moduleUrl('app.ts')) as typeof import('../src/app.ts')
+    sword = await import(moduleUrl('sword.ts')) as typeof import('../src/sword.ts')
+    app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false })
+    const bootstrap = await app.inject({
+      method: 'POST', url: '/api/auth/bootstrap',
+      payload: { username: 'StudyTester', password: randomBytes(24).toString('hex') }
+    })
+    assert.equal(bootstrap.statusCode, 201)
+    const session = bootstrap.cookies.find(({ name }) => name === SESSION_COOKIE)
+    assert.ok(session)
+    cookie = `${session.name}=${session.value}`
+  })
+
+  after(async () => {
+    try { await app?.close() } finally {
+      if (sandbox) await rm(sandbox, { recursive: true, force: true })
+    }
+  })
+
+  const authenticatedGet = (url: string) => app.inject({ method: 'GET', url, headers: { cookie } })
+
+  for (const [url, field] of repeatedQueries) {
+    it(`rejects repeated ${field} in ${url}`, async () => {
+      const response = await authenticatedGet(url)
+      assert.equal(response.statusCode, 400)
+      assert.deepEqual(response.json(), { error: `${field} must be a single string` })
+    })
+  }
+
+  it('requires a session for scalar and repeated queries', async () => {
+    for (const url of [
+      '/api/search?q=light&modules=ASV',
+      '/api/compare/John/3/16?modules=ASV',
+      ...repeatedQueries.map(([url]) => url)
+    ]) {
+      const response = await app.inject(url)
+      assert.equal(response.statusCode, 401, url)
+      assert.deepEqual(response.json(), { error: 'Authentication required' }, url)
+    }
+  })
+
+  it('keeps the empty result for missing, empty, and whitespace search terms', async () => {
+    for (const url of ['/api/search', '/api/search?q=', '/api/search?q=%20%09']) {
+      const response = await authenticatedGet(url)
+      assert.equal(response.statusCode, 200, url)
+      assert.deepEqual(response.json(), { query: '', results: [] }, url)
+    }
+  })
+
+  it('rejects an invalid search scope', async () => {
+    const response = await authenticatedGet('/api/search?q=light&scope=invalid')
+    assert.equal(response.statusCode, 400)
+    assert.deepEqual(response.json(), { error: 'Invalid search scope' })
+  })
+
+  it('trims scalar search text and accepts both scalar and comma-separated module selections', async (t) => {
+    const fixtures = await installStudySwordFixtures(t, sword)
+    for (const selection of [fixtures.slice(0, 1), fixtures]) {
+      const modules = encodeURIComponent(selection.map(({ module }) => module).join(', '))
+      const search = await authenticatedGet(`/api/search?q=%20beginning%20&modules=${modules}`)
+      assert.equal(search.statusCode, 200)
+      assert.deepEqual(search.json(), {
+        query: 'beginning', count: selection.length,
+        results: selection.map(({ module, content }) => ({
+          kind: 'scripture', module, book: 'John', bookName: 'John', chapter: 1, verse: 1, content
+        }))
+      })
+
+      const compare = await authenticatedGet(`/api/compare/John/1/1?modules=${modules}`)
+      assert.equal(compare.statusCode, 200)
+      assert.deepEqual(compare.json(), {
+        book: 'John', bookName: 'John', chapter: 1, verseStart: 1, verseEnd: 1,
+        translations: selection.map(({ module, license, content }) => ({
+          module, hasStrongs: false, license, status: 'same', verses: [{ n: 1, chapter: 1, text: content }]
+        }))
+      })
+    }
+  })
+})

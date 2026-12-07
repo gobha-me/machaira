@@ -52,7 +52,10 @@ onUnmounted(() => phone.removeEventListener('change', resize))
 </script>
 
 <template>
-  <nav class="rail">
+  <nav
+    class="rail"
+    aria-label="Main navigation"
+  >
     <div class="brand">
       <div class="brand-mark" />
       <div class="brand-name serif">

@@ -50,7 +50,7 @@ async function measureTabs(page: Page, width: number) {
 }
 
 async function checkTabs(page: Page, width: number, fontSize: number) {
-  const nav = page.getByRole('navigation')
+  const nav = page.getByRole('navigation', { name: 'Main navigation' })
   await expect(nav).toHaveCount(1)
   const tabs = nav.getByRole('button')
   await expect(tabs).toHaveCount(5)
