@@ -62,7 +62,6 @@ async function createUser() {
   if (!canCreate.value) return
   createMessage.value = ''
   createError.value = ''
-  usersError.value = ''
   busy.value = true
   try {
     const created = await api.createUser(newUsername.value, newUserPassword.value, newUserRole.value)
@@ -70,6 +69,7 @@ async function createUser() {
     newUserPassword.value = ''
     newUserRole.value = 'member'
     createMessage.value = `Account ${created.username} created.`
+    usersError.value = ''
     await loadUsers()
   } catch (caught) {
     createError.value = errorMessage(caught)

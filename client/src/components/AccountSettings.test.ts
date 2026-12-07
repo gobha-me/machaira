@@ -45,9 +45,11 @@ describe('Account provisioning', () => {
   })
 
   it('reports successful provisioning and refreshes the list', async () => {
-    vi.mocked(api.users).mockResolvedValueOnce([]).mockResolvedValueOnce([member])
+    vi.mocked(api.users).mockRejectedValueOnce(new ApiError(503, { message: 'User list unavailable' })).mockResolvedValueOnce([member])
     const wrapper = mountSettings()
     try {
+      await flushPromises()
+      expect(wrapper.get('.users-error').text()).toContain('User list unavailable')
       const form = wrapper.get('.create-form')
       await form.get<HTMLInputElement>('input[aria-label="Username"]').setValue('Reader')
       await form.get<HTMLInputElement>('input[aria-label="Temporary password"]').setValue('a valid password')
@@ -57,15 +59,19 @@ describe('Account provisioning', () => {
       expect(form.get('[role="status"]').text()).toContain('Reader')
       expect(form.get('[role="status"]').text()).toContain('created')
       expect(wrapper.get('.user-row').text()).toContain('Reader')
+      expect(wrapper.find('.users-error').exists()).toBe(false)
       expect(form.get<HTMLInputElement>('input[aria-label="Username"]').element.value).toBe('')
       expect(form.get<HTMLInputElement>('input[aria-label="Temporary password"]').element.value).toBe('')
     } finally { wrapper.unmount() }
   })
 
   it('announces a failed provision and preserves the entered fields', async () => {
+    vi.mocked(api.users).mockRejectedValueOnce(new ApiError(503, { message: 'User list unavailable' }))
     vi.mocked(api.createUser).mockRejectedValue(new ApiError(409, { message: 'Username already exists' }))
     const wrapper = mountSettings()
     try {
+      await flushPromises()
+      expect(wrapper.get('.users-error').text()).toContain('User list unavailable')
       const form = wrapper.get('.create-form')
       await form.get<HTMLInputElement>('input[aria-label="Username"]').setValue('Reader')
       await form.get<HTMLInputElement>('input[aria-label="Temporary password"]').setValue('a valid password')
@@ -73,6 +79,7 @@ describe('Account provisioning', () => {
       await form.trigger('submit')
       await flushPromises()
       expect(form.get('[role="alert"]').text()).toContain('Username already exists')
+      expect(wrapper.get('.users-error').text()).toContain('User list unavailable')
       expect(form.get<HTMLInputElement>('input[aria-label="Username"]').element.value).toBe('Reader')
       expect(form.get<HTMLInputElement>('input[aria-label="Temporary password"]').element.value).toBe('a valid password')
       expect(form.get<HTMLSelectElement>('select').element.value).toBe('admin')
