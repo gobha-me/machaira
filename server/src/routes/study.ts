@@ -8,18 +8,33 @@ export async function registerStudy(app: FastifyInstance): Promise<void> {
   app.get<{
     Params: { book: string; chapter: string; verse: string }
     Querystring: { modules?: string }
-  }>('/api/compare/:book/:chapter/:verse', async (req) => {
+  }>('/api/compare/:book/:chapter/:verse', async (req, reply) => {
+    if (req.query.modules !== undefined && typeof req.query.modules !== 'string') {
+      return reply.code(400).send({ error: 'modules must be a single string' })
+    }
     const { book } = req.params
     const chapter = Number(req.params.chapter)
-    // :verse is either "N" (single verse) or "lo-hi" (a range).
-    const [a, b] = req.params.verse.split('-').map(Number)
-    const lo = Math.min(a, b || a)
-    const hi = Math.max(a, b || a)
+    const range = /^(\d+)(?:-(\d+))?$/.exec(req.params.verse)
+    const first = Number(range?.[1])
+    const last = Number(range?.[2] ?? range?.[1])
+    // The native chapter reader accepts a signed 32-bit chapter number.
+    if (!/^\d+$/.test(req.params.chapter) || chapter < 1 || chapter > 0x7fffffff ||
+        !Number.isSafeInteger(first) || first < 1 || !Number.isSafeInteger(last) || last < 1) {
+      return reply.code(400).send({ error: 'Invalid Compare reference' })
+    }
+    const lo = Math.min(first, last)
+    const hi = Math.max(first, last)
     const requested = (req.query.modules ?? '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
     const translations = await compareRange(book, chapter, lo, hi, requested)
+    if (translations === null) {
+      return reply.code(409).send({
+        error: 'compare-source-unavailable',
+        message: 'The source translation is no longer available. Select an installed translation to compare.'
+      })
+    }
     return { book, bookName: bookInfo(book).name, chapter, verseStart: lo, verseEnd: hi, translations }
   })
 
@@ -46,6 +61,12 @@ export async function registerStudy(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { modules?: string; q?: string; type?: string; scope?: string } }>(
     '/api/search',
     async (req, reply) => {
+      if (req.query.q !== undefined && typeof req.query.q !== 'string') {
+        return reply.code(400).send({ error: 'q must be a single string' })
+      }
+      if (req.query.modules !== undefined && typeof req.query.modules !== 'string') {
+        return reply.code(400).send({ error: 'modules must be a single string' })
+      }
       let scope
       try { scope = parseSearchScope(req.query.scope) }
       catch { return reply.code(400).send({ error: 'Invalid search scope' }) }

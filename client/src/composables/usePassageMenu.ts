@@ -14,10 +14,8 @@ interface UsePassageMenuOptions {
   onWordTap?: (verse: number, strongs: string[], target: HTMLElement) => void | Promise<void>
 }
 
-// Verse-selection gestures, their presentation ("bring the passage forward"), and the floating
-// action menu they open. Extracted so Read and Study share one implementation instead of two
-// copies that drift — the drift is what left Study without dimming and with its own click
-// semantics (#24). Reader-coupled: the selection lives in the store, not here.
+// Read and Study share verse-selection gestures, visual markers, and the floating action menu.
+// The reader store owns the selection.
 export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   const reader = useReader()
 
@@ -28,7 +26,8 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   // what #27 asked for. Only openAt() opens it.
   const menuDismissed = ref(true)
   let keyboardOpener: HTMLElement | null = null
-  const menuOpen = computed(() => reader.selectedVerse != null && !menuDismissed.value)
+  // The menu acts on the visible passage only; it never opens over a pending or failed one.
+  const menuOpen = computed(() => reader.selectedVerse != null && !menuDismissed.value && !!reader.loadedPassage)
 
   const selectionLabel = computed(() => {
     if (reader.selectedVerse == null) return ''
@@ -41,7 +40,7 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   )
 
   const selectionCrossReferences = computed(() =>
-    crossReferencesForVerses(reader.data?.verses ?? [], reader.selectedVerses)
+    crossReferencesForVerses(reader.loadedPassage?.verses ?? [], reader.selectedVerses)
   )
   const crossReferencesAvailable = computed(() => selectionCrossReferences.value.length > 0)
   const crossReferencesReason = computed(
@@ -51,18 +50,22 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
       }.`
   )
 
-  // Bring the selected passage forward by dimming the rest, whenever a selection is active.
-  function verseOpacity(n: number): number {
-    if (reader.selectedVerse == null) return 1
-    return reader.selectedVerses.includes(n) ? 1 : 0.7
-  }
-
-  // A highlight wins over the selection tint; the tint marks the brought-forward range.
+  // A highlight wins over the selection tint.
   function verseBg(n: number): string {
     const hl = reader.highlightColor(n)
     if (hl) return hl
     if (reader.selectedVerses.includes(n)) return 'color-mix(in oklab, var(--accent) 12%, transparent)'
     return 'transparent'
+  }
+
+  // Non-colour cues for the same states (#256): greyscale/e-ink panels and colour-blind readers
+  // can't tell the tints apart. The classes stack, so a verse that is both highlighted and
+  // selected shows the highlight underline inside the selection's dashed outline.
+  function verseClass(n: number): Record<string, boolean> {
+    return {
+      'is-highlighted': !!reader.highlightColor(n),
+      'is-selected': reader.selectedVerses.includes(n)
+    }
   }
 
   function openAt(e: MouseEvent) {
@@ -221,8 +224,8 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     selectionCrossReferences,
     crossReferencesAvailable,
     crossReferencesReason,
-    verseOpacity,
     verseBg,
+    verseClass,
     onVerseClick,
     onVerseContext,
     onVerseKeydown,

@@ -18,7 +18,6 @@ const approved = new Map<number, readonly [string, string, readonly string[]]>([
   [318, ['page-has-heading-one', 'html', ['journal']]],
   [319, ['color-contrast', '#study-partner :is(#study-partner-title, .dn-title)', ['study partner']]],
   [320, ['color-contrast', '.drawer :is(#library-details-title, p:not([class]), dd, .coverage > span)', ['library available details', 'library installed details']]],
-  [321, ['color-contrast', '.entry-dialog :is(#search-entry-title, .entry-text)', ['search entry dialog']]],
   [322, ['color-contrast', '.item .tagchip', ['journal']]],
   [323, ['color-contrast', '.source-card .installed', ['library']]]
 ] as const)

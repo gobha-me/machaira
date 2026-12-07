@@ -1,4 +1,9 @@
 // OSIS-shaped excerpts/variants exercise the markup boundaries without installing modules.
+export const lsvPoetryVerse = {
+  markup: 'In pastures of tender grass He causes me to lie down, || By quiet waters He leads me.',
+  lines: ['In pastures of tender grass He causes me to lie down,', 'By quiet waters He leads me.']
+}
+
 export const spacingCases = [
   {
     name: 'LSV transChange inside literal added-word brackets',
@@ -64,5 +69,44 @@ export const spacingCases = [
     name: 'Geneva John 1:1 regression',
     markup: 'In the beginning was that <w>Word</w>, and that Word was with God, and that Word was God.',
     expected: 'In the beginning was that Word, and that Word was with God, and that Word was God.'
+  }
+]
+
+export const ordinaryWordEntityCases = [
+  {
+    name: 'escaped angle brackets in a bare wrapper',
+    markup: '<w>&lt;word&gt;</w>',
+    expected: '<word>'
+  },
+  {
+    name: 'escaped less-than entity in a bare wrapper',
+    markup: '<w>&amp;lt;</w>',
+    expected: '&lt;'
+  },
+  {
+    name: 'escaped ampersand entity with an empty lemma',
+    markup: '<w lemma="">&amp;amp;</w>',
+    expected: '&amp;'
+  },
+  {
+    name: 'escaped angle brackets and entity with an invalid lemma',
+    markup: '<w lemma="strong:invalid">&lt;word&gt; &amp;lt;</w>',
+    expected: '<word> &lt;'
+  },
+  {
+    name: 'adjacent ordinary wrappers with escaped quotes and punctuation',
+    markup: '(<w>&quot;the&quot;</w><w lemma="">&lt;word&gt;</w>' +
+      '<w lemma="strong:invalid">&apos;here&apos;</w>),',
+    expected: `("the" <word> 'here'),`
+  },
+  {
+    name: 'incomplete entities',
+    markup: '<w>&lt &amp &amp;quot</w>',
+    expected: '&lt &amp &quot'
+  },
+  {
+    name: 'literal formatting tags around escaped markup',
+    markup: '<w><hi><transChange type="added">&lt;word&gt;</transChange></hi></w>',
+    expected: '<word>'
   }
 ]
