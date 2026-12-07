@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { toRaw } from 'vue'
 import { bookCode, parseReadingCursor, type ReadingCursor, type ScriptureTarget } from '@machaira/scripture'
 import { AccountCache } from '../services/accountCache'
 import { api, type BookEntry, type ChapterPayload } from '../services/api'
@@ -183,7 +184,7 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const generation = readerGeneration
       if (!userId) return
-      await positionSyncs.get(this)?.restore()
+      await positionSyncs.get(toRaw(this))?.restore()
       if (generation !== readerGeneration || this.activeUserId !== userId) return
       const lib = useLibrary()
       await lib.load()
@@ -205,7 +206,7 @@ export const useReader = defineStore('reader', {
           return result
         }
       }
-      const saved = positionSyncs.get(this)?.current
+      const saved = positionSyncs.get(toRaw(this))?.current
       if (saved && bibles.some((m) => m.name === saved.moduleName)) {
         // Set book/chapter first so setModule can preserve a fully valid saved passage.
         this.book = saved.book
@@ -481,11 +482,11 @@ export const useReader = defineStore('reader', {
       }
     },
     async restorePosition(): Promise<void> {
-      await positionSyncs.get(this)?.restore()
+      await positionSyncs.get(toRaw(this))?.restore()
     },
     persistPos(): void {
       if (!this.activeUserId || !this.moduleName || !this.book) return
-      positionSyncs.get(this)?.update({ moduleName: this.moduleName, book: this.book, chapter: this.chapter })
+      positionSyncs.get(toRaw(this))?.update({ moduleName: this.moduleName, book: this.book, chapter: this.chapter })
     },
     // Plain click: single-verse select, toggling off only when re-clicking a lone verse.
     // Clicking within an existing range collapses back to a single anchor.
@@ -549,7 +550,7 @@ export const useReader = defineStore('reader', {
       }
     },
     activateUser(userId: string | null): void {
-      positionSyncs.get(this)?.activate(null)
+      positionSyncs.get(toRaw(this))?.activate(null)
       readerGeneration += 1
       moduleLoadGeneration += 1
       chapterLoadGeneration += 1
@@ -581,7 +582,7 @@ export const useReader = defineStore('reader', {
           void this.openRef(value.moduleName, value.book, value.chapter)
         }
       })
-      positionSyncs.set(this, sync)
+      positionSyncs.set(toRaw(this), sync)
       sync.activate(userId)
     }
   }

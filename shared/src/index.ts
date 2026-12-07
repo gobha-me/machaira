@@ -166,12 +166,17 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+const WORD_CHARACTER = /[\p{L}\p{N}_]/u
 const DISPLAY_BOOKS = bookReferenceNames().map(escapeRegex).join('|')
+// An attached verse ("4:2") ends the range. With spaces on both sides of the colon,
+// a recognized numbered book and chapter can start a separate reference ("4 : 2 John 1").
+const DISPLAY_RANGE_ENDPOINT =
+  `(?:\\s*:|\\s+:\\s+(?!(?:${DISPLAY_BOOKS})\\s+\\d+(?!${WORD_CHARACTER.source})))` +
+  `(\\d+)(?!${WORD_CHARACTER.source})`
 const DISPLAY_REFERENCE = new RegExp(
-  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+))?)?`,
+  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+)(?:${DISPLAY_RANGE_ENDPOINT})?)?)?`,
   'giu'
 )
-const WORD_CHARACTER = /[\p{L}\p{N}_]/u
 
 /** Find explicit display references while retaining their exact source spans for rendering. */
 export function findDisplayReferences(value: string): ScriptureReferenceMatch[] {
@@ -184,6 +189,9 @@ export function findDisplayReferences(value: string): ScriptureReferenceMatch[] 
     if ((start > 0 && WORD_CHARACTER.test(value[start - 1])) || WORD_CHARACTER.test(value[end] ?? '')) {
       continue
     }
+    // A range ending in chapter:verse cannot be represented by a single-chapter target. The match
+    // already spans the endpoint, so scanning resumes after it rather than inside it.
+    if (match[5] !== undefined) continue
     const parsed = target(match[1], match[2], match[3], match[4])
     if (parsed) results.push({ start, end, label: match[0], target: parsed })
   }
@@ -206,3 +214,4 @@ export function parseCrossReferenceTargets(markup: string, label: string): Scrip
 
 export * from './reader-state.js'
 export * from './cross-reference-map.js'
+export { localProviderEndpoint } from './provider-url.js'

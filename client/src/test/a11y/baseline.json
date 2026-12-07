@@ -1,0 +1,157 @@
+[
+  {
+    "rule": "region",
+    "node": ".passage-actions",
+    "reason": "Teleported passage toolbar is outside landmarks.",
+    "issue": "https://github.com/gobha-me/machaira/issues/315",
+    "screens": [
+      "passage actions"
+    ],
+    "themes": [
+      "paper",
+      "ink",
+      "cream",
+      "softBlue"
+    ],
+    "viewports": [
+      320,
+      1280
+    ]
+  },
+  {
+    "rule": "button-name",
+    "node": "button.toggle[role=\"switch\"]",
+    "reason": "Settings switches lack accessible names.",
+    "issue": "https://github.com/gobha-me/machaira/issues/316",
+    "screens": [
+      "settings"
+    ],
+    "themes": [
+      "paper",
+      "ink",
+      "cream",
+      "softBlue"
+    ],
+    "viewports": [
+      320,
+      1280
+    ]
+  },
+  {
+    "rule": "landmark-unique",
+    "node": ".app-main",
+    "reason": "Library main duplicates the shell main.",
+    "issue": "https://github.com/gobha-me/machaira/issues/317",
+    "screens": [
+      "library"
+    ],
+    "themes": [
+      "paper",
+      "ink",
+      "cream",
+      "softBlue"
+    ],
+    "viewports": [
+      320,
+      1280
+    ]
+  },
+  {
+    "rule": "page-has-heading-one",
+    "node": "html",
+    "reason": "Journal lacks a level-one heading.",
+    "issue": "https://github.com/gobha-me/machaira/issues/318",
+    "screens": [
+      "journal"
+    ],
+    "themes": [
+      "paper",
+      "ink",
+      "cream",
+      "softBlue"
+    ],
+    "viewports": [
+      320,
+      1280
+    ]
+  },
+  {
+    "rule": "color-contrast",
+    "node": "#study-partner :is(#study-partner-title, .dn-title)",
+    "reason": "Mobile dialog headings inherit black on Ink.",
+    "issue": "https://github.com/gobha-me/machaira/issues/319",
+    "screens": [
+      "study partner"
+    ],
+    "themes": [
+      "ink"
+    ],
+    "viewports": [
+      320
+    ]
+  },
+  {
+    "rule": "color-contrast",
+    "node": ".drawer :is(#library-details-title, p:not([class]), dd, .coverage > span)",
+    "reason": "Drawer title, description, metadata and coverage badges inherit black on Ink.",
+    "issue": "https://github.com/gobha-me/machaira/issues/320",
+    "screens": [
+      "library available details",
+      "library installed details"
+    ],
+    "themes": [
+      "ink"
+    ],
+    "viewports": [
+      320,
+      1280
+    ]
+  },
+  {
+    "rule": "color-contrast",
+    "node": ".entry-dialog :is(#search-entry-title, .entry-text)",
+    "reason": "Entry title and body inherit black on Ink.",
+    "issue": "https://github.com/gobha-me/machaira/issues/321",
+    "screens": [
+      "search entry dialog"
+    ],
+    "themes": [
+      "ink"
+    ],
+    "viewports": [
+      320,
+      1280
+    ]
+  },
+  {
+    "rule": "color-contrast",
+    "node": ".item .tagchip",
+    "reason": "Journal tag badge has insufficient Ink contrast.",
+    "issue": "https://github.com/gobha-me/machaira/issues/322",
+    "screens": [
+      "journal"
+    ],
+    "themes": [
+      "ink"
+    ],
+    "viewports": [
+      320,
+      1280
+    ]
+  },
+  {
+    "rule": "color-contrast",
+    "node": ".source-card .installed",
+    "reason": "Installed badge has insufficient Ink contrast.",
+    "issue": "https://github.com/gobha-me/machaira/issues/323",
+    "screens": [
+      "library"
+    ],
+    "themes": [
+      "ink"
+    ],
+    "viewports": [
+      1280
+    ]
+  }
+]

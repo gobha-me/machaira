@@ -539,8 +539,9 @@ is no longer needed.
 
 Fastify applies security headers to static files, APIs, streams, and errors. The CSP
 restricts scripts and API/SSE connections to the same origin, forbids inline scripts
-and `eval`, and permits `blob:` media for read-aloud playback. Google Fonts uses
-`fonts.googleapis.com` for styles and `fonts.gstatic.com` for fonts. Inline styles
+and `eval`, and permits `blob:` media for read-aloud playback. Fonts are
+self-hosted under `/fonts` with their OFL files, and the CSP names no third-party
+font host. Inline styles
 remain allowed for Vue's dynamic style bindings (reader highlights, progress bars,
 font sizes, and theme variables); the Vite build precompiles templates and extracts
 component styles, so scripts need no equivalent exception. Framing is denied by both
