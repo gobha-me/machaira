@@ -608,7 +608,8 @@ const {
   menuPos,
   menuOpen,
   selectionLabel,
-  selectionHighlighted,
+  highlightActionAvailable,
+  highlightActionLabel,
   verseBg: baseVerseBg,
   verseClass: baseVerseClass,
   onVerseClick,
@@ -639,6 +640,7 @@ function menuCrossReferences() {
   dismiss()
 }
 function menuHighlight() {
+  if (!highlightActionAvailable.value) return
   void reader.toggleHighlightRange(reader.selectedVerses)
   dismiss()
 }
@@ -1126,9 +1128,10 @@ function menuNote() {
               </button>
               <button
                 class="selection-act hover-soft"
+                :disabled="!highlightActionAvailable"
                 @click="menuHighlight"
               >
-                {{ selectionHighlighted ? 'Unhighlight' : 'Highlight' }}
+                {{ highlightActionLabel }}
               </button>
               <button
                 class="selection-act hover-soft"
@@ -1315,7 +1318,8 @@ function menuNote() {
     <PassageActions
       v-if="menuOpen"
       :ref-label="selectionLabel"
-      :highlighted="selectionHighlighted"
+      :highlight-available="highlightActionAvailable"
+      :highlight-label="highlightActionLabel"
       :pos="menuPos"
       :cross-references-available="true"
       connections
@@ -2001,6 +2005,10 @@ h1 {
   color: var(--ink);
   cursor: pointer;
   font-family: inherit;
+}
+.selection-act:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
 }
 @media (max-width: 768px) {
   .selection-act {

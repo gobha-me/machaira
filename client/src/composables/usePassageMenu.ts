@@ -38,6 +38,11 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     () =>
       reader.selectedVerses.length > 0 && reader.selectedVerses.every((n) => reader.highlightColor(n))
   )
+  const highlightActionAvailable = computed(() => reader.highlightsLoaded)
+  const highlightActionLabel = computed(() => {
+    if (highlightActionAvailable.value) return selectionHighlighted.value ? 'Unhighlight' : 'Highlight'
+    return reader.highlightsLoadError !== null ? 'Highlights unavailable' : 'Highlights loading…'
+  })
 
   const selectionCrossReferences = computed(() =>
     crossReferencesForVerses(reader.loadedPassage?.verses ?? [], reader.selectedVerses)
@@ -220,7 +225,8 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     menuPos,
     menuOpen,
     selectionLabel,
-    selectionHighlighted,
+    highlightActionAvailable,
+    highlightActionLabel,
     selectionCrossReferences,
     crossReferencesAvailable,
     crossReferencesReason,

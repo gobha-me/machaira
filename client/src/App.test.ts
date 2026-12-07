@@ -1472,6 +1472,56 @@ describe('Settings journal export', () => {
 })
 
 describe('startup failure isolation', () => {
+  it.each(['read', 'study'] as const)('keeps %s highlight actions unavailable until saved highlights are known', async (screen) => {
+    const pending = deferred<Highlight[]>()
+    vi.mocked(api.highlights).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce([{ key: 'WEB/Gen/1/1', color: '#ffcc00' }])
+    vi.mocked(api.chapter).mockResolvedValue(passage(1))
+    const update = vi.spyOn(api, 'updateHighlights').mockResolvedValue()
+    const app = await startApp(`/${screen}`)
+    const openMenu = async () => {
+      await app.get(screen === 'read' ? 'button.vnum' : '.cverse').trigger('contextmenu', { clientX: 20, clientY: 20 })
+      await flushPromises()
+      return within(document.querySelector<HTMLElement>('.passage-actions')!)
+    }
+
+    let menu = await openMenu()
+    let action = menu.getByRole('button', { name: 'Highlights loading…' }) as HTMLButtonElement
+    expect(action.disabled).toBe(true)
+    expect((menu.getByRole('button', { name: 'Note' }) as HTMLButtonElement).disabled).toBe(false)
+    action.click()
+    await flushPromises()
+    expect(update).not.toHaveBeenCalled()
+    if (screen === 'read') {
+      const rail = within(app.get('[aria-label^="Actions for"]').element as HTMLElement)
+      expect((rail.getByRole('button', { name: 'Highlights loading…' }) as HTMLButtonElement).disabled).toBe(true)
+    }
+
+    pending.reject(new Error('Highlights offline'))
+    await flushPromises()
+    menu = await openMenu()
+    action = menu.getByRole('button', { name: 'Highlights unavailable' }) as HTMLButtonElement
+    expect(action.disabled).toBe(true)
+    action.click()
+    expect(update).not.toHaveBeenCalled()
+
+    await app.get('.feature-error button').trigger('click')
+    await flushPromises()
+    menu = await openMenu()
+    action = menu.getByRole('button', { name: 'Unhighlight' }) as HTMLButtonElement
+    expect(action.disabled).toBe(false)
+    action.click()
+    await flushPromises()
+    expect(update).toHaveBeenCalledExactlyOnceWith([], ['WEB/Gen/1/1'])
+
+    menu = await openMenu()
+    action = menu.getByRole('button', { name: 'Highlight' }) as HTMLButtonElement
+    expect(action.disabled).toBe(false)
+    action.click()
+    await flushPromises()
+    expect(update).toHaveBeenLastCalledWith([{ key: 'WEB/Gen/1/1', color: expect.any(String) }], [])
+  })
+
   it('keeps a damaged journal draft warning visible across routed screens', async () => {
     const key = `machaira:note-drafts:${user.id}`
     localStorage.setItem(key, '{broken')
