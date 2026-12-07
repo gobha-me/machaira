@@ -95,7 +95,8 @@ describe('notes store', () => {
     expect(notes.loaded).toBe(true)
     expect(notes.loading).toBe(false)
     expect(notes.list).toEqual([baseNote])
-    expect(notes.error).toBe('Refresh offline')
+    expect(notes.loadError).toBe('Refresh offline')
+    expect(notes.error).toBeNull()
   })
 
   it('coalesces edits and never lets an older response overwrite newer input', async () => {

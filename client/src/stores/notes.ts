@@ -8,6 +8,7 @@ interface NotesState {
   currentId: string | null
   loaded: boolean
   loading: boolean
+  loadError: string | null
   saving: boolean
   error: string | null
   saveErrors: Record<string, string>
@@ -29,6 +30,7 @@ const SAVE_DELAY_MS = 400
 const pending = new Map<string, PendingSave>()
 let generation = 0
 let activeLoad: Promise<void> | null = null
+let activeLoadToken: symbol | null = null
 let reloadRequested = false
 // Keep acknowledgements in order so each list request can capture its starting position.
 const createdDuringLoad: string[] = []
@@ -38,6 +40,7 @@ function cancelPending(): void {
   for (const state of pending.values()) clearTimeout(state.timer)
   pending.clear()
   activeLoad = null
+  activeLoadToken = null
   reloadRequested = false
   createdDuringLoad.length = 0
 }
@@ -48,6 +51,7 @@ export const useNotes = defineStore('notes', {
     currentId: null,
     loaded: false,
     loading: false,
+    loadError: null,
     saving: false,
     error: null,
     saveErrors: {},
@@ -94,15 +98,19 @@ export const useNotes = defineStore('notes', {
         this.draftError = 'Could not keep a local copy of your edits. Keep this page open until saving succeeds.'
       }
     },
-    async load(): Promise<void> {
-      if (this.loading) {
+    async load({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
+      if (this.loading && !refresh) {
         // The pending response may predate the caller's server change; fetch again before settling.
         if (activeLoad) reloadRequested = true
         return activeLoad ?? undefined
       }
       const activeGeneration = generation
+      const token = Symbol()
+      activeLoadToken = token
+      const ownsLoad = () => activeGeneration === generation && activeLoadToken === token
       this.loading = true
-      this.error = null
+      if (refresh) this.loaded = false
+      this.loadError = null
       const run = (async () => {
         try {
           let latest: { notes: Note[]; creationOffset: number } | undefined
@@ -113,14 +121,14 @@ export const useNotes = defineStore('notes', {
             try {
               latest = { notes: await api.notes(), creationOffset }
             } catch (error) {
-              if (activeGeneration !== generation) return
+              if (!ownsLoad()) return
               if (reloadRequested) continue
               if (!latest) throw error
               // Reconcile the last successful response before reporting the refresh failure.
               refreshFailure = { error }
               break
             }
-            if (activeGeneration !== generation) return
+            if (!ownsLoad()) return
             if (!reloadRequested) break
           }
           const { notes, creationOffset } = latest
@@ -141,14 +149,16 @@ export const useNotes = defineStore('notes', {
           this.loaded = true
           if (refreshFailure) throw refreshFailure.error
         } catch (error) {
-          if (activeGeneration !== generation) return
-          this.error = (error as Error).message
+          if (!ownsLoad()) return
+          this.loadError = (error as Error).message
           throw error
         } finally {
-          if (activeGeneration === generation) {
+          if (ownsLoad()) {
             createdDuringLoad.length = 0
             this.loading = false
             activeLoad = null
+            activeLoadToken = null
+            reloadRequested = false
           }
         }
       })()
@@ -167,7 +177,7 @@ export const useNotes = defineStore('notes', {
         })
         if (activeGeneration !== generation) return
         if (this.loading) createdDuringLoad.push(note.id)
-        this.list = [note, ...this.list]
+        this.list = [note, ...this.list.filter((item) => item.id !== note.id)]
         this.currentId = note.id
         return note
       } catch (error) {
@@ -314,6 +324,7 @@ export const useNotes = defineStore('notes', {
       this.currentId = null
       this.loaded = false
       this.loading = false
+      this.loadError = null
       this.saving = false
       this.error = null
       this.saveErrors = {}
