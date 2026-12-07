@@ -14,6 +14,7 @@ import { useTtsProvider } from '../stores/ttsProvider'
 import { useUi } from '../stores/ui'
 import { useNotes } from '../stores/notes'
 import { api, ApiError, type BookEntry, type ChapterPayload } from '../services/api'
+import { readingPlanDb } from '../services/db'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 
 let wrapper: VueWrapper
@@ -884,8 +885,8 @@ describe('read-aloud listening bar', () => {
     load = vi.fn()
   }
 
-  async function configureLocalAudio() {
-    vi.stubGlobal('Audio', ListeningAudio)
+  async function configureLocalAudio(AudioClass = ListeningAudio) {
+    vi.stubGlobal('Audio', AudioClass)
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:read-aloud-test')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     useTtsProvider().config = {
@@ -1062,6 +1063,36 @@ describe('read-aloud listening bar', () => {
     await flushPromises()
     expect(first.classes()).toEqual(expect.arrayContaining(['is-highlighted', 'is-selected']))
     expect(first.classes()).not.toContain('is-reading')
+  })
+
+  it.each([
+    { book: 'John', bookName: 'John', expectedChapters: 1 },
+    { book: 'Tob', bookName: 'Tobit', expectedChapters: 0 }
+  ])('finishes read-aloud for $bookName and records $expectedChapters plan chapters', async ({ book, bookName, expectedChapters }) => {
+    const reader = useReader()
+    reader.book = book
+    reader.data = {
+      ...reader.data!, book, bookName,
+      verses: [{ n: 1, text: 'A test verse.', notes: [], crossReferences: [], segments: [] }]
+    }
+    const plan = useReadingPlan()
+    plan.enabled = true
+    vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
+    vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    const audios: ListeningAudio[] = []
+    await configureLocalAudio(class extends ListeningAudio {
+      constructor() { super(); audios.push(this) }
+    })
+
+    await wrapper.get('button.listen').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('button.play').attributes('aria-label')).toBe('Pause read-aloud')
+    expect(plan.chaptersRead).toBe(0)
+    audios[0]!.onended?.()
+    await flushPromises()
+
+    expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
+    expect(plan.chaptersRead).toBe(expectedChapters)
   })
 
   it('shows chapter counts and a spinner before audio, then timeout and Retry, then pause after playback starts', async () => {
