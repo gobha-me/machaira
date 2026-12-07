@@ -231,6 +231,70 @@ describe('read-aloud controller', () => {
     await vi.waitFor(() => expect(controller.completed.value).toBe(true))
   })
 
+  it.each(['interrupted', 'canceled'])('falls back at the current chunk on unexpected browser %s', async (code) => {
+    const { result, utterances, fetchAudio, audios } = environment()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+      startVerse: () => 2,
+      config: () => config(['browser', 'local'])
+    }, result)
+    controller.start()
+    utterances[0].onstart?.()
+    utterances[0].onerror?.({ error: code })
+    await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledOnce())
+    expect(controller.currentVerse.value).toBe(2)
+    expect(controller.notice.value).toBe('Browser voice failed at verse 2; continuing with Local TTS')
+    expect(fetchAudio).toHaveBeenCalledExactlyOnceWith('local', 'two', expect.any(AbortSignal))
+    audios[0].onended?.()
+    await vi.waitFor(() => expect(controller.completed.value).toBe(true))
+  })
+
+  it.each(['interrupted', 'canceled'])('reports a retryable browser-only %s and retries the same chunk', async (code) => {
+    const { result, utterances, fetchAudio } = environment()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+      startVerse: () => 2,
+      config: () => config(['browser'])
+    }, result)
+    controller.start()
+    utterances[0].onstart?.()
+    utterances[0].onerror?.({ error: code })
+    await vi.waitFor(() => expect(controller.error.value).toContain('Browser voice failed at verse 2'))
+    expect(controller.active.value).toBe(true)
+    expect(controller.playing.value).toBe(false)
+    controller.retry()
+    expect(utterances.map(utterance => utterance.text)).toEqual(['two', 'two'])
+    expect(controller.error.value).toBeNull()
+    expect(fetchAudio).not.toHaveBeenCalled()
+    utterances[1].onend?.()
+    await vi.waitFor(() => expect(controller.completed.value).toBe(true))
+  })
+
+  it.each(['interrupted', 'canceled'])('ignores intentional %s during seek and stop', async (code) => {
+    const { result, utterances, fetchAudio, synthesis } = environment()
+    synthesis.cancel.mockImplementation(() => utterances.at(-1)?.onerror?.({ error: code }))
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+      startVerse: () => null,
+      config: () => config(['browser', 'local'])
+    }, result)
+    controller.start()
+    utterances[0].onstart?.()
+    const lateError = utterances[0].onerror
+    controller.next()
+    utterances[1].onstart?.()
+    lateError?.({ error: code })
+    await Promise.resolve()
+    expect(controller.currentVerse.value).toBe(2)
+    expect(controller.playing.value).toBe(true)
+    expect(controller.error.value).toBeNull()
+    controller.stop()
+    await Promise.resolve()
+    expect(controller.active.value).toBe(false)
+    expect(controller.error.value).toBeNull()
+    expect(fetchAudio).not.toHaveBeenCalled()
+  })
+
   it('surfaces an initial remote playback failure through provider fallback', async () => {
     const { result, audios, releases, fetchAudio } = environment()
     const createAudio = result.createAudio!

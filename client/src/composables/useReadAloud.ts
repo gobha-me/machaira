@@ -575,8 +575,10 @@ export function createReadAloudController(
         }
       }
       utterance.onend = () => finish()
-      utterance.onerror = (event) => {
-        if (token !== generation || event.error === 'canceled' || event.error === 'interrupted') {
+      utterance.onerror = () => {
+        // Stop/seek settle the owned utterance before cancelling the browser queue.
+        // A cancellation event on an unsettled current utterance is a playback failure.
+        if (token !== generation) {
           finish(new ReadAloudCancelledError())
           return
         }
