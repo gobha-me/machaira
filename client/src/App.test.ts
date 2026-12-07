@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { getByRole } from '@testing-library/dom'
+import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
 import readScreenSource from './screens/ReadScreen.vue?raw'
-import { api, type ChapterPayload } from './services/api'
+import firstSignInLayoutSource from './components/FirstSignInLayout.vue?raw'
+import { api, ApiError, type ChapterPayload } from './services/api'
 import { readingPlanDb } from './services/db'
 import * as db from './services/db'
 import { useAuth } from './stores/auth'
@@ -29,7 +30,9 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-const user = { id: 'reader', username: 'Reader', role: 'member' as const }
+const user = {
+  id: 'reader', username: 'Reader', role: 'member' as const, mustChangePassword: false, setupCompleted: true
+}
 const optionalLoads = [
   ['Notes', () => vi.mocked(api.notes)],
   ['Highlights', () => vi.mocked(api.highlights)],
@@ -71,7 +74,7 @@ beforeEach(() => {
   vi.spyOn(api, 'aiProvider').mockResolvedValue(null)
   vi.spyOn(api, 'embeddingProvider').mockResolvedValue(null)
   vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue({
-    state: 'unconfigured', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: null
+    state: 'unconfigured', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
   })
   vi.spyOn(api, 'ttsConfig').mockResolvedValue({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 })
   vi.spyOn(api, 'sttConfig').mockResolvedValue({ order: ['browser'], local: null, cloud: null })
@@ -107,6 +110,227 @@ async function navigate(app: VueWrapper, label: string) {
   await app.findAll('.rail-btn').find((button) => button.text() === label)!.trigger('click')
   await flushPromises()
 }
+
+async function signIn(app: VueWrapper, password = 'example-password') {
+  const form = app.get('form.auth-card')
+  await form.get('[autocomplete="username"]').setValue(user.username)
+  await form.get('[autocomplete="current-password"]').setValue(password)
+  await form.trigger('submit')
+  await flushPromises()
+}
+
+describe('first sign-in', () => {
+  const forced = { ...user, mustChangePassword: true, setupCompleted: false }
+  const voiceURI = 'device:English Voice'
+  const headings = [
+    'Which Bible translation?', 'What text size is comfortable?', 'Which read-aloud voice?'
+  ]
+
+  beforeEach(() => {
+    const modules = ['WEB', 'KJV'].map((name) => ({
+      ...pathologicalModule, id: name, name, abbreviation: name, description: name, language: 'en', installed: true
+    }))
+    vi.mocked(api.catalog).mockResolvedValue({
+      modules, diagnostics: { repositories: [], usedCachedCatalog: false, refreshedAt: 1 }
+    })
+    vi.mocked(api.chapter).mockImplementation(async (module, book, chapter) => ({
+      ...passage(chapter, module), book
+    }))
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: () => [{ voiceURI, name: 'English Voice', lang: 'en-US', default: false, localService: true }],
+      cancel: vi.fn()
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function control<T extends HTMLInputElement | HTMLSelectElement>(app: VueWrapper, label: string | RegExp) {
+    return new DOMWrapper(getByLabelText<T>(app.element as HTMLElement, label, { exact: false }))
+  }
+
+  async function clickButton(app: VueWrapper, name: string) {
+    const button = getByRole<HTMLButtonElement>(app.element as HTMLElement, 'button', { name })
+    expect(button.disabled).toBe(false)
+    button.focus()
+    button.click()
+    await flushPromises()
+  }
+
+  function expectStep(app: VueWrapper, step: 1 | 2 | 3, focused = false) {
+    const region = app.element as HTMLElement
+    const heading = getByRole(region, 'heading', { level: 1, name: headings[step - 1] })
+    expect(app.get(`#${heading.getAttribute('aria-describedby')}`).text()).toBe(`Step ${step} of 3`)
+    if (focused) expect(document.activeElement).toBe(heading)
+    expect(queryByRole(region, 'navigation')).toBeNull()
+  }
+
+  it('blocks navigation until the temporary password changes, saves setup choices, and returns to Read', async () => {
+    vi.mocked(api.authStatus).mockResolvedValue({ state: 'anonymous' })
+    const login = vi.spyOn(api, 'login').mockResolvedValueOnce(forced).mockResolvedValueOnce(user)
+    const changePassword = vi.spyOn(api, 'changePassword')
+      .mockRejectedValueOnce(new ApiError(403, { error: 'Current password is incorrect' }))
+      .mockResolvedValueOnce(undefined)
+    const completeSetup = vi.spyOn(api, 'completeSetup').mockResolvedValue(undefined)
+    const savePreferences = vi.spyOn(api, 'savePreferences').mockRejectedValueOnce(new Error('Offline'))
+      .mockImplementation(async (value) => {
+        vi.mocked(api.preferences).mockResolvedValue(value)
+        return value
+      })
+    vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+    const app = await startApp('/search')
+    const region = document.createElement('div')
+    document.body.append(region)
+    region.append(app.element)
+    const style = document.createElement('style')
+    // Vitest stubs SFC CSS. Apply the layout's deep rules as descendant selectors in this fixture.
+    const source = new DOMParser().parseFromString(firstSignInLayoutSource, 'text/html')
+    style.textContent = source.querySelector('style[scoped]')!.textContent!.replace(/:deep\((.*)\)/g, '$1')
+    document.head.append(style)
+    try {
+      await signIn(app, 'temporary reader password')
+      expect(login).toHaveBeenCalledWith(user.username, 'temporary reader password')
+      const passwordHeading = getByRole(region, 'heading', { name: 'Choose a new password' })
+      expect(document.activeElement).toBe(passwordHeading)
+      expect(queryByRole(region, 'navigation')).toBeNull()
+      expect(app.find('a[href]').exists()).toBe(false)
+      expect(queryByRole(region, 'heading', { name: headings[0] })).toBeNull()
+      expect(api.catalog).not.toHaveBeenCalled()
+      expect(api.preferences).not.toHaveBeenCalled()
+      expect(api.notes).not.toHaveBeenCalled()
+      await router.push('/settings')
+      await flushPromises()
+      expect(getByRole(region, 'heading', { name: 'Choose a new password' })).toBe(passwordHeading)
+      expect(queryByRole(region, 'navigation')).toBeNull()
+      const saveButton = getByRole(region, 'button', { name: 'Save new password' })
+      expect(getComputedStyle(saveButton).minHeight).toBe('44px')
+      expect(getComputedStyle(saveButton).minWidth).toBe('44px')
+
+      await clickButton(app, 'Save new password')
+      expect(getByRole(region, 'alert').textContent).toContain('Enter your temporary password')
+      const temporary = control<HTMLInputElement>(app, 'Temporary password')
+      const nextPassword = control<HTMLInputElement>(app, /^New password/)
+      const confirm = control<HTMLInputElement>(app, 'Confirm new password')
+      expect(temporary.attributes('autocomplete')).toBe('current-password')
+      expect(nextPassword.attributes('autocomplete')).toBe('new-password')
+      await temporary.setValue('temporary reader password')
+      await nextPassword.setValue('short')
+      await clickButton(app, 'Save new password')
+      expect(getByRole(region, 'alert').textContent).toContain('Use between 12 and 256 characters')
+      await nextPassword.setValue('permanent reader password')
+      await confirm.setValue('mismatched reader password')
+      await clickButton(app, 'Save new password')
+      expect(getByRole(region, 'alert').textContent).toContain('The new passwords do not match')
+      expect(changePassword).not.toHaveBeenCalled()
+      await confirm.setValue('permanent reader password')
+      await clickButton(app, 'Save new password')
+      expect(getByRole(region, 'alert').textContent).toContain('Current password is incorrect')
+      expect(queryByRole(region, 'heading', { name: headings[0] })).toBeNull()
+      await clickButton(app, 'Save new password')
+      expect(changePassword).toHaveBeenCalledTimes(2)
+      expect(changePassword).toHaveBeenLastCalledWith('temporary reader password', 'permanent reader password')
+
+      expectStep(app, 1, true)
+      for (const name of ['Next', 'Skip']) {
+        const button = getByRole(region, 'button', { name })
+        expect(getComputedStyle(button).minHeight).toBe('44px')
+        expect(getComputedStyle(button).minWidth).toBe('44px')
+      }
+      await control<HTMLSelectElement>(app, 'Bible translation').setValue('KJV')
+      await clickButton(app, 'Next')
+      expectStep(app, 2, true)
+      const sample = app.get('blockquote')
+      expect(sample.text()).toContain('Your word is a lamp to my feet')
+      expect(sample.element.style.fontSize).toBe('20px')
+      const textSize = control<HTMLInputElement>(app, 'Text size')
+      expect(textSize.attributes('aria-valuetext')).toBe('100%')
+      await textSize.setValue('1.3')
+      await control<HTMLInputElement>(app, 'Extra spacing between letters and words').setValue(true)
+      expect(textSize.attributes('aria-valuetext')).toBe('130%')
+      expect(sample.element.style.fontSize).toBe('26px')
+      expect(sample.element.style.letterSpacing).toBe('0.03em')
+      expect(sample.element.style.wordSpacing).toBe('0.12em')
+
+      await clickButton(app, 'Back')
+      expectStep(app, 1, true)
+      expect(control<HTMLSelectElement>(app, 'Bible translation').element.value).toBe('KJV')
+      await clickButton(app, 'Next')
+      expectStep(app, 2, true)
+      expect(control<HTMLInputElement>(app, 'Extra spacing between letters and words').element.checked).toBe(true)
+      expect(control<HTMLInputElement>(app, 'Text size').element.value).toBe('1.3')
+      const displayNext = getByRole<HTMLButtonElement>(region, 'button', { name: 'Next' })
+      expect(displayNext.disabled).toBe(false)
+      displayNext.focus()
+      // Happy DOM applies raw floating-point modulo to decimal range steps.
+      await app.get('form').trigger('submit')
+      await flushPromises()
+      expectStep(app, 3, true)
+      await control<HTMLSelectElement>(app, 'Read-aloud voice').setValue(voiceURI)
+      expect(savePreferences).not.toHaveBeenCalled()
+      expect(completeSetup).not.toHaveBeenCalled()
+
+      await clickButton(app, 'Finish and read')
+      expect(getByRole(region, 'alert').textContent).toContain('Could not finish setup')
+      expect(completeSetup).not.toHaveBeenCalled()
+      expectStep(app, 3)
+      await clickButton(app, 'Finish and read')
+      const choices = { defaultModuleName: 'KJV', textScale: 1.3, extraSpacing: true, browserVoiceURI: voiceURI }
+      expect(savePreferences).toHaveBeenCalledTimes(2)
+      expect(savePreferences).toHaveBeenLastCalledWith({ preferences: choices, updated_at: expect.any(Number) })
+      expect(completeSetup).toHaveBeenCalledTimes(1)
+      expect(useSettings().$state).toMatchObject(choices)
+      expect(router.currentRoute.value.name).toBe('read')
+      expect(app.findComponent(ReadScreen).exists()).toBe(true)
+      const nav = getByRole(region, 'navigation')
+      expect(getByRole(nav, 'button', { name: 'Read' }).getAttribute('aria-current')).toBe('page')
+
+      await navigate(app, 'Settings')
+      await clickButton(app, 'Sign out')
+      await signIn(app, 'permanent reader password')
+      expect(login).toHaveBeenCalledTimes(2)
+      expect(login).toHaveBeenLastCalledWith(user.username, 'permanent reader password')
+      expect(app.find('.first-sign-in').exists()).toBe(false)
+      expect(app.findComponent(ReadScreen).exists()).toBe(true)
+      expect(useSettings().$state).toMatchObject(choices)
+      expect(completeSetup).toHaveBeenCalledTimes(1)
+    } finally {
+      style.remove()
+    }
+  })
+
+  it('skips all three steps without saving any preference, even after editing each step', async () => {
+    vi.mocked(api.authStatus).mockResolvedValue({
+      state: 'authenticated', user: { ...forced, mustChangePassword: false }
+    })
+    const savePreferences = vi.spyOn(api, 'savePreferences').mockImplementation(async (value) => value)
+    const completeSetup = vi.spyOn(api, 'completeSetup').mockResolvedValue(undefined)
+    const app = await startApp('/settings')
+    document.body.append(app.element)
+
+    expectStep(app, 1)
+    await control<HTMLSelectElement>(app, 'Bible translation').setValue('KJV')
+    await clickButton(app, 'Skip')
+    expectStep(app, 2)
+    await control<HTMLInputElement>(app, 'Text size').setValue('1.4')
+    await control<HTMLInputElement>(app, 'Extra spacing between letters and words').setValue(true)
+    await clickButton(app, 'Skip')
+    expectStep(app, 3)
+    await control<HTMLSelectElement>(app, 'Read-aloud voice').setValue(voiceURI)
+    expect(completeSetup).not.toHaveBeenCalled()
+    await clickButton(app, 'Skip')
+
+    expect(savePreferences).not.toHaveBeenCalled()
+    expect(completeSetup).toHaveBeenCalledTimes(1)
+    expect(useSettings().$state).toMatchObject({
+      defaultModuleName: null, textScale: 1, extraSpacing: false, browserVoiceURI: null
+    })
+    expect(useReader().moduleName).toBe('WEB')
+    expect(router.currentRoute.value.name).toBe('read')
+    expect(app.findComponent(ReadScreen).exists()).toBe(true)
+  })
+})
 
 describe('reading comfort', () => {
   it('applies each appearance choice and keeps Scripture left-aligned at every reader text size and spacing', async () => {
@@ -379,6 +603,45 @@ describe('hash navigation and passage URLs', () => {
     expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/4')
   })
 
+  it('opens the member’s saved passage after the admin signs out from Settings in the same browser', async () => {
+    const admin = { ...user, id: 'admin', username: 'Admin', role: 'admin' as const }
+    vi.mocked(api.authStatus).mockResolvedValue({ state: 'authenticated', user: admin })
+    vi.mocked(api.readingCursor)
+      .mockResolvedValueOnce({ moduleName: 'WEB', book: 'Gen', chapter: 2, updated_at: 10 })
+      .mockResolvedValueOnce({ moduleName: 'WEB', book: 'Gen', chapter: 4, updated_at: 10 })
+    vi.spyOn(api, 'users').mockResolvedValue([])
+    vi.spyOn(api, 'logout').mockResolvedValue(undefined)
+    vi.spyOn(api, 'login').mockResolvedValue(user)
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+
+    const app = await startApp('/read', createWebHashHistory())
+    expect(app.get('.read h1').text()).toBe('Genesis 2')
+    await navigate(app, 'Settings')
+    await app.findAll('button').find((button) => button.text() === 'Sign out')!.trigger('click')
+    await flushPromises()
+    expect(window.location.hash).toBe('#/settings')
+
+    await signIn(app)
+
+    expect(window.location.hash).toBe('#/read/WEB/Gen/4')
+    expect(app.get('.read h1').text()).toBe('Genesis 4')
+    expect(useReader().activeUserId).toBe(user.id)
+  })
+
+  it('ignores a leftover passage hash when signing in after an anonymous startup', async () => {
+    vi.mocked(api.authStatus).mockResolvedValue({ state: 'anonymous' })
+    vi.mocked(api.readingCursor).mockResolvedValue({ moduleName: 'WEB', book: 'Gen', chapter: 4, updated_at: 10 })
+    vi.spyOn(api, 'login').mockResolvedValue(user)
+    const app = await startApp('/read/WEB/Gen/2/3', createWebHashHistory())
+    expect(window.location.hash).toBe('#/read/WEB/Gen/2/3')
+
+    await signIn(app)
+
+    expect(window.location.hash).toBe('#/read/WEB/Gen/4')
+    expect(app.get('.read h1').text()).toBe('Genesis 4')
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 4)
+  })
+
   it('lets an explicit translation and verse win over a different saved translation', async () => {
     vi.mocked(api.catalog).mockResolvedValue({
       modules: ['WEB', 'KJV'].map((name) => ({ ...pathologicalModule, id: name, name, installed: true })),
@@ -475,7 +738,7 @@ describe('hash navigation and passage URLs', () => {
 
   it.each(['success', 'failure'] as const)('keeps Search query, scope, mode and pending %s across navigation', async (outcome) => {
     vi.mocked(api.semanticIndexStatus).mockResolvedValue({
-      state: 'ready', chunkCount: 1, modules: ['WEB'], model: 'configured-model', updatedAt: 1, lastError: null
+      state: 'ready', chunkCount: 1, modules: ['WEB'], model: 'configured-model', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
     })
     const pending = deferred<Awaited<ReturnType<typeof api.semanticSearch>>>()
     vi.spyOn(api, 'semanticSearch').mockReturnValueOnce(pending.promise)
