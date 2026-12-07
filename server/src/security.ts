@@ -27,9 +27,9 @@ export async function registerSecurity(app: FastifyInstance, hsts: boolean): Pro
         scriptSrcAttr: ["'none'"],
         // Vue style bindings/v-show and theme CSS variables change inline styles
         // (reader highlights, progress bars, font sizes). Keep this allowance
-        // confined to styles; index.html loads the Google Fonts stylesheet.
-        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-        fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+        // confined to styles; font stylesheets and files are same-origin.
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        fontSrc: ["'self'"],
         imgSrc: ["'self'"],
         // All provider requests and SSE go through the same-origin server API.
         connectSrc: ["'self'"],
