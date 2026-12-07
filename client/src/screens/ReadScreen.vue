@@ -757,7 +757,7 @@ function menuNote() {
           <nav
             v-if="reader.book"
             class="chapter-nav chapter-nav-top"
-            aria-label="Chapter navigation"
+            aria-label="Chapter navigation above passage"
           >
             <button
               type="button"
@@ -941,7 +941,7 @@ function menuNote() {
           <nav
             v-if="reader.book"
             class="chapter-nav chapter-nav-bottom"
-            aria-label="Chapter navigation"
+            aria-label="Chapter navigation below passage"
           >
             <button
               type="button"

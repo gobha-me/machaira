@@ -163,10 +163,12 @@ describe('chapter navigation', () => {
   }
 
   it('places controls above and below the passage and disables the unavailable direction at both ends', async () => {
-    const controls = wrapper.findAll('nav[aria-label="Chapter navigation"]')
+    const controls = wrapper.findAll('nav[aria-label^="Chapter navigation"]')
     const verse = wrapper.get('[data-selection-text]').element
     expect(controls).toHaveLength(2)
     const [top, bottom] = controls
+    expect(top.attributes('aria-label')).toBe('Chapter navigation above passage')
+    expect(bottom.attributes('aria-label')).toBe('Chapter navigation below passage')
     expect(top.element.compareDocumentPosition(verse)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(bottom.element.compareDocumentPosition(verse)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
 
@@ -196,7 +198,7 @@ describe('chapter navigation', () => {
   it('keeps the reading position on a failed chapter load and lets the reader retry', async () => {
     vi.mocked(api.chapter).mockRejectedValueOnce(new ApiError(503, { error: 'Temporarily unavailable' }))
     const scroller = wrapper.get<HTMLElement>('.body').element
-    const next = wrapper.findAll('nav[aria-label="Chapter navigation"]')[1]
+    const next = wrapper.findAll('nav[aria-label^="Chapter navigation"]')[1]
       .get('button[aria-label="Next chapter: John 2"]')
     const verse = wrapper.get('[data-selection-text]').text()
     scroller.scrollTop = 400
