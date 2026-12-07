@@ -577,8 +577,8 @@ describe('general-book reader navigation', () => {
 
     expect(router.currentRoute.value.path).toBe('/books/Enoch')
     expect(view.getByText('First Enoch entry')).toBeDefined()
-    const previous = view.getByRole<HTMLButtonElement>('button', { name: 'Previous entry' })
-    const next = view.getByRole<HTMLButtonElement>('button', { name: 'Next entry' })
+    const previous = view.getByRole<HTMLButtonElement>('button', { name: /^Previous entry/ })
+    const next = view.getByRole<HTMLButtonElement>('button', { name: /^Next entry/ })
     expect(previous.disabled).toBe(true)
     await user.click(next)
     await flushPromises()
@@ -615,7 +615,7 @@ describe('general-book reader navigation', () => {
     await app.get('input.query').setValue('enoch')
     await app.get('input.query').trigger('keydown.enter')
     await flushPromises()
-    await app.get(`button[aria-label="Read ${title} in Enoch"]`).trigger('click')
+    await app.get('button.result').trigger('click')
     await vi.waitFor(() => expect(app.find('.book-screen h1').text()).toBe(title))
 
     expect(router.currentRoute.value.path).toBe('/books/Enoch')

@@ -166,7 +166,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           await page.locator('.result').filter({ hasText: 'Enoch chapter 1' }).click()
           await capture('general book reader', async () => {
             await expect(page.getByRole('heading', { name: 'Enoch chapter 1' })).toBeVisible()
-            await expect(page.getByRole('button', { name: 'Next entry' })).toBeEnabled()
+            await expect(page.getByRole('button', { name: /^Next entry/ })).toBeEnabled()
           })
           await button('Close book').click()
           await go('journal')

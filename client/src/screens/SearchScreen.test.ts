@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
+import { getByRole } from '@testing-library/dom'
 import { useReader } from '../stores/reader'
 import { useNotes } from '../stores/notes'
 import { api, ApiError, type SearchHit, type SemanticSearchHit } from '../services/api'
@@ -578,8 +579,7 @@ describe('search accessibility', () => {
     await search('entry')
     await flushPromises()
     const result = wrapper.get('button.result').element as HTMLElement
-    expect(result.getAttribute('aria-label')).toBe('Read Entry <script> in Ancient')
-    expect(document.getElementById(result.getAttribute('aria-describedby')!)?.textContent).toBe('<script>unsafe</script>')
+    expect(getByRole(wrapper.element as HTMLElement, 'button', { name: /Entry <script>.*Ancient.*<script>unsafe<\/script>/ })).toBe(result)
     expect(result.querySelector('script')).toBeNull()
     result.focus()
     await user.keyboard('{Enter}')

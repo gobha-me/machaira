@@ -380,8 +380,6 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
             :key="'s' + i"
             type="button"
             class="result hover-line"
-            :aria-label="h.kind === 'general-book' ? `Read ${h.title} in ${h.module}` : undefined"
-            :aria-describedby="h.kind === 'general-book' ? `search-result-text-${i}` : undefined"
             @click="openHit(h)"
           >
             <span class="result-head">
@@ -389,7 +387,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
               <span class="badge">{{ h.module }}</span>
             </span>
             <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line -- highlight escapes content before adding mark tags; escapeHtml handles other results. Keep the tag on one line for a local suppression. -->
-            <span :id="h.kind === 'general-book' ? `search-result-text-${i}` : undefined" class="rtext serif" v-html="mode === 'exact' || relatedFallback ? highlight(h.content) : escapeHtml(h.content)" />
+            <span class="rtext serif" v-html="mode === 'exact' || relatedFallback ? highlight(h.content) : escapeHtml(h.content)" />
           </button>
 
           <button

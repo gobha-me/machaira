@@ -252,7 +252,7 @@ function entryLabel(entry: GeneralBookEntry): string {
       <button
         type="button"
         :disabled="!canPrevious"
-        aria-label="Previous entry"
+        :aria-label="canPrevious ? `Previous entry: ${entries[position - 1]?.title}` : 'Previous entry'"
         @click="step(-1)"
       >
         ← <span class="step-label">{{ canPrevious ? entries[position - 1]?.title : 'Previous' }}</span>
@@ -260,7 +260,7 @@ function entryLabel(entry: GeneralBookEntry): string {
       <button
         type="button"
         :disabled="!canNext"
-        aria-label="Next entry"
+        :aria-label="canNext ? `Next entry: ${entries[position + 1]?.title}` : 'Next entry'"
         @click="step(1)"
       >
         <span class="step-label">{{ canNext ? entries[position + 1]?.title : 'Next' }}</span> →
