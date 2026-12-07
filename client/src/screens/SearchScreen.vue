@@ -378,7 +378,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
           class="status"
           role="status"
         >
-          <template v-if="notes.loadError">
+          <template v-if="notes.loadError !== null">
             Notes search is incomplete because saved notes could not be loaded.
           </template>
           <template v-else>

@@ -611,19 +611,19 @@ describe('journal search readiness', () => {
     expect(wrapper.text()).not.toContain('Loading saved notes')
   })
 
-  it('preserves corpus hits while journal results are incomplete and updates after retry', async () => {
+  it.each(['offline', ''])('preserves corpus hits after journal failure (%s) and updates after retry', async (message) => {
     const notes = useNotes()
     notes.activateUser('reader')
     const pending = deferred<Note[]>()
     vi.spyOn(api, 'notes').mockReturnValueOnce(pending.promise).mockResolvedValueOnce([saved])
     const exact = vi.spyOn(api, 'search').mockResolvedValue([hit('Corpus reflection')])
     const load = notes.load()
-    const failure = expect(load).rejects.toThrow('offline')
+    const failure = expect(load).rejects.toThrow(message)
     await search('reflection')
     await flushPromises()
     expect(wrapper.get('.result').text()).toContain('Corpus reflection')
     expect(wrapper.text()).toContain('Loading saved notes')
-    pending.reject(new Error('offline'))
+    pending.reject(new Error(message))
     await failure
     await flushPromises()
     expect(wrapper.text()).toContain('Notes search is incomplete')
