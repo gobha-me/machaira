@@ -352,6 +352,47 @@ describe('account reader sync', () => {
     expect(settings.$state).toMatchObject({ lineHeight: 2.2, maxLineWidth: 480 })
   })
 
+  it('removes confirmed typography from the queued patch without dropping newer edits', async () => {
+    vi.mocked(api.preferences).mockResolvedValue({
+      preferences: { lineHeight: 1.85, maxLineWidth: 620 }, updated_at: 50
+    })
+    const { settings } = await login('reader')
+    const firstSave = deferred<UserPreferences>()
+    const secondSave = deferred<UserPreferences>()
+    const savePreferences = vi.mocked(api.savePreferences)
+      .mockReturnValueOnce(firstSave.promise)
+      .mockReturnValueOnce(secondSave.promise)
+
+    vi.setSystemTime(100)
+    settings.setLineHeight(2.2)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(savePreferences).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      preferences: expect.objectContaining({ lineHeight: 2.2 }), updated_at: 100
+    }))
+
+    vi.setSystemTime(200)
+    settings.setMaxLineWidth(480)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(savePreferences).toHaveBeenCalledTimes(1)
+
+    // The earlier patch was accepted at its submitted revision, but width was edited meanwhile.
+    firstSave.resolve({ preferences: { lineHeight: 2.2, maxLineWidth: 620 }, updated_at: 100 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(savePreferences).toHaveBeenCalledTimes(2)
+    const queued = savePreferences.mock.calls[1][0]
+    expect(queued.updated_at).toBe(200)
+    expect(queued.preferences.maxLineWidth).toBe(480)
+    expect(queued.preferences).not.toHaveProperty('lineHeight')
+    const cached = JSON.parse(localStorage.getItem(prefsKey('reader'))!)
+    expect(cached.preferences).toMatchObject({ lineHeight: 2.2, maxLineWidth: 480 })
+    expect(Object.keys(cached.preferences.pendingTypography)).toEqual(['maxLineWidth'])
+
+    secondSave.resolve({ preferences: { lineHeight: 2.2, maxLineWidth: 480 }, updated_at: 200 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settings.$state).toMatchObject({ lineHeight: 2.2, maxLineWidth: 480 })
+    expect(JSON.parse(localStorage.getItem(prefsKey('reader'))!).preferences).not.toHaveProperty('pendingTypography')
+  })
+
   it('keeps a rejected typography save queued for retry on restore', async () => {
     vi.mocked(api.preferences).mockResolvedValue({ preferences: { maxLineWidth: 620 }, updated_at: 50 })
     const { settings } = await login('reader')
