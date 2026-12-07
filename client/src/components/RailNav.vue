@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   BookOpen, NotebookTabs, Search as SearchIcon, PenLine, Menu,
   Settings as SettingsIcon, Library as LibraryIcon, Map as MapIcon, CalendarCheck
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import { useUi, SCREENS } from '../stores/ui'
 import { useReadingPlan } from '../stores/readingPlan'
 import type { ScreenId } from '../stores/ui'

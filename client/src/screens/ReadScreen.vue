@@ -53,9 +53,9 @@ const textSizeControl = ref<HTMLElement | null>(null)
 const textSizeButton = ref<HTMLButtonElement | null>(null)
 const decreaseSizeButton = ref<HTMLButtonElement | null>(null)
 
-function closeTextSize() {
+function closeTextSize(restoreFocus = true) {
   textSizeOpen.value = false
-  textSizeButton.value?.focus({ preventScroll: true })
+  if (restoreFocus) textSizeButton.value?.focus({ preventScroll: true })
 }
 
 async function toggleTextSize() {
@@ -72,7 +72,7 @@ async function toggleTextSize() {
 
 function onTextSizeOutside(event: MouseEvent) {
   if (textSizeOpen.value && event.target instanceof Node && !textSizeControl.value?.contains(event.target)) {
-    closeTextSize()
+    closeTextSize(false)
   }
 }
 

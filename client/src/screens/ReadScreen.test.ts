@@ -1026,6 +1026,28 @@ describe('inline verse notes', () => {
 })
 
 describe('reader header text size control', () => {
+  it('dismisses on an outside click without taking focus from the chosen control', async () => {
+    const header = wrapper.get<HTMLElement>('.topbar').element
+    const button = getByRole(header, 'button', { name: 'Text size' })
+    fireEvent.click(button)
+    await flushPromises()
+    expect(queryByRole(header, 'group', { name: 'Scripture text size' })).not.toBeNull()
+
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside control'
+    document.body.append(outside)
+    try {
+      outside.focus()
+      fireEvent.click(outside)
+      await flushPromises()
+      expect(queryByRole(header, 'group', { name: 'Scripture text size' })).toBeNull()
+      expect(button.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
+  })
+
   it('opens Aa, changes and announces text scale within bounds, and restores focus on Escape', async () => {
     const header = wrapper.get<HTMLElement>('.topbar').element
     const button = getByRole(header, 'button', { name: 'Text size' })
