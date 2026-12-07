@@ -28,7 +28,7 @@ const searched = ref(false)
 const loading = ref(false)
 const retrying = ref(false)
 const hits = ref<SearchHit[]>([])
-const noteHits = ref<Note[]>([])
+const submittedQuery = ref('')
 const error = ref<string | null>(null)
 const relatedFallback = ref<string | null>(null)
 let generation = 0
@@ -40,7 +40,7 @@ function invalidate(): void {
   loading.value = false
   retrying.value = false
   hits.value = []
-  noteHits.value = []
+  submittedQuery.value = ''
   error.value = null
   relatedFallback.value = null
 }
@@ -50,6 +50,10 @@ watch(q, () => {
   searched.value = false
 }, { flush: 'sync' })
 watch([scope, mode], invalidate, { flush: 'sync' })
+watch(() => notes.userId, () => {
+  invalidate()
+  searched.value = false
+}, { flush: 'sync' })
 onUnmounted(invalidate)
 // Keep the query, results, and any pending search available across navigation for Back.
 let wasDeactivated = false
@@ -79,6 +83,16 @@ const scriptureHits = computed(() => {
 
 const showScripture = computed(() => scope.value !== 'Notes & journal')
 const showNotes = computed(() => scope.value === 'Everything' || scope.value === 'Notes & journal')
+const notesIncomplete = computed(() => showNotes.value && (!notes.loaded || notes.loadError !== null))
+const noteHits = computed<Note[]>(() => {
+  if (!showNotes.value || !submittedQuery.value) return []
+  const needle = submittedQuery.value.toLowerCase()
+  return notes.list.filter((n) =>
+    n.title.toLowerCase().includes(needle) ||
+    n.body.toLowerCase().includes(needle) ||
+    n.tags.some((t) => t.toLowerCase().includes(needle))
+  )
+})
 
 function temporarilyUnavailable(error: unknown): boolean {
   // Browser fetch rejects network failures with TypeError; HTTP errors retain their status.
@@ -132,13 +146,10 @@ async function execute(related = false) {
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const [corpusResults, notesResults] = await Promise.all([
-          searchCorpus(),
-          requestedScope === 'Everything' || requestedScope === 'Notes & journal' ? searchNotes(query) : Promise.resolve([])
-        ])
+        const corpusResults = await searchCorpus()
         if (activeGeneration !== generation) return
         hits.value = corpusResults
-        noteHits.value = notesResults
+        submittedQuery.value = query
         return
       } catch (e) {
         if (activeGeneration !== generation) return
@@ -163,17 +174,6 @@ async function execute(related = false) {
       retrying.value = false
     }
   }
-}
-
-async function searchNotes(query: string): Promise<Note[]> {
-  const all = notes.list
-  const needle = query.toLowerCase()
-  return all.filter(
-    (n) =>
-      n.title.toLowerCase().includes(needle) ||
-      n.body.toLowerCase().includes(needle) ||
-      n.tags.some((t) => t.toLowerCase().includes(needle))
-  )
 }
 
 function openNote(id: string) {
@@ -373,6 +373,18 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
             · install a translation to search scripture
           </template>
         </div>
+        <div
+          v-if="notesIncomplete"
+          class="status"
+          role="status"
+        >
+          <template v-if="notes.loadError">
+            Notes search is incomplete because saved notes could not be loaded.
+          </template>
+          <template v-else>
+            Loading saved notes…
+          </template>
+        </div>
 
         <div class="results">
           <button
@@ -406,7 +418,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
           </button>
 
           <div
-            v-if="resultCount === 0"
+            v-if="resultCount === 0 && !notesIncomplete"
             class="status"
           >
             No matches for “{{ q }}”. Try different words, or broaden the scope.
