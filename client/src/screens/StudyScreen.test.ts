@@ -7,6 +7,7 @@ import StudyScreen from './StudyScreen.vue'
 import { api, type BookEntry } from '../services/api'
 import { useReader } from '../stores/reader'
 import { useLibrary } from '../stores/library'
+import { useSettings } from '../stores/settings'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
@@ -207,6 +208,33 @@ describe('focused Study tools', () => {
     expect(wrapper.find('.cp-list, .cp-row').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Missing0')
     expect(wrapper.text()).not.toContain('Missing1')
+  })
+
+  it('uses the active translation as the Compare source and keeps an unavailable target visible', async () => {
+    wrapper.unmount()
+    const reader = useReader()
+    reader.moduleName = 'RusSynodal'
+    reader.book = 'Ps'
+    reader.chapter = 3
+    reader.books = [{ code: 'Ps', name: 'Psalms', chapters: 150, section: 'ot' }]
+    reader.data = { ...reader.data!, module: 'RusSynodal', book: 'Ps', bookName: 'Psalms', chapter: 3 }
+    useLibrary().modules.push({ ...pathologicalModule, name: 'RusSynodal', kind: 'scripture', installed: true })
+    useSettings().compareModuleNames = ['KJV']
+    vi.mocked(api.compare).mockClear().mockResolvedValueOnce({
+      bookName: 'Psalms',
+      translations: [
+        { module: 'RusSynodal', hasStrongs: false, license: '', status: 'same', verses: [{ n: 1, chapter: 3, text: 'Psalm heading' }] },
+        { module: 'KJV', hasStrongs: false, license: '', status: 'unavailable', verses: [] }
+      ]
+    })
+    wrapper = mount(StudyScreen, { attachTo: document.body })
+    await flushPromises()
+
+    expect(api.compare).toHaveBeenCalledExactlyOnceWith('Ps', 3, 1, 1, ['RusSynodal', 'KJV'])
+    const panel = wrapper.get('#study-panel-compare')
+    expect(panel.text()).toContain('Psalm heading')
+    const target = panel.get('.cp-row [title="KJV"]')
+    expect(target.element.closest('.cp-row')?.textContent).toContain('Not available')
   })
 
   it('removes unrelated commentary when the selected verse has no note, including whitespace-only entries', async () => {

@@ -110,7 +110,7 @@ describe('study route query parameters', () => {
       assert.deepEqual(compare.json(), {
         book: 'John', bookName: 'John', chapter: 1, verseStart: 1, verseEnd: 1,
         translations: selection.map(({ module, license, content }) => ({
-          module, hasStrongs: false, license, verses: [{ n: 1, text: content }]
+          module, hasStrongs: false, license, status: 'same', verses: [{ n: 1, chapter: 1, text: content }]
         }))
       })
     }

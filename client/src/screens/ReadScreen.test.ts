@@ -291,6 +291,40 @@ describe('chapter navigation', () => {
   })
 })
 
+describe('Read Compare', () => {
+  it('uses the active translation first and shows the target reference', async () => {
+    const reader = useReader()
+    reader.book = 'Ps'
+    reader.chapter = 51
+    reader.books = [{ code: 'Ps', name: 'Psalms', chapters: 150, section: 'ot' }]
+    reader.data = { ...reader.data!, book: 'Ps', bookName: 'Psalms', chapter: 51 }
+    useLibrary().modules.unshift({ ...pathologicalModule, name: 'RusSynodal', installed: true })
+    useSettings().compareModuleNames = ['RusSynodal']
+    const compare = vi.spyOn(api, 'compare').mockResolvedValue({
+      bookName: 'Psalms',
+      translations: [
+        { module: 'KJV', hasStrongs: false, license: '', status: 'same', verses: [{ n: 1, chapter: 51, text: 'Source verse' }] },
+        {
+          module: 'RusSynodal', hasStrongs: false, license: '', status: 'mapped',
+          passages: [{ book: 'Ps', chapter: 50, verseStart: 3, verseEnd: 3 }],
+          verses: [{ n: 3, chapter: 50, text: 'Corresponding verse' }]
+        }
+      ]
+    })
+    await flushPromises()
+    await wrapper.get('button.vnum').trigger('contextmenu')
+    const menu = document.querySelector<HTMLElement>('[aria-label="Passage actions"]')!
+    const action = [...menu.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Compare')!
+    action.click()
+    await flushPromises()
+
+    expect(compare).toHaveBeenCalledExactlyOnceWith('Ps', 51, 1, 1, ['KJV', 'RusSynodal'])
+    const target = wrapper.get('.cp-row [title="RusSynodal"]')
+    expect(target.text()).toContain('50:3')
+    expect(target.element.closest('.cp-row')?.textContent).toContain('Corresponding verse')
+  })
+})
+
 describe('responsive translation selector', () => {
   const web = { ...pathologicalModule, name: 'WEB', abbreviation: 'WEB', description: 'World English Bible', installed: true }
   const longName = { ...pathologicalModule, name: 'opaque', abbreviation: '', description: 'New American Standard Bible 1995', installed: true }

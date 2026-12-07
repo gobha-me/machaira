@@ -190,9 +190,7 @@ function allLocalModulesSync(): Array<Record<string, unknown>> {
   return out
 }
 
-function installedNamesSync(): Set<string> {
-  return new Set(allLocalModulesSync().map((m) => String(m.name)))
-}
+
 
 function installedModulesSync(): Map<string, string | undefined> {
   return new Map(allLocalModulesSync().map((module) => [
@@ -540,17 +538,48 @@ export function readCommentaryChapter(
   })
 }
 
+export interface ComparePassage {
+  book: string
+  chapter: number
+  verseStart: number
+  verseEnd: number
+}
+
 export interface CompareRow {
   module: string
   hasStrongs: boolean
   license: string
-  verses: { n: number; text: string | null }[]
+  // `same` uses shared numbering. `mapped` and `partial` have complete and incomplete
+  // correspondence respectively. `unavailable` has no corresponding verses to display.
+  status: 'same' | 'mapped' | 'partial' | 'unavailable'
+  // This translation's own references for the passage, present only when they differ from the
+  // selected coordinates (e.g. KJV Psalm 51:1 is Psalm 50:3 in RusSynodal).
+  passages?: ComparePassage[]
+  verses: { n: number; chapter: number; text: string | null }[]
+}
+
+// Merge sorted (chapter, verse) pairs into contiguous per-chapter passages.
+function passagesOf(book: string, verses: { chapter: number; n: number }[]): ComparePassage[] {
+  const out: ComparePassage[] = []
+  for (const v of verses) {
+    const last = out.at(-1)
+    if (last && last.chapter === v.chapter && v.n <= last.verseEnd + 1) {
+      last.verseEnd = Math.max(last.verseEnd, v.n)
+    } else {
+      out.push({ book, chapter: v.chapter, verseStart: v.n, verseEnd: v.n })
+    }
+  }
+  return out
 }
 
 /**
  * Compare a verse range across the requested (installed) translations. A single verse is just
- * lo === hi. getChapterText already reads the whole chapter, so a range is a filter — no extra
- * native read. hasStrongs/license are per-translation; the per-verse text is plain (markup off).
+ * lo === hi. The first requested module is the source translation: book/chapter/lo..hi are in
+ * its numbering (the reading translation the selection was made in). Translations sharing its
+ * versification are read at the same numbers; others are mapped through the strict native
+ * versification mapper, and get an unavailable row when no supported correspondence exists.
+ * Returns null if the requested source translation is unavailable.
+ * hasStrongs/license are per-translation; the per-verse text is plain (markup off).
  */
 export function compareRange(
   book: string,
@@ -558,27 +587,90 @@ export function compareRange(
   lo: number,
   hi: number,
   requestedModules: string[]
-): Promise<CompareRow[]> {
+): Promise<CompareRow[] | null> {
+  const [source] = requestedModules
+  if (!source) return Promise.resolve([])
+
   return withSword(() => {
     const nsi = sword()
-    const installed = installedNamesSync()
+    const installed = new Set(nsi.getAllLocalModules('BIBLE').map((m) => m.name))
+    const sourceModule = installed.has(source) ? nsi.getLocalModule(source) : undefined
+    if (!sourceModule) return null
+    const sourceSystem = sourceModule.versification || 'KJV'
     const modules = requestedModules.filter((m) => installed.has(m))
-    return modules.map((module) => {
-      // getChapterText over-reads single-chapter books (Jude, Philemon, …) into the next book's
-      // chapter 1; keep only verses belonging to the requested book (same guard as readChapter).
-      const chapterVerses = readChapterSync(module, book, chapter).filter(
-        (v) => v.bibleBookShortTitle === book
+
+    // getChapterText over-reads single-chapter books (Jude, Philemon, …) into the next book's
+    // chapter 1; keep only verses belonging to the requested book (same guard as readChapter).
+    const readVerses = (module: string, targetBook: string, targetChapter: number) =>
+      readChapterSync(module, targetBook, targetChapter).filter(
+        (v) => v.bibleBookShortTitle === targetBook && v.chapter === targetChapter
       )
-      const verses = chapterVerses
-        .filter((v) => v.verseNr >= lo && v.verseNr <= hi)
-        .sort((a, b) => a.verseNr - b.verseNr)
-        .map((v) => ({ n: v.verseNr, text: stripMarkup(v.content) as string | null }))
-      const local = nsi.getLocalModule(module)
-      return {
+    const sourceVerses = readVerses(source, book, chapter)
+    const lastSourceVerse = sourceVerses.reduce((last, v) => Math.max(last, v.verseNr), 0)
+    const mappedEnd = Math.min(hi, lastSourceVerse)
+
+    return modules.map((module): CompareRow => {
+      const local = module === source ? sourceModule : nsi.getLocalModule(module)
+      const base = {
         module,
         hasStrongs: Boolean(local?.hasStrongs),
-        license: local?.distributionLicense ?? '',
-        verses
+        license: local?.distributionLicense ?? ''
+      }
+      const targetSystem = local?.versification || 'KJV'
+      if (targetSystem === sourceSystem) {
+        const verses = (module === source ? sourceVerses : readVerses(module, book, chapter))
+          .filter((v) => v.verseNr >= lo && v.verseNr <= hi)
+          .sort((a, b) => a.verseNr - b.verseNr)
+          .map((v) => ({ n: v.verseNr, chapter, text: stripMarkup(v.content) as string | null }))
+        return { ...base, status: 'same', verses }
+      }
+
+      const chapters = new Map<string, SwordVerse[]>()
+      const seen = new Set<string>()
+      const found: { book: string; chapter: number; n: number; text: string | null }[] = []
+      let partial = mappedEnd < hi
+      for (let verse = lo; verse <= mappedEnd; verse++) {
+        const mapped = nsi.mapVersificationReference(`${book}.${chapter}.${verse}`, sourceSystem, targetSystem)
+        const targets = parseOsisTargets(mapped)
+        if (targets.length === 0) partial = true
+        for (const t of targets) {
+          if (t.verseStart === null || t.verseEnd === null) {
+            partial = true
+            continue
+          }
+          const key = `${t.book}.${t.chapter}`
+          let chapterVerses = chapters.get(key)
+          if (!chapterVerses) {
+            chapterVerses = readVerses(module, t.book, t.chapter)
+            chapters.set(key, chapterVerses)
+          }
+          let matched = 0
+          for (const v of chapterVerses) {
+            if (v.verseNr < t.verseStart || v.verseNr > t.verseEnd) continue
+            matched++
+            const id = `${key}.${v.verseNr}`
+            if (seen.has(id)) continue
+            seen.add(id)
+            found.push({ book: t.book, chapter: t.chapter, n: v.verseNr, text: stripMarkup(v.content) })
+          }
+          if (matched < t.verseEnd - t.verseStart + 1) partial = true
+        }
+      }
+      if (found.length === 0) return { ...base, status: 'unavailable', verses: [] }
+      // Mapped books never change in practice; keep the selection's book order stable regardless.
+      found.sort((a, b) => (a.book === b.book ? 0 : a.book === book ? -1 : 1) || a.chapter - b.chapter || a.n - b.n)
+      const passages = [...new Set(found.map((v) => v.book))].flatMap((b) =>
+        passagesOf(b, found.filter((v) => v.book === b))
+      )
+      const renumbered = !(
+        passages.length === 1 && passages[0].book === book && passages[0].chapter === chapter &&
+        passages[0].verseStart === lo && passages[0].verseEnd === hi
+      )
+      return {
+        ...base,
+        status: partial ? 'partial' : 'mapped',
+        ...(renumbered ? { passages } : {}),
+        verses: found.map((v) => ({ n: v.n, chapter: v.chapter, text: v.text }))
       }
     })
   })

@@ -374,7 +374,7 @@ function menuNote() {
           <ComparePanel
             v-if="tab.id === 'compare'"
             variant="page"
-            :rows="rows.filter((row) => row.verses.some((verse) => verse.text?.trim()))"
+            :rows="rows.filter((row) => row.status === 'unavailable' || row.verses.some((verse) => verse.text?.trim()))"
             :comparing="comparing"
             :error="compareError"
           />
