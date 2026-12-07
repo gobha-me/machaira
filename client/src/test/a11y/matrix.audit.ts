@@ -115,7 +115,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             await expect(page.locator('.verse')).toHaveCount(3)
             await expect(page.locator('.noteref')).toHaveCount(2)
             await expect(page.locator('.verse-note-marker')).toBeVisible()
-            await expect(page.locator('.verse[data-verse="2"]')).toHaveClass(/tinted/)
+            await expect(page.locator('.verse[data-verse="2"]')).toHaveClass(/is-highlighted/)
           })
           await page.locator('[aria-controls="reader-book-picker"]').click()
           await capture('book picker', () => expect(page.locator('.chapter-cell.active')).toBeVisible())

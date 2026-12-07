@@ -2476,6 +2476,14 @@ h1 {
   font-size: 12.5px;
   font-weight: 600;
 }
+/* The chosen theme carries a check and heavier weight, not only the fill (#256). */
+.seg[aria-pressed='true'] {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.seg[aria-pressed='true']::before {
+  content: '\2713\00a0';
+}
 .swatches {
   display: flex;
   gap: 10px;
