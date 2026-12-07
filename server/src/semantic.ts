@@ -1211,9 +1211,9 @@ export class SemanticIndexService {
       ORDER BY distance
     `)
     // For a book-level scope, filter the indexed chunks before computing the top-k.
-    // Scalar distance uses the same L2 metric as the unscoped vec0 query.
+    // Scalar distance uses the same cosine metric as the unscoped vec0 query.
     const scopedNearest = scope === 'apocrypha' ? this.db.prepare(`
-      SELECT v.chunk_id, vec_distance_L2(v.embedding, ?) AS distance
+      SELECT v.chunk_id, vec_distance_cosine(v.embedding, ?) AS distance
       FROM semantic_chunks c JOIN ${table} v ON v.chunk_id = c.id
       WHERE c.run_id = ? AND c.module = ? AND c.kind = 'scripture'
         AND c.book NOT IN (${CANONICAL_BOOKS.map(() => '?').join(',')})

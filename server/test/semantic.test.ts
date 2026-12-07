@@ -426,6 +426,45 @@ describe('semantic index', () => {
     }
   })
 
+  it('uses the same cosine ranking and distances for unequal-magnitude apocryphal vectors', async (t) => {
+    const scopedSources: SemanticSources = {
+      ...sources,
+      async installed() {
+        const [bible] = await sources.installed()
+        return [bible, { ...bible, id: 'Local:Ancient', name: 'Ancient', type: 'GENBOOK', kind: 'general-book', collection: 'ancient-writings' }]
+      },
+      async books() {
+        return [{ code: 'John', name: 'John', section: 'nt', chapters: 1 }, { code: 'Tob', name: 'Tobit', section: 'apocrypha', chapters: 1 }]
+      },
+      async chapter(module, book) {
+        const texts = book === 'Tob' ? ['Aligned passage', 'Diagonal passage'] : ['Canonical passage']
+        return texts.map((content, index) => ({ module, book, bookName: book, chapter: 1, verse: index + 1, content }))
+      },
+      async generalBookEntries() { return [{ key: 'Entry', title: 'Entry', content: 'Ancient passage' }] }
+    }
+    const fixture = await jobFixture(t, (inputs, response) => {
+      sendEmbeddingData(response, inputs.map((text, index) => ({
+        index, embedding: text.endsWith('Aligned passage') ? [10, 0] : text.endsWith('Diagonal passage') ? [1, 1] : [1, 0]
+      })))
+    }, scopedSources)
+    const index = fixture.service()
+    assert.equal((await rebuild(index)).state, 'ready')
+    const query = { query: 'query', modules: ['WEB', 'Ancient'] }
+    const ordinary = await index.search('user-1', { ...query, limit: 10 })
+    const scoped = await index.search('user-1', { ...query, scope: 'apocrypha', limit: 2 })
+    assert.equal(scoped.length, 2)
+    assert.deepEqual(scoped.map((hit) => hit.content), ['Aligned passage', 'Diagonal passage'])
+    for (const hit of scoped) {
+      const match = ordinary.find((candidate) => candidate.content === hit.content)
+      assert.ok(match)
+      assert.ok(Math.abs(hit.distance - match.distance) < 1e-6)
+    }
+    assert.ok(Math.abs(scoped[0].distance) < 1e-6)
+    assert.ok(Math.abs(scoped[1].distance - (1 - 1 / Math.sqrt(2))) < 1e-6)
+    const top = await index.search('user-1', { ...query, scope: 'apocrypha', limit: 1 })
+    assert.deepEqual(top, [scoped[0]])
+  })
+
   it('isolates embedding configuration and never exposes or stores plaintext keys', () => {
     const db = openDatabase(':memory:')
     seedUser(db)
