@@ -20,6 +20,15 @@ const props = withDefaults(
 // Show verse markers only when the selection actually spans more than one verse. Keyed on the
 // data (any row with >1 verse) so versification differences never leave a lone verse unlabeled.
 const multiVerse = computed(() => props.rows.some((r) => r.verses.length > 1))
+
+// "50:3" or "3:14–15; 4:1" — a translation's own chapter and verse when its numbering differs
+// from the reading translation's.
+function passageLabel(r: CompareRow): string | null {
+  if (!r.passages?.length) return null
+  return r.passages
+    .map((p) => `${p.chapter}:${p.verseStart}${p.verseEnd > p.verseStart ? `–${p.verseEnd}` : ''}`)
+    .join('; ')
+}
 </script>
 
 <template>
@@ -52,11 +61,27 @@ const multiVerse = computed(() => props.rows.some((r) => r.verses.length > 1))
         :title="r.module"
       >
         {{ r.module }}
+        <span
+          v-if="passageLabel(r)"
+          class="cp-ref"
+        >{{ passageLabel(r) }}</span>
       </span>
       <div class="cp-verses">
         <p
+          v-if="r.status === 'unavailable'"
+          class="cp-unavailable"
+        >
+          Not available — this translation numbers the passage differently and no correspondence is known.
+        </p>
+        <p
+          v-else-if="r.status === 'partial'"
+          class="cp-unavailable"
+        >
+          Part of the selected passage is unavailable in this translation.
+        </p>
+        <p
           v-for="v in r.verses"
-          :key="v.n"
+          :key="`${v.chapter ?? ''}:${v.n}`"
           class="cp-verse serif"
         >
           <sup
@@ -103,6 +128,19 @@ const multiVerse = computed(() => props.rows.some((r) => r.verses.length > 1))
 .cp-verse {
   margin: 0;
   color: var(--ink);
+}
+.cp-ref {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.cp-unavailable {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
 }
 .cp-vn {
   font-family: 'Instrument Sans', sans-serif;

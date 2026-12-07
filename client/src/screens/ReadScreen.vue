@@ -103,11 +103,55 @@ async function pickChapter(n: number) {
   const code = draftBook.value ?? reader.book
   if (!code) return
   if (code !== reader.book) {
-    await reader.setBook(code)
+    await reader.setBook(code, n)
+  } else {
+    await reader.setChapter(n)
   }
-  await reader.setChapter(n)
   bookOpen.value = false
   stopListening()
+}
+
+// ── Sequential chapter navigation: top/bottom controls and a horizontal swipe on touch ──
+const bodyEl = ref<HTMLElement | null>(null)
+function chapterLabel(target: { book: string; chapter: number } | null): string {
+  if (!target) return ''
+  const name = reader.books.find((b) => b.code === target.book)?.name ?? target.book
+  return `${name} ${target.chapter}`
+}
+const previousChapterLabel = computed(() => chapterLabel(reader.previousChapter))
+const nextChapterLabel = computed(() => chapterLabel(reader.nextChapter))
+
+async function goChapter(direction: -1 | 1) {
+  const moved = await reader.stepChapter(direction)
+  if (moved && bodyEl.value) bodyEl.value.scrollTop = 0
+}
+
+const SWIPE_MIN_DISTANCE = 60
+const SWIPE_MAX_DURATION = 800
+let swipeStart: { x: number; y: number; time: number } | null = null
+function onSwipeStart(event: TouchEvent) {
+  swipeStart = null
+  if (event.touches.length !== 1 || menuOpen.value || toolsOpen.value || bookOpen.value || transOpen.value) return
+  const touch = event.touches[0]
+  swipeStart = { x: touch.clientX, y: touch.clientY, time: Date.now() }
+}
+function onSwipeEnd(event: TouchEvent) {
+  const start = swipeStart
+  swipeStart = null
+  // A verse-number long press can open the passage menu after touchstart.
+  if (!start || event.changedTouches.length !== 1 || menuOpen.value) return
+  // A long-press or drag that selected text is a selection gesture, not a page turn.
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed) return
+  const touch = event.changedTouches[0]
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
+  if (Date.now() - start.time > SWIPE_MAX_DURATION) return
+  if (Math.abs(dx) < SWIPE_MIN_DISTANCE || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  void goChapter(dx < 0 ? 1 : -1)
+}
+function onSwipeCancel() {
+  swipeStart = null
 }
 
 async function pickModule(name: string) {
@@ -117,6 +161,7 @@ async function pickModule(name: string) {
 }
 
 // ── Listen: explicit browser/local/cloud providers, with verse follow-along ──
+let listenedChapter: { book: string; chapter: number } | null = null
 const {
   supported: hasTTS,
   active: listening,
@@ -141,12 +186,19 @@ const {
   next: playNext,
   stop: stopListening
 } = useReadAloud({
-  verses: () => reader.data?.verses ?? [],
+  // Read once per start: snapshot the loaded passage whose verses are queued, so completion
+  // credits the chapter that actually played rather than the reader's live coordinates.
+  verses: () => {
+    const passage = reader.loadedPassage
+    listenedChapter = passage ? { book: passage.book, chapter: passage.chapter } : null
+    return passage?.verses ?? []
+  },
   startVerse: () => reader.selectedVerse,
   browserVoice: () => settings.browserVoiceURI ?? null,
   onComplete: () => {
     // Only a natural end marks the chapter read; cancellation and synthesis errors do not.
-    if (plan.enabled && reader.book) plan.markChapterRead(reader.book, reader.chapter)
+    const listened = listenedChapter
+    if (plan.enabled && listened) plan.markChapterRead(listened.book, listened.chapter)
   }
 })
 
@@ -159,10 +211,22 @@ const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start aud
 // The verse being read aloud outranks both the highlight and the selection tint; everything
 // else is the shared selection presentation (usePassageMenu).
 function verseBg(n: number): string {
-  if (settings.followAlong && spokenVerse.value === n) {
+  if (isSpoken(n)) {
     return 'color-mix(in oklab, var(--accent) 18%, transparent)'
   }
   return baseVerseBg(n)
+}
+
+function isSpoken(n: number): boolean {
+  return settings.followAlong && spokenVerse.value === n
+}
+
+// Tint precedence is follow-along > highlight > selection, but each state also carries its own
+// non-colour marker so all three stay legible in greyscale/e-ink, even on one verse (#256):
+// follow-along = left bar + inverted verse number, highlight = thick underline,
+// selection = dashed outline + boxed verse number.
+function verseClass(n: number): Record<string, boolean> {
+  return { ...baseVerseClass(n), 'is-reading': isSpoken(n) }
 }
 
 const paintSpokenWord = createSpokenWordPainter()
@@ -186,8 +250,8 @@ if (paintSpokenWord) {
 // Footnotes pulled out of each verse, collected under the chapter (keyed by verse+label).
 const chapterNotes = computed(() => {
   const out: { verse: number; label: string; text: string }[] = []
-  if (!reader.data) return out
-  for (const v of reader.data.verses) {
+  if (!reader.loadedPassage) return out
+  for (const v of reader.loadedPassage.verses) {
     for (const note of v.notes) out.push({ verse: v.n, label: note.label, text: note.text })
   }
   return out
@@ -296,7 +360,7 @@ function fallbackWordFragment(verse: number, index = 0) {
 
 // Returned tags describe this chapter; their absence cannot establish module-wide support.
 const chapterHasStrongs = computed(
-  () => !!reader.data?.verses.some((v) => v.segments?.some((s) => s.kind === 'word' && s.strongs.length > 0))
+  () => !!reader.loadedPassage?.verses.some((v) => v.segments?.some((s) => s.kind === 'word' && s.strongs.length > 0))
 )
 
 function openWordStudy() {
@@ -399,7 +463,7 @@ onMounted(() => { composerHost.value = document.createElement('div') })
 onBeforeUnmount(() => composerHost.value?.remove())
 const expandedNotes = ref<string[]>([])
 const inlineError = ref<string | null>(null)
-const verseNumbers = computed(() => reader.data?.verses.map((verse) => verse.n) ?? [])
+const verseNumbers = computed(() => reader.loadedPassage?.verses.map((verse) => verse.n) ?? [])
 const filedNote = computed(() => notes.list.find((note) => note.id === savedNote.value?.id))
 function noteVerses(note: Pick<Note, 'refs'>) {
   return inlineNoteVerses(note.refs, reader.bookName, reader.chapter, verseNumbers.value)
@@ -496,8 +560,8 @@ const {
   menuOpen,
   selectionLabel,
   selectionHighlighted,
-  verseOpacity,
   verseBg: baseVerseBg,
+  verseClass: baseVerseClass,
   onVerseClick,
   onVerseContext,
   onVerseKeydown,
@@ -644,6 +708,7 @@ function menuNote() {
             class="trans-item hover-soft"
             :title="`${m.name} — ${m.description}`"
             :aria-label="moduleAccessibleName(m, library.installedBibles)"
+            :aria-current="reader.moduleName === m.name ? 'true' : undefined"
             @click="pickModule(m.name)"
           >
             <span
@@ -688,7 +753,7 @@ function menuNote() {
       <button
         class="listen"
         :class="{ disabled: !hasTTS }"
-        :disabled="!hasTTS || !reader.data?.verses.length"
+        :disabled="!hasTTS || !reader.loadedPassage?.verses.length"
         :aria-pressed="listening"
         :title="hasTTS ? 'Read aloud' : 'Configure a read-aloud provider in Settings'"
         @click="toggleListen"
@@ -698,13 +763,45 @@ function menuNote() {
     </div>
 
     <!-- body -->
-    <div class="body">
+    <div
+      ref="bodyEl"
+      class="body"
+      @touchstart.passive="onSwipeStart"
+      @touchend="onSwipeEnd"
+      @touchcancel="onSwipeCancel"
+    >
       <div class="cols">
         <div
           ref="readingEl"
           class="reading"
           :style="{ maxWidth: `${settings.maxLineWidth}px` }"
         >
+          <nav
+            v-if="reader.book"
+            class="chapter-nav chapter-nav-top"
+            aria-label="Chapter navigation above passage"
+          >
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.previousChapter"
+              :aria-label="reader.previousChapter ? `Previous chapter: ${previousChapterLabel}` : 'Previous chapter'"
+              :title="reader.previousChapter ? previousChapterLabel : 'No previous chapter'"
+              @click="goChapter(-1)"
+            >
+              ← <span class="chapter-step-label">{{ reader.previousChapter ? previousChapterLabel : 'Previous' }}</span>
+            </button>
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.nextChapter"
+              :aria-label="reader.nextChapter ? `Next chapter: ${nextChapterLabel}` : 'Next chapter'"
+              :title="reader.nextChapter ? nextChapterLabel : 'No next chapter'"
+              @click="goChapter(1)"
+            >
+              <span class="chapter-step-label">{{ reader.nextChapter ? nextChapterLabel : 'Next' }}</span> →
+            </button>
+          </nav>
           <div
             v-if="reader.loadingChapter"
             class="loading"
@@ -718,7 +815,7 @@ function menuNote() {
           >
             {{ reader.error }}
           </p>
-          <template v-else-if="reader.data">
+          <template v-else-if="reader.loadedPassage">
             <div class="eyebrow">
               {{ sectionLabels[reader.currentBook?.section ?? 'nt'] }}
             </div>
@@ -729,7 +826,7 @@ function menuNote() {
               class="meta"
               :title="activeTranslationLabel"
             >
-              {{ reader.data.verses.length }} verses · {{ reader.moduleName }}
+              {{ reader.loadedPassage.verses.length }} verses · {{ reader.moduleName }}
             </div>
 
             <p
@@ -759,15 +856,15 @@ function menuNote() {
               :style="versesStyle"
             >
               <template
-                v-for="v in reader.data.verses"
+                v-for="v in reader.loadedPassage.verses"
                 :key="v.n"
               >
                 <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Prose gestures supplement the native verse-number and word buttons. -->
                 <span
                   class="verse"
-                  :class="{ dimmed: verseOpacity(v.n) < 1, tinted: verseBg(v.n) !== 'transparent' }"
+                  :class="verseClass(v.n)"
                   :data-verse="v.n"
-                  :style="{ background: verseBg(v.n), opacity: verseOpacity(v.n) }"
+                  :style="{ background: verseBg(v.n) }"
                   @mousedown="onVerseMouseDown"
                   @pointerdown="onVersePointerDown(v.n, $event)"
                   @pointermove="onVersePointerMove"
@@ -865,6 +962,32 @@ function menuNote() {
               </div>
             </div>
           </template>
+          <nav
+            v-if="reader.book"
+            class="chapter-nav chapter-nav-bottom"
+            aria-label="Chapter navigation below passage"
+          >
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.previousChapter"
+              :aria-label="reader.previousChapter ? `Previous chapter: ${previousChapterLabel}` : 'Previous chapter'"
+              :title="reader.previousChapter ? previousChapterLabel : 'No previous chapter'"
+              @click="goChapter(-1)"
+            >
+              ← <span class="chapter-step-label">{{ reader.previousChapter ? previousChapterLabel : 'Previous' }}</span>
+            </button>
+            <button
+              type="button"
+              class="chapter-step hover-line"
+              :disabled="!reader.nextChapter"
+              :aria-label="reader.nextChapter ? `Next chapter: ${nextChapterLabel}` : 'Next chapter'"
+              :title="reader.nextChapter ? nextChapterLabel : 'No next chapter'"
+              @click="goChapter(1)"
+            >
+              <span class="chapter-step-label">{{ reader.nextChapter ? nextChapterLabel : 'Next' }}</span> →
+            </button>
+          </nav>
         </div>
 
         <div
@@ -1305,6 +1428,25 @@ function menuNote() {
   flex-shrink: 0;
   margin-top: 6px;
 }
+/* The current translation is marked by a check and bolder name, not only the dot's fill. */
+.trans-item[aria-current='true'] .trans-mark {
+  width: auto;
+  height: auto;
+  margin-top: 0;
+  border-radius: 0;
+  background: transparent !important;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.trans-item[aria-current='true'] .trans-mark::before {
+  content: '\2713';
+}
+.trans-item[aria-current='true'] .trans-name {
+  color: var(--ink);
+  font-weight: 600;
+}
 .trans-tag {
   font-size: 13px;
   font-weight: 700;
@@ -1412,6 +1554,45 @@ function menuNote() {
 .reading {
   min-width: 0;
 }
+.chapter-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.chapter-nav-top {
+  margin-bottom: 28px;
+}
+.chapter-nav-bottom {
+  margin-top: 44px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.chapter-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 48%;
+  min-height: 40px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+.chapter-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chapter-step:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
 .eyebrow {
   font-size: 11px;
   letter-spacing: 0.28em;
@@ -1448,18 +1629,65 @@ h1 {
   transition: background 0.15s;
 }
 .vnum {
+  position: relative;
   border: 0;
   background: transparent;
-  padding: 4px 6px;
+  padding: 0 5px;
   vertical-align: super;
   cursor: pointer;
-  font-size: 0.58em;
+  font-size: 0.7em;
+  line-height: 1;
   color: var(--accent);
   font-weight: 600;
   margin-right: 4px;
   font-family: 'Instrument Sans', sans-serif;
 }
+/* Small inline reader controls keep their visual size but get a centred 44x44 hit
+   area that overflows the element without affecting line height or wrapping. */
+.vnum::before,
+.noteref::before,
+.verse-note-marker::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 100%;
+  min-width: 44px;
+  height: 100%;
+  min-height: 44px;
+  transform: translate(-50%, -50%);
+}
+/* Non-colour state markers (#256); they stack when states overlap on one verse. */
+.verse.is-highlighted {
+  text-decoration: underline;
+  text-decoration-thickness: 3px;
+  text-decoration-color: color-mix(in oklab, var(--gold) 70%, var(--ink));
+  text-underline-offset: 4px;
+  text-decoration-skip-ink: none;
+}
+.verse.is-selected {
+  outline: 1.5px dashed var(--ink);
+  outline-offset: 1px;
+}
+.verse.is-selected .vnum {
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+  border-radius: 3px;
+}
+.verse.is-reading {
+  box-shadow: inset 4px 0 0 var(--ink);
+  padding-left: 7px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.verse.is-reading .vnum {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 800;
+  border-radius: 3px;
+}
 .noteref {
+  position: relative;
   font-size: 0.62em;
   color: var(--gold);
   font-weight: 700;
@@ -1577,7 +1805,7 @@ h1 {
   color: var(--accent);
   margin: 0;
 }
-.verse-note-marker { border: 0; background: transparent; color: var(--muted); font: 13px sans-serif; cursor: pointer; padding: 3px 5px; vertical-align: super; }
+.verse-note-marker { position: relative; border: 0; background: transparent; color: var(--muted); font: 13px sans-serif; cursor: pointer; padding: 3px 5px; vertical-align: super; }
 .verse-note-marker:focus-visible { outline: 2px solid var(--accent); }
 .inline-confirmation, .inline-undo { font: 13px/1.5 'Instrument Sans', sans-serif; color: var(--muted); }
 .inline-confirmation a, .inline-undo button { color: var(--accent); }
@@ -1724,8 +1952,8 @@ h1 {
   .listen-spinner { animation: none; }
 }
 .seek {
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   border: 1px solid var(--line);
   background: var(--soft);
@@ -1902,6 +2130,9 @@ h1 {
   }
   .meta {
     margin-bottom: 26px;
+  }
+  .chapter-step {
+    min-height: 44px;
   }
   .verse {
     padding: 3px 2px;

@@ -6,9 +6,10 @@ import userEvent from '@testing-library/user-event'
 import StudyScreen from './StudyScreen.vue'
 import { parseVerseMarkup } from '../../../server/src/text'
 import { lsvPoetryVerse } from '../../../server/test/fixtures/verse-markup'
-import { api } from '../services/api'
+import { api, type BookEntry } from '../services/api'
 import { useReader } from '../stores/reader'
 import { useLibrary } from '../stores/library'
+import { useSettings } from '../stores/settings'
 import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
@@ -59,6 +60,56 @@ function mockNoteCreation() {
     id: `note-${++nextId}`, title: '', body: '', tags: [], refs: [], createdAt: 1, updatedAt: 1, ...note
   }))
 }
+
+describe('passage navigation', () => {
+  it('hides the previous passage and actions until the latest translation loads', async () => {
+    const reader = useReader()
+    const books = [...reader.books]
+    const verse = reader.data!.verses[0]!
+    const text = 'Latest translation text'
+    const nextPassage = {
+      ...reader.data!,
+      module: 'BSB',
+      verses: [{ ...verse, text, segments: [{ kind: 'text' as const, text }] }]
+    }
+    let releaseSupersededBooks!: (value: BookEntry[]) => void
+    let releaseLatestBooks!: (value: BookEntry[]) => void
+    const supersededBooks = new Promise<BookEntry[]>((resolve) => { releaseSupersededBooks = resolve })
+    const latestBooks = new Promise<BookEntry[]>((resolve) => { releaseLatestBooks = resolve })
+    const discover = vi.spyOn(api, 'books').mockReturnValueOnce(supersededBooks).mockReturnValueOnce(latestBooks)
+    const chapter = vi.spyOn(api, 'chapter').mockResolvedValue(nextPassage)
+
+    expect(wrapper.get('[data-passage-context]').text()).toContain('Verse 1')
+    await wrapper.get('.cverse').trigger('contextmenu', { clientX: 20, clientY: 20 })
+    expect(document.querySelector('[aria-label="Passage actions"]')).not.toBeNull()
+
+    const superseded = reader.setModule('WEB')
+    await flushPromises()
+    expect(wrapper.get('.verse-picker .sub').text()).toBe('WEB')
+    expect(wrapper.get('[role="status"].loading').text()).toBe('Loading passage…')
+    expect(wrapper.find('[data-passage-context]').exists()).toBe(false)
+    expect(document.querySelector('[aria-label="Passage actions"]')).toBeNull()
+
+    const latest = reader.setModule('BSB')
+    releaseSupersededBooks(books)
+    await superseded
+    await flushPromises()
+    expect(discover.mock.calls).toEqual([['WEB'], ['BSB']])
+    expect(chapter).not.toHaveBeenCalled()
+    expect(wrapper.get('.verse-picker .sub').text()).toBe('BSB')
+    expect(wrapper.get('[role="status"].loading').text()).toBe('Loading passage…')
+    expect(wrapper.find('[data-passage-context]').exists()).toBe(false)
+
+    releaseLatestBooks(books)
+    await latest
+    await flushPromises()
+    expect(chapter).toHaveBeenCalledExactlyOnceWith('BSB', 'John', 1)
+    expect(wrapper.get('.verse-picker .sub').text()).toBe('BSB')
+    expect(wrapper.get('[data-passage-context] [data-selection-text]').text()).toBe(text)
+    await wrapper.get('.cverse').trigger('contextmenu', { clientX: 20, clientY: 20 })
+    expect(document.querySelector('[aria-label="Passage actions"]')).not.toBeNull()
+  })
+})
 
 describe('focused Study tools', () => {
   it('preserves LSV Psalm 23 poetry lineation in the focused passage', async () => {
@@ -178,6 +229,33 @@ describe('focused Study tools', () => {
     expect(wrapper.find('.cp-list, .cp-row').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Missing0')
     expect(wrapper.text()).not.toContain('Missing1')
+  })
+
+  it('uses the active translation as the Compare source and keeps an unavailable target visible', async () => {
+    wrapper.unmount()
+    const reader = useReader()
+    reader.moduleName = 'RusSynodal'
+    reader.book = 'Ps'
+    reader.chapter = 3
+    reader.books = [{ code: 'Ps', name: 'Psalms', chapters: 150, section: 'ot' }]
+    reader.data = { ...reader.data!, module: 'RusSynodal', book: 'Ps', bookName: 'Psalms', chapter: 3 }
+    useLibrary().modules.push({ ...pathologicalModule, name: 'RusSynodal', kind: 'scripture', installed: true })
+    useSettings().compareModuleNames = ['KJV']
+    vi.mocked(api.compare).mockClear().mockResolvedValueOnce({
+      bookName: 'Psalms',
+      translations: [
+        { module: 'RusSynodal', hasStrongs: false, license: '', status: 'same', verses: [{ n: 1, chapter: 3, text: 'Psalm heading' }] },
+        { module: 'KJV', hasStrongs: false, license: '', status: 'unavailable', verses: [] }
+      ]
+    })
+    wrapper = mount(StudyScreen, { attachTo: document.body })
+    await flushPromises()
+
+    expect(api.compare).toHaveBeenCalledExactlyOnceWith('Ps', 3, 1, 1, ['RusSynodal', 'KJV'])
+    const panel = wrapper.get('#study-panel-compare')
+    expect(panel.text()).toContain('Psalm heading')
+    const target = panel.get('.cp-row [title="KJV"]')
+    expect(target.element.closest('.cp-row')?.textContent).toContain('Not available')
   })
 
   it('removes unrelated commentary when the selected verse has no note, including whitespace-only entries', async () => {

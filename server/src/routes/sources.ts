@@ -100,8 +100,8 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
   // Repository is part of the identity: duplicate module names never install
   // from an arbitrary first match.
   app.post<{ Body: { repository?: string; module?: string } }>('/api/sources/install', async (req, reply) => {
-    const repository = req.body?.repository?.trim()
-    const moduleName = req.body?.module?.trim()
+    const repository = typeof req.body?.repository === 'string' ? req.body.repository.trim() : ''
+    const moduleName = typeof req.body?.module === 'string' ? req.body.module.trim() : ''
     if (!repository || !moduleName) return reply.code(400).send({ error: 'repository and module are required' })
     return streamInstall(repository, moduleName, reply)
   })

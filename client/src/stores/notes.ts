@@ -8,6 +8,7 @@ interface NotesState {
   currentId: string | null
   loaded: boolean
   loading: boolean
+  loadError: string | null
   saving: boolean
   error: string | null
   saveErrors: Record<string, string>
@@ -28,11 +29,20 @@ interface PendingSave {
 const SAVE_DELAY_MS = 400
 const pending = new Map<string, PendingSave>()
 let generation = 0
+let activeLoad: Promise<void> | null = null
+let activeLoadToken: symbol | null = null
+let reloadRequested = false
+// Keep acknowledgements in order so each list request can capture its starting position.
+const createdDuringLoad: string[] = []
 
 function cancelPending(): void {
   generation += 1
   for (const state of pending.values()) clearTimeout(state.timer)
   pending.clear()
+  activeLoad = null
+  activeLoadToken = null
+  reloadRequested = false
+  createdDuringLoad.length = 0
 }
 
 export const useNotes = defineStore('notes', {
@@ -41,6 +51,7 @@ export const useNotes = defineStore('notes', {
     currentId: null,
     loaded: false,
     loading: false,
+    loadError: null,
     saving: false,
     error: null,
     saveErrors: {},
@@ -87,33 +98,72 @@ export const useNotes = defineStore('notes', {
         this.draftError = 'Could not keep a local copy of your edits. Keep this page open until saving succeeds.'
       }
     },
-    async load(): Promise<void> {
-      if (this.loading) return
-      const activeGeneration = generation
-      this.loading = true
-      this.error = null
-      try {
-        const notes = await api.notes()
-        if (activeGeneration !== generation) return
-        const local = new Map(this.list.map((note) => [note.id, note]))
-        this.list = [
-          ...this.list.filter((note) => this.dirty[note.id]),
-          ...notes.filter((note) => !this.dirty[note.id] && !this.deleted.some((item) => item.id === note.id)).map((note) => {
-            const existing = local.get(note.id)
-            return existing && existing.updatedAt > note.updatedAt ? existing : note
-          })
-        ].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-        if (!this.currentId || !this.list.some((note) => note.id === this.currentId)) {
-          this.currentId = this.list[0]?.id ?? null
-        }
-        this.loaded = true
-      } catch (error) {
-        if (activeGeneration !== generation) return
-        this.error = (error as Error).message
-        throw error
-      } finally {
-        if (activeGeneration === generation) this.loading = false
+    async load({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
+      if (this.loading && !refresh) {
+        // The pending response may predate the caller's server change; fetch again before settling.
+        if (activeLoad) reloadRequested = true
+        return activeLoad ?? undefined
       }
+      const activeGeneration = generation
+      const token = Symbol()
+      activeLoadToken = token
+      const ownsLoad = () => activeGeneration === generation && activeLoadToken === token
+      this.loading = true
+      if (refresh) this.loaded = false
+      this.loadError = null
+      const run = (async () => {
+        try {
+          let latest: { notes: Note[]; creationOffset: number } | undefined
+          let refreshFailure: { error: unknown } | undefined
+          for (;;) {
+            reloadRequested = false
+            const creationOffset = createdDuringLoad.length
+            try {
+              latest = { notes: await api.notes(), creationOffset }
+            } catch (error) {
+              if (!ownsLoad()) return
+              if (reloadRequested) continue
+              if (!latest) throw error
+              // Reconcile the last successful response before reporting the refresh failure.
+              refreshFailure = { error }
+              break
+            }
+            if (!ownsLoad()) return
+            if (!reloadRequested) break
+          }
+          const { notes, creationOffset } = latest
+          const created = new Set(createdDuringLoad.slice(creationOffset))
+          const returned = new Set(notes.map((note) => note.id))
+          const local = new Map(this.list.map((note) => [note.id, note]))
+          this.list = [
+            ...this.list.filter((note) => this.dirty[note.id]
+              || (created.has(note.id) && !returned.has(note.id))),
+            ...notes.filter((note) => !this.dirty[note.id] && !this.deleted.some((item) => item.id === note.id)).map((note) => {
+              const existing = local.get(note.id)
+              return existing && existing.updatedAt > note.updatedAt ? existing : note
+            })
+          ].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+          if (!this.currentId || !this.list.some((note) => note.id === this.currentId)) {
+            this.currentId = this.list[0]?.id ?? null
+          }
+          this.loaded = true
+          if (refreshFailure) throw refreshFailure.error
+        } catch (error) {
+          if (!ownsLoad()) return
+          this.loadError = (error as Error).message
+          throw error
+        } finally {
+          if (ownsLoad()) {
+            createdDuringLoad.length = 0
+            this.loading = false
+            activeLoad = null
+            activeLoadToken = null
+            reloadRequested = false
+          }
+        }
+      })()
+      activeLoad = run
+      return run
     },
     async create(seed?: Partial<Note>): Promise<Note | undefined> {
       const activeGeneration = generation
@@ -126,7 +176,8 @@ export const useNotes = defineStore('notes', {
           refs: seed?.refs ?? []
         })
         if (activeGeneration !== generation) return
-        this.list = [note, ...this.list]
+        if (this.loading) createdDuringLoad.push(note.id)
+        this.list = [note, ...this.list.filter((item) => item.id !== note.id)]
         this.currentId = note.id
         return note
       } catch (error) {
@@ -273,6 +324,7 @@ export const useNotes = defineStore('notes', {
       this.currentId = null
       this.loaded = false
       this.loading = false
+      this.loadError = null
       this.saving = false
       this.error = null
       this.saveErrors = {}
