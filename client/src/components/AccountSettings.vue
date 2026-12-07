@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, ApiError, type ManagedUser, type UserRole } from '../services/api'
 import { useAuth } from '../stores/auth'
 
@@ -16,6 +16,11 @@ const usersError = ref('')
 const newUsername = ref('')
 const newUserPassword = ref('')
 const newUserRole = ref<UserRole>('member')
+const createMessage = ref('')
+const createError = ref('')
+const canCreate = computed(() => !busy.value &&
+  /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/.test(newUsername.value.trim()) &&
+  newUserPassword.value.length >= 12 && newUserPassword.value.length <= 256)
 const resettingId = ref<string | null>(null)
 const resetPassword = ref('')
 
@@ -54,16 +59,20 @@ async function loadUsers() {
 }
 
 async function createUser() {
-  usersError.value = ''
+  if (!canCreate.value) return
+  createMessage.value = ''
+  createError.value = ''
   busy.value = true
   try {
-    await api.createUser(newUsername.value, newUserPassword.value, newUserRole.value)
+    const created = await api.createUser(newUsername.value, newUserPassword.value, newUserRole.value)
     newUsername.value = ''
     newUserPassword.value = ''
     newUserRole.value = 'member'
+    createMessage.value = `Account ${created.username} created.`
+    usersError.value = ''
     await loadUsers()
   } catch (caught) {
-    usersError.value = errorMessage(caught)
+    createError.value = errorMessage(caught)
   } finally {
     busy.value = false
   }
@@ -221,7 +230,7 @@ onMounted(loadUsers)
           </select>
           <button
             class="pill action hover-line"
-            :disabled="busy"
+            :disabled="!canCreate"
           >
             Create
           </button>
@@ -230,8 +239,22 @@ onMounted(loadUsers)
           id="temporary-password-help"
           class="row-sub"
         >
-          The member will be asked to choose a new password at first sign-in.
+          Use 12–256 characters. The member will be asked to choose a new password at first sign-in.
         </p>
+        <div
+          v-if="createError"
+          class="message error"
+          role="alert"
+        >
+          {{ createError }}
+        </div>
+        <div
+          v-if="createMessage"
+          class="message"
+          role="status"
+        >
+          {{ createMessage }}
+        </div>
       </form>
       <div
         v-for="user in users"
