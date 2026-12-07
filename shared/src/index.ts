@@ -149,7 +149,8 @@ function unique(values: ScriptureTarget[]): ScriptureTarget[] {
 /** Parse explicit OSIS references such as Isa.40.3 and Isa.40.3-Isa.40.5. */
 export function parseOsisTargets(value: string): ScriptureTarget[] {
   const results: ScriptureTarget[] = []
-  const pattern = /(?:^|[\s;,])([1-4]?[A-Za-z]+)\.(\d+)\.(\d+)(?:-([1-4]?[A-Za-z]+)\.(\d+)\.(\d+)|-(\d+))?/g
+  // A target must occupy a complete token; malformed suffixes must not become links.
+  const pattern = /(?:^|[\s;,])([1-4]?[A-Za-z]+)\.(\d+)\.(\d+)(?:-([1-4]?[A-Za-z]+)\.(\d+)\.(\d+)|-(\d+))?(?=$|[\s;,])/g
   let match: RegExpExecArray | null
   while ((match = pattern.exec(value)) !== null) {
     const endBook = match[4] ?? match[1]
@@ -165,12 +166,17 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+const WORD_CHARACTER = /[\p{L}\p{N}_]/u
 const DISPLAY_BOOKS = bookReferenceNames().map(escapeRegex).join('|')
+// An attached verse ("4:2") ends the range. With spaces on both sides of the colon,
+// a recognized numbered book and chapter can start a separate reference ("4 : 2 John 1").
+const DISPLAY_RANGE_ENDPOINT =
+  `(?:\\s*:|\\s+:\\s+(?!(?:${DISPLAY_BOOKS})\\s+\\d+(?!${WORD_CHARACTER.source})))` +
+  `(\\d+)(?!${WORD_CHARACTER.source})`
 const DISPLAY_REFERENCE = new RegExp(
-  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+))?)?`,
+  `(${DISPLAY_BOOKS})\\s+(\\d+)(?::(\\d+)(?:\\s*[–-]\\s*(\\d+)(?:${DISPLAY_RANGE_ENDPOINT})?)?)?`,
   'giu'
 )
-const WORD_CHARACTER = /[\p{L}\p{N}_]/u
 
 /** Find explicit display references while retaining their exact source spans for rendering. */
 export function findDisplayReferences(value: string): ScriptureReferenceMatch[] {
@@ -183,6 +189,9 @@ export function findDisplayReferences(value: string): ScriptureReferenceMatch[] 
     if ((start > 0 && WORD_CHARACTER.test(value[start - 1])) || WORD_CHARACTER.test(value[end] ?? '')) {
       continue
     }
+    // A range ending in chapter:verse cannot be represented by a single-chapter target. The match
+    // already spans the endpoint, so scanning resumes after it rather than inside it.
+    if (match[5] !== undefined) continue
     const parsed = target(match[1], match[2], match[3], match[4])
     if (parsed) results.push({ start, end, label: match[0], target: parsed })
   }
@@ -205,3 +214,4 @@ export function parseCrossReferenceTargets(markup: string, label: string): Scrip
 
 export * from './reader-state.js'
 export * from './cross-reference-map.js'
+export { localProviderEndpoint } from './provider-url.js'

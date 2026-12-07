@@ -10,6 +10,7 @@ import Database from 'better-sqlite3'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { onProviderResponseHeaders, writePartialProviderResponse } from './fixtures/interrupted-stt-response.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -127,14 +128,7 @@ describe('STT configuration API', () => {
       })
       assert.doesNotMatch(saved.body, /local-stt-secret|cloud-stt-secret/)
 
-      await app.inject({
-        method: 'POST', url: '/api/users', headers: { cookie: owner },
-        payload: { username: 'Reader', password: 'reader secure password', role: 'member' }
-      })
-      const member = cookie(await app.inject({
-        method: 'POST', url: '/api/auth/login',
-        payload: { username: 'Reader', password: 'reader secure password' }
-      }))
+      const member = await provisionMemberSession(app, owner)
       assert.deepEqual((await app.inject({
         method: 'GET', url: '/api/stt/config', headers: { cookie: member }
       })).json().config, { order: ['browser'], local: null, cloud: null })
@@ -164,6 +158,99 @@ describe('STT configuration API', () => {
     assert.equal(bytes.includes(Buffer.from('cloud-stt-secret')), false)
     await rm(dir, { recursive: true, force: true })
   })
+})
+
+describe('STT staged connection checks', () => {
+  for (const tier of ['local', 'cloud'] as const) {
+    it(`stages API key clearing for ${tier} without changing the saved endpoint`, async (t) => {
+      const dir = await mkdtemp(join(tmpdir(), 'machaira-stt-check-'))
+      const app = await buildApp({
+        databasePath: join(dir, 'machaira.sqlite'), secretKey: randomBytes(32), logger: false,
+        registerFeatureRoutes: false
+      })
+      t.after(async () => {
+        try {
+          await app.close()
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      })
+
+      const apiKey = randomBytes(32).toString('hex')
+      const replacementKey = randomBytes(32).toString('hex')
+      const knownHeaders = new Map([
+        [undefined, 'absent'],
+        [`Bearer ${apiKey}`, 'saved'],
+        [`Bearer ${replacementKey}`, 'replacement']
+      ])
+      const authorizations: string[] = []
+      const { provider, model } = tier === 'local' ? local : cloud
+      const upstream = await listen((request, response) => {
+        authorizations.push(knownHeaders.get(request.headers.authorization) ?? 'unexpected')
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ id: model }] }))
+      })
+      t.after(upstream.close)
+
+      const session = cookie(await app.inject({
+        method: 'POST', url: '/api/auth/bootstrap',
+        payload: { username: 'Owner', password: 'correct horse battery staple' }
+      }))
+      const headers = { cookie: session }
+      const endpoint = { provider, baseUrl: upstream.baseUrl, model }
+      const saved = await app.inject({
+        method: 'PUT', url: '/api/stt/config', headers,
+        payload: { order: [tier], [tier]: { ...endpoint, apiKey } }
+      })
+      assert.equal(saved.statusCode, 200)
+
+      const check = (staged?: typeof endpoint & { apiKey?: string; clearApiKey?: boolean }) =>
+        app.inject({ method: 'POST', url: '/api/stt/check', headers, payload: { tier, endpoint: staged } })
+
+      const cleared = await check({ ...endpoint, clearApiKey: true })
+      if (tier === 'local') {
+        assert.equal(cleared.statusCode, 200)
+        assert.equal(cleared.json().modelAvailable, true)
+        assert.deepEqual(authorizations.splice(0), ['absent'])
+      } else {
+        assert.equal(authorizations.length, 0, 'A cloud check without a key must stop before contacting the provider')
+        assert.equal(cleared.statusCode, 400)
+        assert.ok(cleared.json().error === 'The cloud STT provider needs an API key', 'Expected the missing API key error')
+      }
+
+      const current = await app.inject({ method: 'GET', url: '/api/stt/config', headers })
+      assert.equal(current.statusCode, 200)
+      assert.ok(!current.body.includes(apiKey), 'The configuration response must redact the saved API key')
+      const redacted = { ...endpoint, hasApiKey: true }
+      assert.deepEqual(current.json().config, {
+        order: [tier],
+        local: tier === 'local' ? redacted : null,
+        cloud: tier === 'cloud' ? redacted : null
+      })
+      for (const staged of [undefined, endpoint, { ...endpoint, clearApiKey: false }]) {
+        assert.equal((await check(staged)).statusCode, 200)
+        assert.deepEqual(authorizations.splice(0), ['saved'])
+      }
+
+      assert.equal((await check({ ...endpoint, apiKey: replacementKey })).statusCode, 200)
+      assert.deepEqual(authorizations.splice(0), ['replacement'])
+
+      const conflict = await check({ ...endpoint, apiKey: replacementKey, clearApiKey: true })
+      assert.equal(conflict.statusCode, 400)
+      assert.ok(conflict.json().error === 'Cannot replace and clear the API key together', 'Expected conflicting key input to be rejected')
+      assert.equal(authorizations.length, 0)
+
+      const otherUrl = { ...endpoint, baseUrl: `${upstream.baseUrl}/alternate` }
+      if (tier === 'local') {
+        assert.equal((await check(otherUrl)).statusCode, 200)
+        assert.deepEqual(authorizations, ['absent'])
+      } else {
+        assert.equal((await check(otherUrl)).statusCode, 400)
+        assert.equal((await check({ ...endpoint, provider: 'openai-compatible' })).statusCode, 400)
+        assert.equal(authorizations.length, 0)
+      }
+    })
+  }
 })
 
 describe('STT provider boundary', () => {
@@ -401,6 +488,18 @@ describe('STT schema migration', () => {
         id TEXT PRIMARY KEY, username TEXT NOT NULL, username_normalized TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL, role TEXT NOT NULL, disabled_at INTEGER, created_at INTEGER NOT NULL
       );
+      CREATE TABLE semantic_index_runs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider_signature TEXT NOT NULL,
+        module_signature TEXT NOT NULL,
+        dimension INTEGER,
+        status TEXT NOT NULL CHECK (status IN ('building', 'ready', 'failed')),
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        error TEXT
+      );
       CREATE TABLE tts_configs (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         provider_order_json TEXT NOT NULL,
@@ -416,7 +515,7 @@ describe('STT schema migration', () => {
     const db = openDatabase(filename)
     try {
       const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }
-      assert.equal(version.version, 12)
+      assert.equal(version.version, 16)
       db.prepare(`
         INSERT INTO stt_configs (user_id, provider_order_json, updated_at)
         VALUES ('user-1', '["browser"]', 1)

@@ -17,7 +17,7 @@ import {
   getGeneralBookEntries,
   type ModuleType
 } from '../sword.js'
-import { importSwordZip, SwordImportError } from '../sword-import.js'
+import { importSwordZip, SwordImportError, validSwordModuleName } from '../sword-import.js'
 
 const VALID_TYPES: ModuleType[] = ['BIBLE', 'GENBOOK', 'DICT', 'COMMENTARY']
 
@@ -42,9 +42,13 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     return { modules: await listCatalog(), diagnostics }
   })
 
-  app.get<{ Querystring: { type?: string } }>('/api/sources', async (req) => {
+  app.get<{ Querystring: { type?: unknown } }>('/api/sources', async (req, reply) => {
+    const requestedType = req.query.type
+    if (requestedType !== undefined && typeof requestedType !== 'string') {
+      return reply.code(400).send({ error: 'type must be a single string' })
+    }
     await ensureRepoConfig()
-    const type = (req.query.type?.toUpperCase() as ModuleType) ?? 'BIBLE'
+    const type = (requestedType?.toUpperCase() as ModuleType) ?? 'BIBLE'
     if (!VALID_TYPES.includes(type)) {
       return { modules: [], error: `invalid type; expected one of ${VALID_TYPES.join(', ')}` }
     }
@@ -55,8 +59,14 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     return { modules: await listInstalledModules() }
   })
 
-  app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req) => {
-    await uninstallModule(req.params.module)
+  app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req, reply) => {
+    if (req.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
+    const moduleName = req.params.module
+    // The URL path reserves the current and parent directory segments.
+    if (!validSwordModuleName(moduleName) || moduleName === '.' || moduleName === '..') {
+      return reply.code(400).send({ error: 'Invalid module' })
+    }
+    await uninstallModule(moduleName)
     return { ok: true }
   })
 

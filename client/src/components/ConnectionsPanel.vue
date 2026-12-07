@@ -87,7 +87,7 @@ const semanticNotice = computed(() => {
     case 'ready': return null
     case 'stale': return 'The meaning index is stale. Rebuild it in Settings to see related passages.'
     case 'building': return 'The meaning index is building. Check its progress in Settings.'
-    case 'failed': return 'The meaning index failed. Retry the build in Settings.'
+    case 'error': return 'The meaning index failed. Retry the build in Settings.'
     case 'unavailable': return 'Related passages could not be loaded. Retry connections or check Settings.'
     case 'unconfigured': return 'Set up an embedding provider and build the meaning index in Settings.'
     default: return 'Build the meaning index in Settings to see related passages.'
