@@ -60,4 +60,8 @@ defineExpose({
 input, textarea { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); font: inherit; }
 textarea { min-height: 100px; resize: vertical; }
 button { color: var(--accent); }
+:global(:root[data-theme="ink"] .note-composer .note-save) {
+  background: var(--card);
+  border-color: var(--accent);
+}
 </style>

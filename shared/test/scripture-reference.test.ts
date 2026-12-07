@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import {
   bookCode,
   findDisplayReferences,
+  parseCrossReferenceTargets,
   parseDisplayTargets,
   parseOsisTargets
 } from '../src/index.ts'
@@ -28,6 +29,61 @@ describe('shared Scripture references', () => {
 
   it('rejects ambiguous shorthand, embedded words, and invalid ranges', () => {
     assert.deepEqual(parseDisplayTargets('verse 4; vv. 4-8; notJohn 3:16; John 3:8-4'), [])
+  })
+
+  it('leaves unsupported cross-chapter display ranges unlinked', () => {
+    for (const source of [
+      'John 3:1–4:2',
+      'John 3:1-4:2',
+      'John 3:1 - 4 : 2',
+      'See 1 Cor 12:31–13:4 for context.'
+    ]) {
+      assert.deepEqual(findDisplayReferences(source), [], source)
+      assert.deepEqual(parseDisplayTargets(source), [], source)
+    }
+  })
+
+  it('preserves both reference spans when a colon introduces a numbered book', () => {
+    const source = 'John 3:1–4: 2 Corinthians 5:17'
+    assert.deepEqual(findDisplayReferences(source), [
+      {
+        start: 0, end: 10, label: 'John 3:1–4',
+        target: { book: 'John', chapter: 3, verseStart: 1, verseEnd: 4 }
+      },
+      {
+        start: 12, end: 30, label: '2 Corinthians 5:17',
+        target: { book: '2Cor', chapter: 5, verseStart: 17, verseEnd: 17 }
+      }
+    ])
+  })
+
+  it('preserves a same-chapter range before numbered explanatory text', () => {
+    for (const source of ['John 3:1–4: 2 questions for discussion', 'John 3:1–4: 4th-century commentary']) {
+      assert.deepEqual(findDisplayReferences(source), [{
+        start: 0, end: 10, label: 'John 3:1–4',
+        target: { book: 'John', chapter: 3, verseStart: 1, verseEnd: 4 }
+      }], source)
+    }
+  })
+
+  it('preserves the book and span of a reference following an unsupported range', () => {
+    const source = 'John 3:1–4:2 John 1:1'
+    const target = { book: 'John', chapter: 1, verseStart: 1, verseEnd: 1 }
+    assert.deepEqual(findDisplayReferences(source), [{ start: 13, end: 21, label: 'John 1:1', target }])
+  })
+
+  it('uses the display label as a cross-reference fallback', () => {
+    assert.deepEqual(parseCrossReferenceTargets('', 'John 3:1–4:2'), [])
+    assert.deepEqual(parseCrossReferenceTargets('', 'John 3:1–4:2 John 1:1'), [
+      { book: 'John', chapter: 1, verseStart: 1, verseEnd: 1 }
+    ])
+  })
+
+  it('preserves chapter and single-verse references next to punctuation', () => {
+    assert.deepEqual(parseDisplayTargets('Read Genesis 1. John 3:16: explanation'), [
+      { book: 'Gen', chapter: 1, verseStart: null, verseEnd: null },
+      { book: 'John', chapter: 3, verseStart: 16, verseEnd: 16 }
+    ])
   })
 
   it('retains OSIS parsing and rejects cross-chapter ranges', () => {

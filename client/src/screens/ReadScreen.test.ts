@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
 import ReadScreen from './ReadScreen.vue'
+import readScreenSource from './ReadScreen.vue?raw'
 import { parseVerseMarkup } from '../../../server/src/text'
 import { useLibrary } from '../stores/library'
 import { useReader } from '../stores/reader'
@@ -79,6 +80,47 @@ function textActions() {
 function textAction(label: string) {
   return [...textActions()!.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)!
 }
+
+it('applies default and customized typography to the rendered passage', async () => {
+  // Vitest does not load component stylesheets by default.
+  const stylesheet = document.createElement('style')
+  stylesheet.textContent = readScreenSource.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
+  document.head.append(stylesheet)
+  try {
+    const reading = wrapper.get<HTMLElement>('.reading').element
+    const passage = wrapper.get<HTMLElement>('[data-passage-context]').element
+    const verses = wrapper.findAll<HTMLElement>('[data-verse]').map((verse) => verse.element)
+    expect(verses).toHaveLength(2)
+    expect(reading.style.maxWidth).toBe('620px')
+    expect(passage.style.fontSize).toMatch(/^calc\(20px\s*\*\s*var\(--vs\)\)$/)
+    expect(passage.style.lineHeight).toBe('1.85')
+    // Happy DOM omits the normal values for both inline spacing properties.
+    expect(passage.style.letterSpacing).toBe('')
+    expect(passage.style.wordSpacing).toBe('')
+    for (const verse of verses) expect(getComputedStyle(verse).display).not.toBe('block')
+
+    const settings = useSettings()
+    settings.setLineHeight(2.2)
+    settings.setMaxLineWidth(360)
+    settings.setVerseLayout('verse-per-line')
+    settings.toggle('extraSpacing')
+    await flushPromises()
+
+    expect(reading.style.maxWidth).toBe('360px')
+    expect(passage.style.lineHeight).toBe('2.2')
+    expect(passage.style.letterSpacing).toBe('0.03em')
+    expect(passage.style.wordSpacing).toBe('0.12em')
+    for (const verse of verses) expect(getComputedStyle(verse).display).toBe('block')
+
+    settings.setMaxLineWidth(760)
+    settings.setVerseLayout('paragraph')
+    await flushPromises()
+    expect(reading.style.maxWidth).toBe('760px')
+    for (const verse of verses) expect(getComputedStyle(verse).display).not.toBe('block')
+  } finally {
+    stylesheet.remove()
+  }
+})
 
 describe('translation picker labels', () => {
   it('shows a friendly label with missing metadata and still selects the original module ID', async () => {
@@ -243,6 +285,113 @@ describe('chapter navigation', () => {
     expect(api.chapter).not.toHaveBeenCalled()
     expect(wrapper.get('h1').text()).toBe('John 1')
     expect(useReader().selectedVerses).toEqual([1])
+  })
+})
+
+describe('responsive translation selector', () => {
+  const web = { ...pathologicalModule, name: 'WEB', abbreviation: 'WEB', description: 'World English Bible', installed: true }
+  const longName = { ...pathologicalModule, name: 'opaque', abbreviation: '', description: 'New American Standard Bible 1995', installed: true }
+
+  beforeEach(async () => {
+    useLibrary().modules = [web, longName]
+    useReader().moduleName = web.name
+    await flushPromises()
+  })
+
+  it('renders both label variants and names the chip independently of its responsive appearance', () => {
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('span.chip-code').text()).toBe('WEB')
+    expect(chip.get('span.chip-full-name').text()).toBe('World English Bible')
+    expect(chip.attributes('aria-label')).toBe('WEB, World English Bible')
+    expect(chip.attributes('aria-description')).toBe('Choose translation')
+    expect(chip.get('.caret').attributes('aria-hidden')).toBe('true')
+  })
+
+  it('shows NASB in the chip when the chosen translation lacks an abbreviation', async () => {
+    useReader().moduleName = longName.name
+    await flushPromises()
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('.chip-code').text()).toBe('NASB')
+    expect(chip.get('.chip-full-name').text()).toBe('New American Standard Bible 1995')
+    expect(chip.attributes('aria-label')).toBe('NASB, New American Standard Bible 1995')
+  })
+
+  it('toggles the controlled list with names matching each code and description, including missing abbreviations', async () => {
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('#reader-translation-picker').exists()).toBe(false)
+    await chip.trigger('click')
+    expect(chip.attributes('aria-expanded')).toBe('true')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items).toHaveLength(2)
+    expect(items.map(item => ({
+      name: item.attributes('aria-label'),
+      code: item.get('.trans-tag').text(),
+      fullName: item.get('.trans-name').text()
+    }))).toEqual([
+      { name: 'WEB, World English Bible', code: 'WEB', fullName: 'World English Bible' },
+      { name: 'NASB, New American Standard Bible 1995', code: 'NASB', fullName: 'New American Standard Bible 1995' }
+    ])
+    await chip.trigger('click')
+    expect(chip.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('#reader-translation-picker').exists()).toBe(false)
+  })
+
+  it('preserves exactly one DOM text space between list codes and names', async () => {
+    await wrapper.get('[aria-controls="reader-translation-picker"]').trigger('click')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items.map(item => ({
+      text: item.element.textContent,
+      name: item.attributes('aria-label')
+    }))).toEqual([
+      { text: 'WEB World English Bible', name: 'WEB, World English Bible' },
+      { text: 'NASB New American Standard Bible 1995', name: 'NASB, New American Standard Bible 1995' }
+    ])
+  })
+
+  it('disambiguates both Geneva list codes and accessible names using installed translations', async () => {
+    const first = { ...pathologicalModule, name: 'enggnv1599eb', description: '', abbreviation: '', installed: true }
+    const second = { ...pathologicalModule, name: 'Geneva1560', description: 'Geneva 1560', abbreviation: '', installed: true }
+    useLibrary().modules = [first, second]
+    useReader().moduleName = first.name
+    await flushPromises()
+    const chip = wrapper.get('[aria-controls="reader-translation-picker"]')
+    expect(chip.get('.chip-code').text()).toBe('Gen1599')
+    expect(chip.attributes('aria-label')).toBe('Gen1599, Geneva 1599')
+    await chip.trigger('click')
+    const items = wrapper.findAll('#reader-translation-picker .trans-item')
+    expect(items).toHaveLength(2)
+    expect(items.map(item => ({
+      code: item.get('.trans-tag').text(),
+      fullName: item.get('.trans-name').text(),
+      name: item.attributes('aria-label'),
+      text: item.element.textContent
+    }))).toEqual([
+      { code: 'Gen1599', fullName: 'Geneva 1599', name: 'Gen1599, Geneva 1599', text: 'Gen1599 Geneva 1599' },
+      { code: 'Gen1560', fullName: 'Geneva 1560', name: 'Gen1560, Geneva 1560', text: 'Gen1560 Geneva 1560' }
+    ])
+    useReader().moduleName = second.name
+    await flushPromises()
+    expect(chip.get('.chip-code').text()).toBe('Gen1560')
+    expect(chip.attributes('aria-label')).toBe('Gen1560, Geneva 1560')
+  })
+
+  it('switches the two label spans using the phone media query', () => {
+    const stylesheet = document.createElement('style')
+    stylesheet.textContent = readScreenSource.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
+    document.head.append(stylesheet)
+    try {
+      const rules = [...stylesheet.sheet!.cssRules]
+      const phone = rules.find(rule => rule instanceof CSSMediaRule && rule.conditionText === '(max-width: 479.98px)') as CSSMediaRule | undefined
+      expect(phone).toBeDefined()
+      const phoneRules = [...phone!.cssRules].filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+      expect(phoneRules.find(rule => rule.selectorText === '.chip-code')?.style.display).toBe('block')
+      expect(phoneRules.find(rule => rule.selectorText === '.chip-full-name')?.style.display).toBe('none')
+      expect(rules.filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule)
+        .find(rule => rule.selectorText === '.chip-code')?.style.display).toBe('none')
+    } finally {
+      stylesheet.remove()
+    }
   })
 })
 
@@ -564,6 +713,103 @@ describe('reader keyboard accessibility', () => {
 })
 
 describe('read-aloud listening bar', () => {
+  function observeVerseBackgrounds() {
+    // happy-dom drops color-mix values; observe the style assigned by Vue.
+    const backgrounds = wrapper.findAll('.verse').map((verse) =>
+      vi.spyOn((verse.element as HTMLElement).style, 'setProperty'))
+    return (index: number) =>
+      backgrounds[index]!.mock.calls.filter(([name]) => name === 'background').at(-1)?.[1] ?? ''
+  }
+
+  describe('browser follow-along', () => {
+    class BrowserUtterance {
+      onstart: (() => void) | null = null
+      onend: (() => void) | null = null
+      onboundary: ((event: { name: string; charIndex: number; charLength?: number }) => void) | null = null
+
+      constructor(readonly text: string) {}
+    }
+
+    class BrowserHighlight {
+      constructor(readonly range: Range) {}
+    }
+
+    async function startBrowserSpeech() {
+      const utterances: BrowserUtterance[] = []
+      const highlights = new Map<string, BrowserHighlight>()
+      vi.stubGlobal('SpeechSynthesisUtterance', BrowserUtterance)
+      vi.stubGlobal('speechSynthesis', {
+        paused: false,
+        cancel: vi.fn(),
+        speak(utterance: BrowserUtterance) {
+          utterances.push(utterance)
+          utterance.onstart?.()
+        }
+      })
+      vi.stubGlobal('CSS', { highlights })
+      vi.stubGlobal('Highlight', BrowserHighlight)
+
+      // Speech capabilities are detected when the reader mounts.
+      wrapper.unmount()
+      const pinia = getActivePinia()!
+      useTtsProvider().config = { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }
+      useSettings().followAlong = true
+      wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+      const assignedBackground = observeVerseBackgrounds()
+      await wrapper.get('button.listen').trigger('click')
+      return { utterances, highlights, assignedBackground }
+    }
+
+    it('highlights the reported occurrence in the rendered verse and clears it when playback closes', async () => {
+      const verse = useReader().data!.verses[0]!
+      verse.segments.splice(1, 0, { kind: 'note', label: 'Word', text: 'A footnote' })
+      const { utterances, highlights } = await startBrowserSpeech()
+      const utterance = utterances[0]!
+      const firstWord = utterance.text.indexOf('Word')
+      const secondWord = utterance.text.indexOf('Word', firstWord + 'Word'.length)
+
+      utterance.onboundary!({ name: 'sentence', charIndex: 0, charLength: 2 })
+      await flushPromises()
+      expect(highlights.size).toBe(0)
+
+      utterance.onboundary!({ name: 'word', charIndex: firstWord, charLength: 4 })
+      await flushPromises()
+      const firstRange = highlights.get('read-aloud-word')?.range
+      const taggedWord = wrapper.get('button.wtap').element
+      expect(firstRange?.startContainer).toBe(taggedWord.firstChild)
+      expect(firstRange?.toString()).toBe('Word')
+
+      utterance.onboundary!({ name: 'word', charIndex: secondWord })
+      await flushPromises()
+      const secondRange = highlights.get('read-aloud-word')?.range
+      const followingText = taggedWord.nextElementSibling!.firstChild!
+      expect(secondRange?.startContainer).toBe(followingText)
+      expect(secondRange?.startOffset).toBe(followingText.textContent!.indexOf('Word'))
+      expect(secondRange?.toString()).toBe('Word')
+
+      await wrapper.get('[aria-label="Close read-aloud"]').trigger('click')
+      expect(highlights.size).toBe(0)
+    })
+
+    it('follows the active verse and completes playback when the browser emits no boundaries', async () => {
+      const { utterances, highlights, assignedBackground } = await startBrowserSpeech()
+      expect(assignedBackground(0)).toContain('color-mix')
+      expect(assignedBackground(1)).not.toContain('color-mix')
+      expect(highlights.size).toBe(0)
+
+      utterances[0]!.onend!()
+      await flushPromises()
+      expect(assignedBackground(0)).not.toContain('color-mix')
+      expect(assignedBackground(1)).toContain('color-mix')
+      expect(highlights.size).toBe(0)
+
+      utterances[1]!.onend!()
+      await flushPromises()
+      expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
+      expect(highlights.size).toBe(0)
+    })
+  })
+
   class ListeningAudio {
     src = ''
     onended: (() => void) | null = null
@@ -616,12 +862,7 @@ describe('read-aloud listening bar', () => {
     })
     vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
     useSettings().followAlong = true
-    // happy-dom drops color-mix values; observe the style assigned by Vue.
-    const backgrounds = wrapper.findAll('.verse').map((verse) =>
-      vi.spyOn((verse.element as HTMLElement).style, 'setProperty'))
-    const assignedBackground = (index: number) => {
-      return backgrounds[index]!.mock.calls.filter(([name]) => name === 'background').at(-1)?.[1] ?? ''
-    }
+    const assignedBackground = observeVerseBackgrounds()
     await wrapper.get('button.listen').trigger('click')
     await flushPromises()
     expect(assignedBackground(0)).toContain('color-mix')

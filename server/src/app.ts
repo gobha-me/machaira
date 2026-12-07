@@ -2,7 +2,7 @@ import { dirname, join } from 'node:path'
 import { CrossReferenceMapService } from './cross-reference-map.js'
 import { registerCrossReferenceMap } from './routes/cross-reference-map.js'
 import { CrossReferenceService } from './cross-references.js'
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import cookie from '@fastify/cookie'
 import cors from '@fastify/cors'
 import rateLimit from '@fastify/rate-limit'
@@ -59,6 +59,35 @@ const PUBLIC_API_PATHS = new Set([
   '/api/auth/login'
 ])
 
+const PASSWORD_CHANGE_API_PATHS = new Set([
+  '/api/auth/status',
+  '/api/auth/login',
+  '/api/auth/logout',
+  '/api/auth/password',
+  '/api/health'
+])
+
+function apiPath(request: FastifyRequest): string | null {
+  const routePath = request.routeOptions.url
+  if (routePath?.startsWith('/api/')) return routePath
+
+  const path = request.url.split('?', 1)[0].replace(/^[a-z][a-z\d+.-]*:\/\/[^/]*/i, '')
+  const prefixEnd = path.indexOf('/', 1) + 1
+  try {
+    if (decodeURI(path.slice(0, prefixEnd)) !== '/api/') return null
+  } catch {
+    return null
+  }
+
+  // Keep encoded separators and dot segments intact. A malformed suffix still requires auth.
+  const suffix = path.slice(prefixEnd)
+  try {
+    return '/api/' + decodeURI(suffix)
+  } catch {
+    return '/api/' + suffix
+  }
+}
+
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const defaults = parseDeploymentProviders(JSON.stringify(options.deploymentProviders ?? {}))
   const app = Fastify({ logger: options.logger ?? true })
@@ -70,7 +99,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const ai = new AiProviderService(db, secrets)
   const chats = new ChatConversationService(db)
   const embeddingProviders = new EmbeddingProviderService(db, secrets, defaults.embeddings)
-  const semanticIndex = new SemanticIndexService(db, embeddingProviders)
+  const semanticIndex = new SemanticIndexService(db, embeddingProviders, undefined, { logError: (error) => app.log.error(error) })
   const crossReferences = (options.registerFeatureRoutes ?? true)
     ? new CrossReferenceService(options.databasePath === ':memory:' ? ':memory:' : join(dirname(options.databasePath), 'cross-references.sqlite'))
     : undefined
@@ -80,7 +109,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const providerDiscovery = new ProviderDiscoveryService(db, secrets)
   const deploymentProviders = new DeploymentProviderService(defaults)
 
+  semanticIndex.startInterruptedJobs()
   app.addHook('onClose', async () => {
+    await semanticIndex.stop()
     crossReferences?.db.close()
     db.close()
   })
@@ -90,19 +121,29 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await app.register(multipart, {
     limits: { fields: 2, files: 1, parts: 3, fileSize: 8 * 1024 * 1024, fieldSize: 200 }
   })
+  // CORS can answer preflight before later hooks, so check temporary sessions first.
+  app.decorateRequest('authUser', null)
+  app.addHook('onRequest', async (request, reply) => {
+    const path = apiPath(request)
+    if (path === null) return
+    const user = auth.authenticate(request.cookies[SESSION_COOKIE])
+    if (user?.mustChangePassword && !PASSWORD_CHANGE_API_PATHS.has(path)) {
+      return reply.code(403).send({ error: 'Password change required' })
+    }
+    request.authUser = user
+  })
+
   await app.register(cors, {
     origin: options.origin ? [options.origin] : false,
     credentials: true
   })
-
-  app.decorateRequest('authUser', null)
   app.addHook('onRequest', async (request, reply) => {
-    const path = request.url.split('?', 1)[0]
-    if (!path.startsWith('/api/')) return
-    if (request.method === 'OPTIONS' || PUBLIC_API_PATHS.has(path)) return
-    const user = auth.authenticate(request.cookies[SESSION_COOKIE])
-    if (!user) return reply.code(401).send({ error: 'Authentication required' })
-    request.authUser = user
+    if (request.authUser || request.method === 'OPTIONS') return
+    const path = apiPath(request)
+    if (path === null) return
+    if (!PUBLIC_API_PATHS.has(path)) {
+      return reply.code(401).send({ error: 'Authentication required' })
+    }
   })
 
   app.get('/api/health', async () => ({ ok: true }))
@@ -130,6 +171,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       root: options.clientPath,
       prefix: '/'
     })
+    // Browsers request /favicon.ico by default; answer it with the SVG icon
+    // Vite copies from client/public instead of a 404.
+    app.get('/favicon.ico', (_request, reply) => reply.sendFile('favicon.svg'))
   }
 
   return app
