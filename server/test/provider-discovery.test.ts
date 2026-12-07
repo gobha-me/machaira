@@ -6,6 +6,7 @@ import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { ProviderDiscoveryError, ProviderDiscoveryService } from '../src/provider-discovery.ts'
 import { SecretStore } from '../src/secrets.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -94,14 +95,7 @@ describe('provider discovery API', () => {
       assert.equal(stored.statusCode, 200)
       assert.equal(requests.at(-1)?.authorization, 'Bearer stored-key')
 
-      await app.inject({
-        method: 'POST', url: '/api/users', headers: { cookie: owner },
-        payload: { username: 'Reader', password: 'reader secure password', role: 'member' }
-      })
-      const reader = cookie(await app.inject({
-        method: 'POST', url: '/api/auth/login',
-        payload: { username: 'Reader', password: 'reader secure password' }
-      }))
+      const reader = await provisionMemberSession(app, owner)
       const isolated = await app.inject({
         method: 'POST', url: '/api/providers/discover', headers: { cookie: reader },
         payload: { target: 'chat', provider: 'openai-compatible', baseUrl: upstream.baseUrl }

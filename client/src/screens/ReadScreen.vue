@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
+import { useLibrary } from '../stores/library'
 import { useUi } from '../stores/ui'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
@@ -12,12 +13,15 @@ import { useNotes } from '../composables/useNotes'
 import { useNotes as useNotesStore } from '../stores/notes'
 import { inlineNoteVerses } from '../utils/inlineNotes'
 import { selectedScripture } from '../utils/textSelection'
+import { moduleAccessibleName, moduleFullName, moduleLabel, moduleShortCode } from '../utils/moduleLabel'
 import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
 import { segLead } from '../utils/text'
+import { createSpokenWordPainter, spokenWordOffsets, spokenWordRange } from '../utils/spokenWordRange'
 import PassageActions from '../components/PassageActions.vue'
+import SpokenWordText from '../components/SpokenWordText.vue'
 import TextSelectionActions from '../components/TextSelectionActions.vue'
 import StrongsCard from '../components/StrongsCard.vue'
 import CommentaryPanel from '../components/CommentaryPanel.vue'
@@ -25,6 +29,7 @@ import ComparePanel from '../components/ComparePanel.vue'
 import ConnectionsPanel from '../components/ConnectionsPanel.vue'
 
 const reader = useReader()
+const library = useLibrary()
 const ui = useUi()
 const settings = useSettings()
 const plan = useReadingPlan()
@@ -35,7 +40,8 @@ function openTodayReading() {
 }
 
 const versesStyle = computed(() => ({
-  fontSize: 'calc(var(--reader-font-base, 20px) * var(--vs))',
+  fontSize: 'calc(20px * var(--vs))',
+  lineHeight: settings.lineHeight,
   letterSpacing: settings.extraSpacing ? '0.03em' : 'normal',
   wordSpacing: settings.extraSpacing ? '0.12em' : 'normal'
 }))
@@ -44,12 +50,15 @@ const transOpen = ref(false)
 const bookOpen = ref(false)
 const draftBook = ref<string | null>(null)
 const activeTranslation = computed(() =>
-  reader.installedBibles.find((module) => module.name === reader.moduleName)
+  library.installedBibles.find((module) => module.name === reader.moduleName)
 )
+const translation = computed(() => activeTranslation.value ?? {
+  name: reader.moduleName ?? 'Translation', abbreviation: '', description: ''
+})
 const activeTranslationLabel = computed(() => {
   const module = activeTranslation.value
   if (!module) return reader.moduleName ?? 'Translation'
-  return `${module.label} — ${module.description} (${module.name})`
+  return `${moduleLabel(module)} — ${module.description} (${module.name})`
 })
 
 onMounted(() => {
@@ -118,6 +127,7 @@ const {
   preparationTarget,
   preparationProgress,
   currentVerse: spokenVerse,
+  currentWord: spokenWord,
   completed: listeningComplete,
   error: listeningError,
   notice: listeningNotice,
@@ -133,6 +143,7 @@ const {
 } = useReadAloud({
   verses: () => reader.data?.verses ?? [],
   startVerse: () => reader.selectedVerse,
+  browserVoice: () => settings.browserVoiceURI ?? null,
   onComplete: () => {
     // Only a natural end marks the chapter read; cancellation and synthesis errors do not.
     if (plan.enabled && reader.book) plan.markChapterRead(reader.book, reader.chapter)
@@ -152,6 +163,24 @@ function verseBg(n: number): string {
     return 'color-mix(in oklab, var(--accent) 18%, transparent)'
   }
   return baseVerseBg(n)
+}
+
+const paintSpokenWord = createSpokenWordPainter()
+if (paintSpokenWord) {
+  watch(
+    () => [spokenWord.value, settings.followAlong] as const,
+    ([word, follow]) => {
+      if (!word || !follow) {
+        paintSpokenWord(null)
+        return
+      }
+      const prose = selectionRoot.value?.querySelector(`[data-verse="${word.verse}"] [data-selection-text]`)
+      const verseText = reader.data?.verses.find((v) => v.n === word.verse)?.text ?? ''
+      paintSpokenWord(prose ? spokenWordRange(prose, { verseText, start: word.start, text: word.text }) : null)
+    },
+    { flush: 'post' }
+  )
+  onBeforeUnmount(() => paintSpokenWord(null))
 }
 
 // Footnotes pulled out of each verse, collected under the chapter (keyed by verse+label).
@@ -227,6 +256,42 @@ function wordsTappableIn(n: number): boolean {
   if (!wordStudyOn.value) return false
   const vs = reader.selectedVerses
   return vs.length === 0 || vs.includes(n)
+}
+
+// Older browsers render the highlight inside the same prose and word buttons.
+const fallbackWord = computed(() => {
+  const word = spokenWord.value
+  if (paintSpokenWord || !settings.followAlong || !word) return null
+  const verse = reader.data?.verses.find((v) => v.n === word.verse)
+  if (!verse) return null
+
+  const tappable = wordsTappableIn(verse.n)
+  const pieces = verse.segments.length ? verse.segments.map((segment, index) => {
+    if (segment.kind === 'note') return { lead: '', text: '' }
+    const lead = segLead(verse.segments, index)
+    return segment.kind === 'word' && tappable
+      ? { lead, text: segment.text }
+      : { lead: '', text: lead + segment.text }
+  }) : [{ lead: '', text: verse.text }]
+  const renderedText = pieces.map(({ lead, text }) => lead + text).join('')
+  const offsets = spokenWordOffsets(renderedText, { verseText: verse.text, start: word.start, text: word.text })
+  if (!offsets) return null
+
+  let end = 0
+  const fragments = pieces.map(({ lead, text }) => {
+    const start = end + lead.length
+    end = start + text.length
+    const from = Math.max(0, offsets.start - start)
+    const to = Math.min(text.length, offsets.end - start)
+    if (from >= to) return null
+    return { before: text.slice(0, from), word: text.slice(from, to), after: text.slice(to) }
+  })
+  return { verse: verse.n, fragments }
+})
+
+function fallbackWordFragment(verse: number, index = 0) {
+  const word = fallbackWord.value
+  return word?.verse === verse ? word.fragments[index] : null
 }
 
 // Returned tags describe this chapter; their absence cannot establish module-wide support.
@@ -323,7 +388,7 @@ const {
   anchor: noteAnchor, anchorPassage, anchorSelection: anchorNoteSelection,
   title: noteTitle, body: noteBody, savedNote, error: noteError, saving: noteSaving,
   save: saveNote, openNote
-} = useNotes()
+} = useNotes({ retainAnchorWhileEmpty: true })
 const composerOpen = ref(false)
 const composer = ref<InstanceType<typeof NoteComposer> | null>(null)
 // Keep one editor mounted in a detached Teleport host. Moving this host into the
@@ -495,6 +560,7 @@ function menuNote() {
   <div
     v-else
     class="read"
+    :class="{ 'ink-theme': settings.theme === 'ink' }"
     @keydown.esc="onReadEscape"
   >
     <!-- top bar -->
@@ -539,7 +605,7 @@ function menuNote() {
               <button
                 v-for="n in draftChapters"
                 :key="n"
-                class="chapter-cell hover-soft"
+                class="chapter-cell"
                 :class="{ active: (draftBook ?? reader.book) === reader.book && n === reader.chapter }"
                 @click="pickChapter(n)"
               >
@@ -554,12 +620,18 @@ function menuNote() {
         <button
           class="chip chip-accent hover-line"
           :title="activeTranslationLabel"
-          :aria-label="`Choose translation. Current: ${activeTranslationLabel}`"
+          :aria-label="moduleAccessibleName(translation, library.installedBibles)"
+          aria-description="Choose translation"
           aria-controls="reader-translation-picker"
           :aria-expanded="transOpen"
           @click="openTranslationPicker"
         >
-          <span class="chip-label">{{ activeTranslation?.label ?? reader.moduleName }}</span><span class="caret">▾</span>
+          <span class="chip-label chip-code">{{ moduleShortCode(translation, library.installedBibles) }}</span>
+          <span class="chip-label chip-full-name">{{ moduleFullName(translation) }}</span>
+          <span
+            class="caret"
+            aria-hidden="true"
+          >▾</span>
         </button>
         <div
           v-if="transOpen"
@@ -567,19 +639,24 @@ function menuNote() {
           class="panel trans-panel"
         >
           <button
-            v-for="m in reader.installedBibles"
+            v-for="m in library.installedBibles"
             :key="m.name"
             class="trans-item hover-soft"
             :title="`${m.name} — ${m.description}`"
-            :aria-label="`${m.label}: ${m.description}`"
+            :aria-label="moduleAccessibleName(m, library.installedBibles)"
             @click="pickModule(m.name)"
           >
             <span
               class="trans-mark"
               :style="{ background: reader.moduleName === m.name ? 'var(--accent)' : 'transparent' }"
             />
-            <span class="trans-tag">{{ m.label }}</span>
-            <span class="trans-name">{{ m.description }}</span>
+            <template v-if="(m.description?.trim() || moduleShortCode(m, library.installedBibles) !== moduleShortCode(m)) && moduleShortCode(m, library.installedBibles).toLowerCase() !== moduleFullName(m).toLowerCase()">
+              <span class="trans-tag">{{ moduleShortCode(m, library.installedBibles) }}</span>{{ ' ' }}<span class="trans-name">{{ moduleFullName(m) }}</span>
+            </template>
+            <span
+              v-else
+              class="trans-tag"
+            >{{ moduleFullName(m) }}</span>
           </button>
           <div class="trans-foot">
             <button
@@ -626,6 +703,7 @@ function menuNote() {
         <div
           ref="readingEl"
           class="reading"
+          :style="{ maxWidth: `${settings.maxLineWidth}px` }"
         >
           <div
             v-if="reader.loadingChapter"
@@ -677,6 +755,7 @@ function menuNote() {
               ref="selectionRoot"
               data-passage-context
               class="verses serif"
+              :class="{ 'verse-per-line': settings.verseLayout === 'verse-per-line' }"
               :style="versesStyle"
             >
               <template
@@ -686,6 +765,7 @@ function menuNote() {
                 <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Prose gestures supplement the native verse-number and word buttons. -->
                 <span
                   class="verse"
+                  :class="{ dimmed: verseOpacity(v.n) < 1, tinted: verseBg(v.n) !== 'transparent' }"
                   :data-verse="v.n"
                   :style="{ background: verseBg(v.n), opacity: verseOpacity(v.n) }"
                   @mousedown="onVerseMouseDown"
@@ -718,7 +798,10 @@ function menuNote() {
                     :data-strongs="seg.strongs.join(' ')"
                     :aria-label="`Study ${seg.text} (${seg.strongs.join(', ')})`"
                     @click.stop="onWordClick(v.n, seg.strongs, $event)"
-                  >{{ seg.text }}</button></template><sup
+                  >{{ fallbackWordFragment(v.n, i) ? '' : seg.text }}<SpokenWordText
+                    v-if="fallbackWordFragment(v.n, i)"
+                    :fragment="fallbackWordFragment(v.n, i)!"
+                  /></button></template><sup
                     v-else-if="seg.kind === 'note' && settings.showFootnotes"
                     class="noteref"
                     data-selection-ignore
@@ -728,7 +811,13 @@ function menuNote() {
                   /><span
                     v-else
                     :data-strongs="seg.kind === 'word' ? seg.strongs.join(' ') : undefined"
-                  >{{ segLead(v.segments, i) + seg.text }}</span></template></template><template v-else>{{ v.text }}</template></span><button
+                  >{{ fallbackWordFragment(v.n, i) ? '' : segLead(v.segments, i) + seg.text }}<SpokenWordText
+                    v-if="fallbackWordFragment(v.n, i)"
+                    :fragment="fallbackWordFragment(v.n, i)!"
+                  /></span></template></template><template v-else>{{ fallbackWordFragment(v.n) ? '' : v.text }}<SpokenWordText
+                    v-if="fallbackWordFragment(v.n)"
+                    :fragment="fallbackWordFragment(v.n)!"
+                  /></template></span><button
                     v-if="notesOnVerse(v.n).length"
                     class="verse-note-marker"
                     data-selection-ignore
@@ -1126,6 +1215,13 @@ function menuNote() {
 .chip-accent {
   color: var(--accent);
 }
+.trans-pick .chip {
+  min-width: 44px;
+  min-height: 44px;
+}
+.chip-code {
+  display: none;
+}
 .caret {
   color: var(--muted);
   font-size: 11px;
@@ -1197,7 +1293,8 @@ function menuNote() {
   padding: 9px 10px;
   cursor: pointer;
   text-align: left;
-  min-width: 0;
+  min-width: 44px;
+  min-height: 44px;
 }
 .trans-mark {
   width: 5px;
@@ -1292,6 +1389,9 @@ function menuNote() {
   color: var(--ink);
   cursor: pointer;
 }
+.chapter-cell:not(.active):hover {
+  background: var(--soft);
+}
 .chapter-cell.active {
   background: var(--accent);
   color: var(--on-accent);
@@ -1308,7 +1408,6 @@ function menuNote() {
   padding: 60px 40px 120px;
 }
 .reading {
-  max-width: 620px;
   min-width: 0;
 }
 .eyebrow {
@@ -1333,8 +1432,12 @@ h1 {
   overflow-wrap: anywhere;
 }
 .verses {
-  line-height: 1.85;
   text-wrap: pretty;
+  /* Dyslexia-friendly: ragged-right, never justified, regardless of theme or typography. */
+  text-align: left;
+}
+.verse-per-line > .verse {
+  display: block;
 }
 .verse {
   cursor: text;
@@ -1380,6 +1483,16 @@ h1 {
   cursor: help;
   font-family: 'Instrument Sans', sans-serif;
 }
+/* Keep small verse controls and footnote marks legible through the existing
+   70% opacity on unselected verses, without changing their hue or prose dimming. */
+.verse.dimmed .vnum { color: hsl(from var(--accent) h s min(l, 19)); }
+.verse.dimmed .noteref { color: hsl(from var(--gold) h s min(l, 15.5)); }
+.verse.dimmed.tinted .noteref { color: hsl(from var(--gold) h s min(l, 12)); }
+.ink-theme .verse.tinted .vnum { color: hsl(from var(--accent) h s max(l, 69)); }
+.ink-theme .verse.dimmed .vnum { color: hsl(from var(--accent) h s max(l, 80)); }
+.ink-theme .verse.dimmed.tinted .vnum { color: hsl(from var(--accent) h s max(l, 83)); }
+.ink-theme .verse.dimmed .noteref { color: var(--gold); }
+.ink-theme .verse.dimmed.tinted .noteref { color: hsl(from var(--gold) h s max(l, 74)); }
 .wtap {
   user-select: text;
   -webkit-user-select: text;
@@ -1717,9 +1830,6 @@ h1 {
 }
 
 @media (max-width: 768px) {
-  .read {
-    --reader-font-base: 18px;
-  }
   .topbar {
     height: auto;
     min-height: 104px;
@@ -1737,8 +1847,8 @@ h1 {
   }
   .trans-pick {
     grid-column: 3;
-    width: 72px;
-    max-width: none;
+    width: max-content;
+    max-width: min(220px, 45vw);
   }
   .trans-pick .chip {
     width: 100%;
@@ -1801,7 +1911,6 @@ h1 {
   }
   .reading {
     width: 100%;
-    max-width: 680px;
     margin: 0 auto;
   }
   h1 {
@@ -1900,14 +2009,14 @@ h1 {
 @media (min-width: 600px) and (max-width: 768px) {
   .topbar {
     min-height: 58px;
-    grid-template-columns: minmax(140px, auto) 80px minmax(0, 1fr) auto auto auto;
+    grid-template-columns: minmax(110px, auto) minmax(0, max-content) minmax(0, 1fr) auto auto auto;
   }
   .topbar > .pick:first-child {
     grid-column: 1;
   }
   .trans-pick {
     grid-column: 2;
-    width: 80px;
+    width: auto;
   }
   .ghost {
     grid-column: 4;
@@ -1928,9 +2037,6 @@ h1 {
   .topbar {
     gap: 6px;
   }
-  .trans-pick {
-    width: 64px;
-  }
   .chip,
   .listen,
   .tools-toggle {
@@ -1940,6 +2046,19 @@ h1 {
   .cols {
     padding-right: 13px;
     padding-left: 13px;
+  }
+}
+
+@media (max-width: 479.98px) {
+  .trans-pick {
+    max-width: none;
+  }
+  .chip-code {
+    display: block;
+    flex-shrink: 0;
+  }
+  .chip-full-name {
+    display: none;
   }
 }
 
