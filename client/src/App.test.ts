@@ -944,7 +944,7 @@ async function downloadJournal(app: VueWrapper, downloads: ReturnType<typeof cap
   return { markdown: await markdown!.text(), json: JSON.parse(await json!.text()) as unknown }
 }
 
-function holdJournalRequest<T>(request: () => Promise<T>, records: T) {
+function holdJournalRequest<T, Args extends unknown[]>(request: (...args: Args) => Promise<T>, records: T) {
   const pending = deferred<T>()
   vi.mocked(request).mockReturnValueOnce(pending.promise)
   return () => pending.resolve(records)
