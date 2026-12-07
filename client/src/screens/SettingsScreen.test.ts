@@ -434,6 +434,39 @@ describe('Settings voice sample', () => {
   })
   afterEach(() => { vi.unstubAllGlobals() })
 
+  it.each(['interrupted', 'canceled'])('restores Test voice after an unexpected browser %s', async (code) => {
+    class Utterance {
+      onstart: (() => void) | null = null
+      onerror: ((event: { error: string }) => void) | null = null
+      constructor(readonly text: string) {}
+    }
+    const utterances: Utterance[] = []
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', {
+      paused: false,
+      cancel: vi.fn(),
+      getVoices: () => [],
+      speak(utterance: Utterance) {
+        utterances.push(utterance)
+        utterance.onstart?.()
+      }
+    })
+    const wrapper = await mountSettings({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 })
+    try {
+      await wrapper.get('#tts-test-voice').trigger('click')
+      expect(utterances).toHaveLength(1)
+      utterances[0].onerror?.({ error: code })
+      await flushPromises()
+      expect(wrapper.text()).toContain('Browser voice failed at verse 1')
+      expect(wrapper.get('#tts-test-voice').attributes('disabled')).toBeUndefined()
+      await wrapper.get('#tts-test-voice').trigger('click')
+      expect(utterances).toHaveLength(2)
+      expect(utterances[1].text).toBe(utterances[0].text)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('unlocks during Test voice, synthesizes a short sample, and retries blocked playback through the recovery button', async () => {
     const { audio, Audio, createUrl, revokeUrl } = stubVoiceAudio()
     const pending = deferred<Blob>()
