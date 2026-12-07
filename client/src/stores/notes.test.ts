@@ -60,6 +60,45 @@ describe('notes store', () => {
     expect(notes.list.map((note) => note.id)).toEqual(['note-2', 'note-1'])
   })
 
+  it('keeps an acknowledged creation selected through an older list and reconciles a fresh list', async () => {
+    const staleList = deferred<Note[]>()
+    const list = vi.spyOn(api, 'notes').mockReturnValueOnce(staleList.promise).mockResolvedValueOnce([])
+    vi.spyOn(api, 'createNote').mockResolvedValue(baseNote)
+    const notes = useNotes()
+
+    const loading = notes.load()
+    expect(list).toHaveBeenCalledOnce()
+    await notes.create({ title: baseNote.title })
+    expect(notes.currentId).toBe(baseNote.id)
+
+    staleList.resolve([])
+    await loading
+    expect(notes.list).toEqual([baseNote])
+    expect(notes.current?.id).toBe(baseNote.id)
+
+    await notes.load()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(notes.list).toEqual([])
+    expect(notes.currentId).toBeNull()
+  })
+
+  it('retains the successful startup list when a queued refresh fails', async () => {
+    const initial = deferred<Note[]>()
+    vi.spyOn(api, 'notes').mockReturnValueOnce(initial.promise).mockRejectedValueOnce(new Error('Refresh offline'))
+    const notes = useNotes()
+    const startup = notes.load()
+    const startupFailure = expect(startup).rejects.toThrow('Refresh offline')
+    const refresh = notes.load()
+    const refreshFailure = expect(refresh).rejects.toThrow('Refresh offline')
+    initial.resolve([baseNote])
+    await Promise.all([startupFailure, refreshFailure])
+    expect(notes.loaded).toBe(true)
+    expect(notes.loading).toBe(false)
+    expect(notes.list).toEqual([baseNote])
+    expect(notes.loadError).toBe('Refresh offline')
+    expect(notes.error).toBeNull()
+  })
+
   it('coalesces edits and never lets an older response overwrite newer input', async () => {
     vi.useFakeTimers()
     const first = deferred<Note>()

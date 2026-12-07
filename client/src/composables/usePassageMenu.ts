@@ -28,7 +28,8 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   // what #27 asked for. Only openAt() opens it.
   const menuDismissed = ref(true)
   let keyboardOpener: HTMLElement | null = null
-  const menuOpen = computed(() => reader.selectedVerse != null && !menuDismissed.value)
+  // The menu acts on the visible passage only; it never opens over a pending or failed one.
+  const menuOpen = computed(() => reader.selectedVerse != null && !menuDismissed.value && !!reader.loadedPassage)
 
   const selectionLabel = computed(() => {
     if (reader.selectedVerse == null) return ''
@@ -41,7 +42,7 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   )
 
   const selectionCrossReferences = computed(() =>
-    crossReferencesForVerses(reader.data?.verses ?? [], reader.selectedVerses)
+    crossReferencesForVerses(reader.loadedPassage?.verses ?? [], reader.selectedVerses)
   )
   const crossReferencesAvailable = computed(() => selectionCrossReferences.value.length > 0)
   const crossReferencesReason = computed(
