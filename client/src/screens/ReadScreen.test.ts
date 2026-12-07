@@ -885,6 +885,8 @@ describe('verse selection actions in Passage tools', () => {
   })
 
   it('highlights and unhighlights both verses in a selected range from the rail', async () => {
+    vi.spyOn(api, 'highlights').mockResolvedValue([])
+    await useReader().loadHighlights()
     const update = vi.spyOn(api, 'updateHighlights').mockResolvedValue()
     const actions = await selectRange()
 

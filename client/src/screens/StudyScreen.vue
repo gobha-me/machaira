@@ -150,7 +150,8 @@ const {
   menuPos,
   menuOpen,
   selectionLabel,
-  selectionHighlighted,
+  highlightActionAvailable,
+  highlightActionLabel,
   verseBg,
   verseClass,
   onVerseClick,
@@ -187,6 +188,7 @@ function menuCompare() { revealTab('compare') }
 function menuCommentary() { revealTab('commentary') }
 function menuCrossReferences() { revealTab('connections') }
 function menuHighlight() {
+  if (!highlightActionAvailable.value) return
   void reader.toggleHighlightRange(reader.selectedVerses)
   dismiss()
 }
@@ -530,7 +532,8 @@ function menuNote() {
     <PassageActions
       v-if="menuOpen"
       :ref-label="selectionLabel"
-      :highlighted="selectionHighlighted"
+      :highlight-available="highlightActionAvailable"
+      :highlight-label="highlightActionLabel"
       :pos="menuPos"
       :cross-references-available="true"
       connections

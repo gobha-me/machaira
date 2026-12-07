@@ -6,7 +6,8 @@ import { computed, nextTick, onMounted, ref, watch, type CSSProperties } from 'v
 // Emits capability intents; each surface wires them to its own cards.
 const props = defineProps<{
   refLabel: string
-  highlighted: boolean
+  highlightAvailable: boolean
+  highlightLabel: string
   pos: { x: number; y: number }
   connections?: boolean
   crossReferencesAvailable: boolean
@@ -35,7 +36,7 @@ onMounted(async () => {
 })
 
 watch(
-  () => [props.pos, props.refLabel],
+  () => [props.pos, props.refLabel, props.highlightLabel],
   async () => {
     await nextTick()
     measure()
@@ -102,9 +103,10 @@ const style = computed<CSSProperties>(() => {
       </button>
       <button
         class="pa-act hover-soft"
+        :disabled="!highlightAvailable"
         @click="$emit('highlight')"
       >
-        {{ highlighted ? 'Unhighlight' : 'Highlight' }}
+        {{ highlightLabel }}
       </button>
       <button
         class="pa-act hover-soft"
