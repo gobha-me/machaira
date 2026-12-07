@@ -173,7 +173,7 @@ describe('cross-reference map failure paths and keyboard alternative', () => {
   })
 
   it('disables similarity after index failure and never hides curated arcs because of a failed optional request', async () => {
-    useSemanticIndex().status = { state: 'ready', modules: ['KJV'], chunkCount: 3, model: 'local', updatedAt: 1, lastError: null }
+    useSemanticIndex().status = { state: 'ready', modules: ['KJV'], chunkCount: 3, model: 'local', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null }
     vi.spyOn(api, 'mapSimilarity').mockRejectedValue(new Error('index unavailable'))
     const { wrapper } = await render()
     expect(wrapper.text()).toContain('Similarity unavailable')
@@ -184,7 +184,7 @@ describe('cross-reference map failure paths and keyboard alternative', () => {
   })
 
   it('filters only scored links and restores the complete list when similarity is turned off', async () => {
-    useSemanticIndex().status = { state: 'ready', modules: ['KJV'], chunkCount: 3, model: 'local', updatedAt: 1, lastError: null }
+    useSemanticIndex().status = { state: 'ready', modules: ['KJV'], chunkCount: 3, model: 'local', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null }
     vi.spyOn(api, 'mapSimilarity').mockResolvedValue({ state: 'ready', distances: [0.5] })
     const { wrapper } = await render()
     await wrapper.get('input[type=checkbox]').setValue(true)

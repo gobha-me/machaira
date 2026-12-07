@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
 import { useNotes as useNotesStore } from '../stores/notes'
 import { useUi } from '../stores/ui'
@@ -8,7 +8,7 @@ import type { Note } from '../services/api'
 // Note-taking capability shared by Read and Study: a quick-capture composer anchored to the
 // current passage (verse, range, or chapter) plus the list of notes on that passage. Extracted
 // so both surfaces build the capability once rather than keeping divergent copies.
-export function useNotes() {
+export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
   const reader = useReader()
   const notes = useNotesStore()
   const ui = useUi()
@@ -22,6 +22,19 @@ export function useNotes() {
   const saving = ref(false)
   const selectedAnchor = ref<string | null>(null)
   const anchor = computed(() => selectedAnchor.value ?? reader.currentRef)
+  // Pin the current passage on first input unless an action already anchored the composer.
+  // Read uses the anchor to position its inline composer even while the fields are empty.
+  watch(
+    () => Boolean(body.value.trim() || title.value.trim()),
+    (hasDraft) => {
+      if (!hasDraft) {
+        if (!retainAnchorWhileEmpty) selectedAnchor.value = null
+      } else if (selectedAnchor.value === null) {
+        selectedAnchor.value = reader.currentRef
+      }
+    },
+    { flush: 'sync' }
+  )
   let savedTimer: ReturnType<typeof setTimeout> | undefined
   onScopeDispose(() => clearTimeout(savedTimer))
 

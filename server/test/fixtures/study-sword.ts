@@ -1,7 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { TestContext } from 'node:test'
-import { refreshLocalModules, SWORD_DATA_DIR } from '../../src/sword.ts'
 
 // John 1:1 from the ASV 1.3 (public domain) and OEB 1.1 (CC0) SWORD modules.
 // https://github.com/tholum/webbible/tree/9622d326c906f7053b8f2f19dfe0321343a53f65/library/modules/texts/ztext
@@ -25,7 +24,8 @@ const oldTestamentRecords = 24_115
 const newTestamentRecords = 8_246
 const johnOneOneRecord = 2_975
 
-export async function installStudySwordFixtures(t: TestContext) {
+export async function installStudySwordFixtures(t: TestContext, sword: typeof import('../../src/sword.ts')) {
+  const { refreshLocalModules, SWORD_DATA_DIR } = sword
   const modsDir = join(SWORD_DATA_DIR, 'mods.d')
   await mkdir(modsDir, { recursive: true })
   const dataDir = await mkdtemp(join(SWORD_DATA_DIR, 'machaira-study-'))
