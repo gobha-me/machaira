@@ -1,6 +1,6 @@
 {
   "name": "@machaira/client",
-  "version": "0.20.1",
+  "version": "0.23.0",
   "private": true,
   "license": "GPL-2.0-or-later",
   "type": "module",
@@ -8,10 +8,11 @@
     "dev": "vite",
     "build": "vue-tsc -b && vite build",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:a11y": "playwright test -c playwright.a11y.config.ts"
   },
   "dependencies": {
-    "@machaira/scripture": "0.20.1",
+    "@machaira/scripture": "0.23.0",
     "idb": "^8.0.4",
     "markdown-it": "^15.0.3",
     "pinia": "^2.2.6",
@@ -19,6 +20,8 @@
     "vue-router": "^4.6.4"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/user-event": "^14.6.8",
     "@vitejs/plugin-vue": "^5.2.1",

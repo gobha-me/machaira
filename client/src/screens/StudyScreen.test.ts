@@ -7,6 +7,7 @@ import StudyScreen from './StudyScreen.vue'
 import { api } from '../services/api'
 import { useReader } from '../stores/reader'
 import { useLibrary } from '../stores/library'
+import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 
@@ -48,6 +49,14 @@ afterEach(() => {
 })
 const tab = (id: string) => wrapper.get(`#study-tab-${id}`)
 const pick = (n: string, end = false) => wrapper.get(`select[aria-label="${end ? 'Through' : 'From'} verse"]`).setValue(n)
+const noteAnchor = () => wrapper.get('.note-box .sub').text()
+
+function mockNoteCreation() {
+  let nextId = 0
+  return vi.spyOn(api, 'createNote').mockImplementation(async (note) => ({
+    id: `note-${++nextId}`, title: '', body: '', tags: [], refs: [], createdAt: 1, updatedAt: 1, ...note
+  }))
+}
 
 describe('focused Study tools', () => {
   it('offers an install action without mistaking a tagged Bible, another dictionary, or catalog-only modules for installed Strong’s lexicons', async () => {
@@ -310,6 +319,7 @@ describe('focused Study tools', () => {
   })
 
   it('keeps input delivered before render after opening Note from a native text selection', async () => {
+    const create = mockNoteCreation()
     await flushPromises()
     const range = document.createRange()
     range.selectNodeContents(wrapper.get('[data-selection-text]').element)
@@ -330,6 +340,14 @@ describe('focused Study tools', () => {
     expect(document.activeElement).toBe(editor)
     expect(window.getSelection()!.isCollapsed).toBe(true)
     expect(document.querySelector('[aria-label="Selected text actions"]')).toBeNull()
+
+    await pick('2')
+    expect(noteAnchor()).toBe('John 1:1 · KJV')
+    await wrapper.get('button.note-save').trigger('click')
+    await flushPromises()
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      refs: ['John 1:1 · KJV'], body: '> Verse 1\n\nImmediate input'
+    }))
   })
 
   it('keeps Connections failures actionable without an empty card', async () => {
@@ -342,5 +360,62 @@ describe('focused Study tools', () => {
     await flushPromises()
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('No connections found')
+  })
+})
+
+describe('Study note references', () => {
+  it.each([
+    ['verse actions', async () => {
+      await wrapper.get('.cverse').trigger('contextmenu', { clientX: 20, clientY: 20 })
+      const note = [...document.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button')]
+        .find((button) => button.textContent?.trim() === 'Note')!
+      note.click()
+    }],
+    ['Notes disclosure', () => wrapper.get<HTMLElement>('.notes-disclosure summary').element.click()]
+  ] as const)('files a draft from %s under its original verse and uses the new range for the next note', async (_, open) => {
+    const create = mockNoteCreation()
+    await pick('1')
+    await open()
+    expect(wrapper.get('details').attributes('open')).toBeDefined()
+
+    const body = wrapper.get('[aria-label="Note body"]')
+    const save = wrapper.get('button.note-save')
+    await body.setValue('Notes on the first verse')
+    await pick('2')
+    await pick('3', true)
+    expect(wrapper.get('h1').text()).toBe('John 1:2–3')
+    expect(noteAnchor()).toBe('John 1:1 · KJV')
+
+    await save.trigger('click')
+    await flushPromises()
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      refs: ['John 1:1 · KJV'], body: 'Notes on the first verse'
+    }))
+    expect(useNotes().current?.refs).toEqual(['John 1:1 · KJV'])
+    expect(body.element).toHaveProperty('value', '')
+    expect(noteAnchor()).toBe('John 1:2–3 · KJV')
+
+    await body.setValue('Notes on the new range')
+    await save.trigger('click')
+    await flushPromises()
+    expect(create).toHaveBeenLastCalledWith(expect.objectContaining({
+      refs: ['John 1:2–3 · KJV'], body: 'Notes on the new range'
+    }))
+    expect(useNotes().current?.refs).toEqual(['John 1:2–3 · KJV'])
+  })
+
+  it('keeps the passage while a draft title remains and releases it when the draft is cleared', async () => {
+    await pick('1')
+    wrapper.get<HTMLElement>('.notes-disclosure summary').element.click()
+    const title = wrapper.get('[aria-label="Note title"]')
+    await title.setValue('On the first verse')
+    await pick('2')
+    expect(noteAnchor()).toBe('John 1:1 · KJV')
+
+    await title.setValue(' ')
+    expect(noteAnchor()).toBe('John 1:2 · KJV')
+    await wrapper.get('[aria-label="Note body"]').setValue('New draft')
+    await pick('3')
+    expect(noteAnchor()).toBe('John 1:2 · KJV')
   })
 })

@@ -1,6 +1,14 @@
 // Design tokens transcribed from the Sword.dc.html prototype (applyVars()).
 
-export type ThemeId = 'paper' | 'ink'
+export type ThemeId = 'paper' | 'ink' | 'cream' | 'softBlue'
+
+/** Settings order and labels. Cream and soft blue are reading-comfort background tints. */
+export const THEMES: readonly { id: ThemeId; label: string }[] = [
+  { id: 'paper', label: 'Paper' },
+  { id: 'cream', label: 'Cream' },
+  { id: 'softBlue', label: 'Soft blue' },
+  { id: 'ink', label: 'Ink' }
+]
 
 export interface Palette {
   paper: string
@@ -20,7 +28,7 @@ export const PALETTES: Record<ThemeId, Palette> = {
     muted: '#71675A',
     line: '#E5DDCE',
     soft: '#EFE8DB',
-    gold: '#A8842C'
+    gold: '#71581D'
   },
   ink: {
     paper: '#171310',
@@ -30,11 +38,38 @@ export const PALETTES: Record<ThemeId, Palette> = {
     line: '#2F2820',
     soft: '#241E17',
     gold: '#C9A75A'
+  },
+  cream: {
+    paper: '#F7EED3',
+    card: '#FBF5E3',
+    ink: '#2A2316',
+    muted: '#6B604B',
+    line: '#E6DABA',
+    soft: '#F0E5C6',
+    gold: '#6F561A'
+  },
+  softBlue: {
+    paper: '#E4ECF4',
+    card: '#F0F4F9',
+    ink: '#1D2430',
+    muted: '#56606E',
+    line: '#CAD5E2',
+    soft: '#D8E2ED',
+    gold: '#6D5419'
   }
 }
 
 // Accent swatches offered in Settings (prototype order).
 export const ACCENTS = ['#8A3B34', '#3B5280', '#3E6B4F', '#7A5A2E'] as const
+
+// Ink needs a lighter rendering of the same swatches for text, focus and filled
+// actions. Keep the stored swatch identities unchanged (including for existing users).
+const INK_ACCENTS: Readonly<Record<string, string>> = {
+  '#8A3B34': '#C56E66',
+  '#3B5280': '#6C87BB',
+  '#3E6B4F': '#55946D',
+  '#7A5A2E': '#AC7F41'
+}
 
 // The prototype's dark-theme default accent when the user hasn't picked one.
 export const DEFAULT_ACCENT_DARK = '#C77E6C'
@@ -60,7 +95,9 @@ export function applyVars(
   el.style.setProperty('--line', p.line)
   el.style.setProperty('--soft', p.soft)
   el.style.setProperty('--gold', p.gold)
-  el.style.setProperty('--accent', opts.accent)
-  el.style.setProperty('--on-accent', ON_ACCENT)
+  el.dataset.theme = opts.theme
+  const dark = opts.theme === 'ink'
+  el.style.setProperty('--accent', dark ? INK_ACCENTS[opts.accent.toUpperCase()] ?? opts.accent : opts.accent)
+  el.style.setProperty('--on-accent', dark ? p.paper : ON_ACCENT)
   el.style.setProperty('--vs', String(opts.textScale))
 }
