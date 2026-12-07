@@ -670,6 +670,50 @@ describe('reader position', () => {
     expect(reader.$state).toEqual(before)
   })
 
+  it.each(['success', 'failure'])('keeps a superseding navigation visible when an older chapter settles (%s)', async (outcome) => {
+    prepareLibrary('WEB')
+    mockReaderApi()
+    const reader = useReader()
+    await reader.setModule('WEB')
+    let resolve!: (value: ChapterPayload) => void
+    let reject!: (error: Error) => void
+    const olderChapter = new Promise<ChapterPayload>((done, fail) => { resolve = done; reject = fail })
+    vi.mocked(api.chapter).mockReturnValueOnce(olderChapter)
+    const older = reader.openRef('WEB', 'Gen', 1)
+    const latestChapter = deferred<ChapterPayload>()
+    vi.mocked(api.chapter).mockReturnValueOnce(latestChapter.promise)
+    const latest = reader.openRef('WEB', 'Gen', 2)
+    if (outcome === 'success') resolve(chapter('WEB', 'Gen', 1))
+    else reject(new Error('Older chapter failed'))
+    await older
+    expect(reader.loadingChapter).toBe(true)
+    expect(reader.loadedPassage).toBeNull()
+    expect(reader.error).toBeNull()
+    latestChapter.resolve(chapter('WEB', 'Gen', 2))
+    await latest
+    expect(reader.loadedPassage?.chapter).toBe(2)
+    expect(reader.error).toBeNull()
+  })
+
+  it('restarts book discovery when Open today supersedes a translation switch', async () => {
+    prepareLibrary('KJV', 'WEB')
+    mockReaderApi({ KJV: standardBooks, WEB: standardBooks })
+    const reader = useReader()
+    await reader.setModule('KJV')
+    const olderBooks = deferred<BookEntry[]>()
+    vi.mocked(api.books).mockReturnValueOnce(olderBooks.promise)
+    const switching = reader.setModule('WEB')
+    const webBooks: BookEntry[] = [{ code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }]
+    vi.mocked(api.books).mockResolvedValueOnce(webBooks)
+    await reader.openRef('WEB', 'Gen', 1)
+    olderBooks.resolve(standardBooks)
+    await switching
+    expect(reader.books).toEqual(webBooks)
+    expect(reader.loadedPassage?.module).toBe('WEB')
+    expect(reader.loadedPassage?.chapter).toBe(1)
+    expect(api.books).toHaveBeenLastCalledWith('WEB')
+  })
+
   it('keeps internal reference failures in their requested translation unless URL recovery is enabled', async () => {
     prepareLibrary('WEB', 'KJV')
     mockReaderApi({ WEB: standardBooks, KJV: standardBooks })

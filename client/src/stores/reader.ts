@@ -117,6 +117,13 @@ export const useReader = defineStore('reader', {
         bibles[0]
       return preferred?.name ?? null
     },
+    // The chapter payload only while it is the settled passage. During navigation (book-list
+    // discovery or chapter loading) or after a failed one, this is null so no screen can present
+    // or act on the previous passage under the new reference.
+    loadedPassage(state): ChapterPayload | null {
+      if (state.loadingChapter || state.error) return null
+      return state.data
+    },
     currentBook(state): BookEntry | undefined {
       return state.books.find((b) => b.code === state.book)
     },
@@ -347,10 +354,13 @@ export const useReader = defineStore('reader', {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
-      // Chapter navigation needs the active translation's book list.
-      if (name !== this.moduleName) this.books = []
       this.moduleName = name
+      // The previous book list is not valid for the requested module. A navigation that
+      // supersedes this discovery must fetch its own list, even for the same module name.
+      this.books = []
       this.error = null
+      // Book-list discovery is part of loading the passage: keep the previous payload hidden.
+      this.loadingChapter = true
       let books: BookEntry[]
       try {
         books = await api.books(name)
@@ -361,6 +371,7 @@ export const useReader = defineStore('reader', {
           this.activeUserId !== userId
         ) return
         this.books = []
+        this.loadingChapter = false
         this.error = (e as Error).message
         return
       }
@@ -382,6 +393,7 @@ export const useReader = defineStore('reader', {
       else {
         this.data = null
         this.clearSelection()
+        this.loadingChapter = false
       }
     },
     // Switch book and chapter together so a picker jump (e.g. John 3 -> Psalms 23) loads,
@@ -402,9 +414,11 @@ export const useReader = defineStore('reader', {
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
       // A reference opened during a switch supersedes the pending book list request.
-      if (module !== this.moduleName || this.books.length === 0) {
-        this.books = []
+      if (module !== this.moduleName || !this.books.length) {
         this.moduleName = module
+        this.books = []
+        this.error = null
+        this.loadingChapter = true
         try {
           const books = await api.books(module)
           if (
@@ -419,6 +433,7 @@ export const useReader = defineStore('reader', {
             moduleGeneration !== moduleLoadGeneration ||
             this.activeUserId !== userId
           ) return
+          this.loadingChapter = false
           this.error = (e as Error).message
           return
         }
@@ -513,12 +528,14 @@ export const useReader = defineStore('reader', {
       if (!this.moduleName || !this.book) return
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
+      const moduleGeneration = moduleLoadGeneration
       const loadGeneration = ++chapterLoadGeneration
       const moduleName = this.moduleName
       const book = this.book
       const chapter = this.chapter
       const stale = () =>
         readerLoadGeneration !== readerGeneration ||
+        moduleGeneration !== moduleLoadGeneration ||
         loadGeneration !== chapterLoadGeneration ||
         this.activeUserId !== userId ||
         this.moduleName !== moduleName ||
@@ -538,7 +555,7 @@ export const useReader = defineStore('reader', {
         this.data = null
         this.error = (e as Error).message
       } finally {
-        if (loadGeneration === chapterLoadGeneration) this.loadingChapter = false
+        if (!stale()) this.loadingChapter = false
       }
     },
     async restorePosition(): Promise<void> {
