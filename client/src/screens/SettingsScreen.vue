@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localProviderEndpoint } from '@machaira/scripture'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences } from '@machaira/scripture'
 import { useSettings } from '../stores/settings'
@@ -21,6 +22,7 @@ import {
 } from '../services/db'
 import {
   api,
+  type AiProviderConfig,
   type AiProviderKind,
   type DiscoveredModel,
   type DiscoveryProvider,
@@ -548,6 +550,19 @@ function resetProviderEndpoint(): void {
   providerApiKey.value = ''
   providerMessage.value = ''
   clearDiscovery('chat')
+}
+
+function providerKeyHint(saved: AiProviderConfig | null, kind: AiProviderKind, baseUrl: string): string {
+  if (kind === 'local') {
+    if (!saved?.hasApiKey) return 'Optional for a local endpoint'
+    const endpoint = localProviderEndpoint(baseUrl)
+    if (saved.kind !== kind || (endpoint !== null && endpoint !== localProviderEndpoint(saved.baseUrl))) {
+      return 'Saving this local endpoint with a blank API key will remove the saved key. Enter a replacement if needed.'
+    }
+  }
+  return saved?.hasApiKey && saved.kind === kind
+    ? 'Encrypted key stored. Leave blank to keep it.'
+    : 'Stored encrypted on the server'
 }
 
 async function saveProvider(): Promise<void> {
@@ -1942,16 +1957,11 @@ async function cancelSemanticIndex(): Promise<void> {
               class="row-title"
               for="study-provider-api-key"
             >API key</label>
-            <div class="row-sub">
-              <template v-if="aiProvider.provider?.hasApiKey">
-                Encrypted key stored — leave blank to keep it
-              </template>
-              <template v-else-if="providerKind === 'local'">
-                Optional for a local endpoint
-              </template>
-              <template v-else>
-                Stored encrypted on the server
-              </template>
+            <div
+              id="study-provider-api-key-hint"
+              class="row-sub"
+            >
+              {{ providerKeyHint(aiProvider.provider, providerKind, providerBaseUrl) }}
             </div>
           </div>
           <div class="spacer" />
@@ -1959,6 +1969,7 @@ async function cancelSemanticIndex(): Promise<void> {
             id="study-provider-api-key"
             v-model="providerApiKey"
             label="Study partner API key"
+            description-id="study-provider-api-key-hint"
             :placeholder="aiProvider.provider?.hasApiKey ? '••••••••' : 'API key'"
             @update:model-value="clearDiscovery('chat')"
           />
@@ -2206,16 +2217,11 @@ async function cancelSemanticIndex(): Promise<void> {
               class="row-title"
               for="embedding-provider-api-key"
             >Embedding API key</label>
-            <div class="row-sub">
-              <template v-if="semanticIndex.provider?.hasApiKey">
-                Encrypted key stored — leave blank to keep it
-              </template>
-              <template v-else-if="embeddingKind === 'local'">
-                Optional for a local endpoint
-              </template>
-              <template v-else>
-                Stored encrypted on the server
-              </template>
+            <div
+              id="embedding-provider-api-key-hint"
+              class="row-sub"
+            >
+              {{ providerKeyHint(semanticIndex.provider, embeddingKind, embeddingBaseUrl) }}
             </div>
           </div>
           <div class="spacer" />
@@ -2223,6 +2229,7 @@ async function cancelSemanticIndex(): Promise<void> {
             id="embedding-provider-api-key"
             v-model="embeddingApiKey"
             label="Embedding API key"
+            description-id="embedding-provider-api-key-hint"
             :placeholder="semanticIndex.provider?.hasApiKey ? '••••••••' : 'API key'"
             @update:model-value="clearDiscovery('embedding')"
           />
