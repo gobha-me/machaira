@@ -12,3 +12,7 @@ server/data/
 .vscode/
 .claude/
 *.local
+
+# Accessibility audit reports
+client/a11y-report/
+client/test-results/
