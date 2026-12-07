@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import { describe, it, type TestContext } from 'node:test'
 import timers from 'node:timers/promises'
 import { setTimeout as delay } from 'node:timers/promises'
+import cookie from '@fastify/cookie'
 import Database from 'better-sqlite3'
 import Fastify from 'fastify'
+import { AuthService, SESSION_COOKIE } from '../src/auth.ts'
 import NodeSwordInterface from 'node-sword-interface'
 import { readPlainChapter, readPlainChapterWithSummary } from '../src/sword.ts'
 import { registerSemantic } from '../src/routes/semantic.ts'
@@ -16,7 +18,9 @@ import { openDatabase } from '../src/database.ts'
 import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 import { SecretStore } from '../src/secrets.ts'
 import {
+  EmbeddingProviderError,
   EmbeddingProviderService,
+  requestEmbeddings,
   SemanticIndexService,
   type SemanticSources
 } from '../src/semantic.ts'
@@ -91,11 +95,13 @@ function generatedSources(verseCount: number): SemanticSources {
   }
 }
 
-function sendVectors(response: ServerResponse, inputs: string[]): void {
+function sendEmbeddingData(response: ServerResponse, data: unknown[]): void {
   response.writeHead(200, { 'content-type': 'application/json' })
-  response.end(JSON.stringify({
-    data: inputs.map((_input, index) => ({ index, embedding: [1, index % 2] }))
-  }))
+  response.end(JSON.stringify({ data }))
+}
+
+function sendVectors(response: ServerResponse, inputs: string[]): void {
+  sendEmbeddingData(response, inputs.map((_input, index) => ({ index, embedding: [1, index % 2] })))
 }
 
 function recordRetryDelays(t: TestContext): number[] {
@@ -107,6 +113,130 @@ function recordRetryDelays(t: TestContext): number[] {
   return delays
 }
 
+describe('embedding response validation', () => {
+  const invalidVector = 'Embedding provider returned an invalid vector'
+
+  function configuredProvider(t: TestContext, baseUrl: string, batchSize?: number) {
+    const db = openDatabase(':memory:')
+    t.after(() => db.close())
+    seedUser(db)
+    const providers = new EmbeddingProviderService(db, new SecretStore(db, randomBytes(32)))
+    providers.save('user-1', { kind: 'local', baseUrl, model: 'tiny', batchSize })
+    return { db, providers }
+  }
+
+  async function responseCredentials(t: TestContext, data: unknown[]) {
+    const upstream = await listen(async (request, response) => {
+      await requestBody(request)
+      sendEmbeddingData(response, data)
+    })
+    t.after(() => upstream.close())
+    return configuredProvider(t, upstream.baseUrl).providers.credentials('user-1')
+  }
+
+  for (const { name, data, message = invalidVector } of [
+    { name: 'a null entry', data: [null] },
+    { name: 'an entire batch containing a valid entry and a null entry', data: [{ index: 0, embedding: [1, 0] }, null] },
+    { name: 'a false entry', data: [false] },
+    { name: 'a zero entry', data: [0] },
+    { name: 'a string entry', data: ['invalid'] },
+    { name: 'an array entry', data: [[1, 0]] },
+    { name: 'an entry without an embedding', data: [{ index: 0 }] },
+    { name: 'a non-numeric coordinate', data: [{ embedding: [1, '0'] }], message: 'Embedding provider returned a non-numeric vector' },
+    { name: 'inconsistent dimensions', data: [{ embedding: [1, 0] }, { embedding: [1] }], message: 'Embedding provider returned inconsistent vector dimensions' }
+  ]) {
+    it(`rejects ${name}`, async (t) => {
+      const credentials = await responseCredentials(t, data)
+      const inputs = data.map((_entry, index) => `Input ${index + 1}`)
+      await assert.rejects(requestEmbeddings(credentials, inputs), (error: unknown) => {
+        assert.ok(error instanceof EmbeddingProviderError)
+        assert.equal(error.message, message)
+        return true
+      })
+    })
+  }
+
+  it('orders all vectors by explicit index or response position when the index is absent', async (t) => {
+    const credentials = await responseCredentials(t, [
+      { index: 2, embedding: [3, 0] },
+      { embedding: [2, 0] },
+      { index: 0, embedding: [1, 0] }
+    ])
+    assert.deepEqual(await requestEmbeddings(credentials, ['first', 'second', 'third']), [[1, 0], [2, 0], [3, 0]])
+  })
+
+  it('returns HTTP 502 when authenticated semantic search receives a null embedding entry', async (t) => {
+    const query = 'Search for love'
+    const upstream = await listen(async (request, response) => {
+      const { input } = await requestBody(request)
+      if (input[0] === query) sendEmbeddingData(response, [null])
+      else sendVectors(response, input)
+    })
+    t.after(() => upstream.close())
+    const { db, providers } = configuredProvider(t, upstream.baseUrl)
+    const index = new SemanticIndexService(db, providers, sources)
+    assert.equal((await rebuild(index)).state, 'ready')
+
+    const auth = new AuthService(db)
+    const app = Fastify()
+    t.after(() => app.close())
+    await app.register(cookie)
+    app.decorateRequest('authUser', null)
+    app.addHook('onRequest', async (request, reply) => {
+      const user = auth.authenticate(request.cookies[SESSION_COOKIE])
+      if (!user) return reply.code(401).send({ error: 'Authentication required' })
+      request.authUser = user
+    })
+    await registerSemantic(app, providers, index)
+
+    const response = await app.inject({
+      method: 'POST', url: '/api/semantic-search',
+      headers: { cookie: `${SESSION_COOKIE}=${auth.createSession('user-1')}` },
+      payload: { query, modules: ['WEB'] }
+    })
+    assert.equal(response.statusCode, 502)
+    assert.deepEqual(response.json(), { error: invalidVector })
+  })
+
+  it('discards staged vectors after a null embedding entry and allows the next rebuild', async (t) => {
+    let requests = 0
+    let invalidResponseAt = 0
+    const upstream = await listen(async (request, response) => {
+      const { input } = await requestBody(request)
+      requests += 1
+      if (requests === invalidResponseAt) sendEmbeddingData(response, [{ index: 0, embedding: [1, 0] }, null])
+      else sendVectors(response, input)
+    })
+    t.after(() => upstream.close())
+    const { db, providers } = configuredProvider(t, upstream.baseUrl, 2)
+    const index = new SemanticIndexService(db, providers, generatedSources(4))
+    assert.equal((await rebuild(index)).chunkCount, 4)
+
+    const active = db.prepare('SELECT run_id FROM semantic_active_indexes WHERE user_id = ?')
+    const chunks = db.prepare('SELECT * FROM semantic_chunks ORDER BY id')
+    const vectors = db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id')
+    const activeBefore = active.get('user-1')
+    const chunksBefore = chunks.all()
+    const vectorsBefore = vectors.all()
+    invalidResponseAt = requests + 2
+    const failed = await rebuild(index)
+    assert.equal(failed.lastError, invalidVector)
+    assert.deepEqual(active.get('user-1'), activeBefore)
+    assert.deepEqual(chunks.all(), chunksBefore)
+    assert.deepEqual(vectors.all(), vectorsBefore)
+    const status = await index.status('user-1')
+    assert.equal(status.state, 'ready')
+    assert.equal(status.lastError, invalidVector)
+
+    db.prepare('UPDATE semantic_manual_starts SET started_at = ?').run(Date.now() - 3600001)
+    const rebuilt = await rebuild(index)
+    assert.equal(rebuilt.state, 'ready')
+    assert.equal(rebuilt.chunkCount, 4)
+    assert.notDeepEqual(active.get('user-1'), activeBefore)
+    assert.equal(chunks.all().length, 4)
+    assert.equal(vectors.all().length, 4)
+  })
+})
 async function waitForTerminal(index: SemanticIndexService) {
   for (let attempt = 0; attempt < 5000; attempt += 1) {
     const status = await index.status('user-1')

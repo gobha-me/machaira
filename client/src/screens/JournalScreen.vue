@@ -156,11 +156,11 @@ onMounted(async () => {
         </button>
       </div>
       <p
-        v-if="notes.error"
+        v-if="notes.error || notes.loadError"
         class="save-error"
         role="alert"
       >
-        {{ notes.error }}
+        {{ notes.error ?? notes.loadError }}
       </p>
       <div
         v-for="note in notes.deleted"

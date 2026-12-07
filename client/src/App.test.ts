@@ -10,7 +10,7 @@ import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
 import readScreenSource from './screens/ReadScreen.vue?raw'
 import firstSignInLayoutSource from './components/FirstSignInLayout.vue?raw'
-import { api, ApiError, type ChapterPayload, type GeneralBookEntry, type ModuleInfo } from './services/api'
+import { api, ApiError, type ChapterPayload, type GeneralBookEntry, type Highlight, type ModuleInfo, type Note } from './services/api'
 import { readingPlanDb } from './services/db'
 import * as db from './services/db'
 import { useAuth } from './stores/auth'
@@ -87,6 +87,7 @@ afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
   wrapper = undefined
+  vi.unstubAllGlobals()
   useNotes().resetPersonalData()
   useReader().activateUser(null)
   useSettings().activateUser(null)
@@ -285,7 +286,7 @@ describe('first sign-in', () => {
       expect(useSettings().$state).toMatchObject(choices)
       expect(router.currentRoute.value.name).toBe('read')
       expect(app.findComponent(ReadScreen).exists()).toBe(true)
-      const nav = getByRole(region, 'navigation')
+      const nav = getByRole(region, 'navigation', { name: 'Main navigation' })
       expect(getByRole(nav, 'button', { name: 'Read' }).getAttribute('aria-current')).toBe('page')
 
       await navigate(app, 'Settings')
@@ -825,6 +826,54 @@ describe('hash navigation and passage URLs', () => {
     expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 4)
   })
 
+  it.each([
+    { book: { code: 'Ps', name: 'Psalms', section: 'ot', chapters: 150 }, chapter: 23 },
+    { book: { code: 'Jude', name: 'Jude', section: 'nt', chapters: 1 }, chapter: 1 }
+  ] as const)('opens $book.name $chapter in one picker pass and returns directly to John 3', async ({ book: target, chapter: targetChapter }) => {
+    const books = [
+      { code: 'John', name: 'John', section: 'nt', chapters: 21 },
+      target
+    ] as const
+    const cursorKey = 'sword.reader.pos.v2:reader'
+    const from = { moduleName: 'WEB', book: 'John', chapter: 3 }
+    const destination = deferred<ChapterPayload>()
+    vi.mocked(api.books).mockResolvedValue([...books])
+    vi.mocked(api.readingCursor).mockResolvedValue({ ...from, updated_at: 10 })
+    const loadChapter = vi.mocked(api.chapter).mockImplementation(async (module, book, chapter) => {
+      if (book === target.code && chapter === targetChapter) return destination.promise
+      return { ...passage(chapter, module), book, bookName: books.find((entry) => entry.code === book)!.name }
+    })
+    const app = await startApp('/read/WEB/John/3', createWebHashHistory())
+    loadChapter.mockClear()
+
+    await app.get('[aria-controls="reader-book-picker"]').trigger('click')
+    const picker = app.get('#reader-book-picker')
+    await picker.findAll('button.book-item').find((button) => button.text() === target.name)!.trigger('click')
+    const chapters = picker.findAll('button.chapter-cell')
+    expect(chapters).toHaveLength(target.chapters)
+    expect(app.get('.read h1').text()).toBe('John 3')
+    expect(router.currentRoute.value.path).toBe('/read/WEB/John/3')
+    expect(loadChapter).not.toHaveBeenCalled()
+
+    await chapters.find((button) => button.text() === String(targetChapter))!.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(localStorage.getItem(cursorKey)!)).toMatchObject(from)
+
+    destination.resolve({ ...passage(targetChapter), book: target.code, bookName: target.name })
+    await flushPromises()
+    expect(loadChapter).toHaveBeenCalledExactlyOnceWith('WEB', target.code, targetChapter)
+    expect(JSON.parse(localStorage.getItem(cursorKey)!)).toMatchObject({
+      moduleName: 'WEB', book: target.code, chapter: targetChapter
+    })
+    expect(app.get('.read h1').text()).toBe(`${target.name} ${targetChapter}`)
+    expect(app.find('#reader-book-picker').exists()).toBe(false)
+    expect(window.location.hash).toBe(`#/read/WEB/${target.code}/${targetChapter}`)
+
+    window.history.back()
+    await vi.waitFor(() => expect(app.get('.read h1').text()).toBe('John 3'))
+    expect(window.location.hash).toBe('#/read/WEB/John/3')
+  })
+
   it('returns Back and Forward through screens and chapter changes without extra history entries', async () => {
     const app = await startApp('/read', createWebHashHistory())
     await navigate(app, 'Search')
@@ -1013,6 +1062,342 @@ function expectRead(app: VueWrapper) {
   expect(app.find('.personal-error-page').exists()).toBe(false)
   expect(app.find('.loading-page').exists()).toBe(false)
 }
+
+describe('Journal startup synchronization', () => {
+  it('shows an imported browser note after a pending startup list settles', async () => {
+    const imported: Note = {
+      id: 'imported', title: 'Browser journal note', body: 'Imported content', tags: [], refs: [], createdAt: 1, updatedAt: 1
+    }
+    const staleList = deferred<Note[]>()
+    vi.mocked(api.notes).mockReturnValueOnce(staleList.promise).mockResolvedValue([imported])
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [imported], highlights: [] })
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const importData = vi.spyOn(api, 'importPersonalData').mockResolvedValue({
+      notesImported: 1, notesSkipped: 0, highlightsImported: 0, highlightsSkipped: 0
+    })
+    vi.stubGlobal('confirm', () => true)
+
+    const app = await startApp()
+    expect(api.notes).toHaveBeenCalledOnce()
+    await navigate(app, 'Settings')
+    await app.findAll('button').find((button) => button.text() === `Import into ${user.username}`)!.trigger('click')
+    await flushPromises()
+    expect(importData).toHaveBeenCalledExactlyOnceWith([imported], [])
+    expect(app.text()).toContain('Imported 1 notes and 0 highlights')
+
+    staleList.resolve([])
+    await flushPromises()
+    await navigate(app, 'Journal')
+    expect(app.get('.journal .item-title').text()).toBe(imported.title)
+  })
+})
+
+const exportNote: Note = {
+  id: 'journal-note', title: 'Genesis reflection', body: 'Remember the beginning.',
+  tags: ['study'], refs: ['Gen.1.1'], createdAt: 1, updatedAt: 1
+}
+const exportHighlight: Highlight = { key: 'WEB/Gen/1/2', color: 'yellow' }
+
+function exportRow(app: VueWrapper) {
+  const row = app.findAll('.row').find((candidate) => (
+    candidate.element.querySelector('.row-title')?.textContent?.trim() === 'Export everything'
+  ))
+  expect(row).toBeDefined()
+  return row!
+}
+
+function captureJournalDownloads() {
+  const blobs = new Map<string, Blob>()
+  const downloads: { filename: string; blob: Blob | undefined }[] = []
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+    if (!(value instanceof Blob)) throw new Error('Expected a journal file blob')
+    const url = `blob:journal-${blobs.size}`
+    blobs.set(url, value)
+    return url
+  })
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push({ filename: this.download, blob: blobs.get(this.href) })
+  })
+  return downloads
+}
+
+async function downloadJournal(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+  const button = exportRow(app).get('button')
+  expect(button.text()).toBe('Export')
+  expect(button.element.disabled).toBe(false)
+  await button.trigger('click')
+  await flushPromises()
+
+  expect(downloads.map(({ filename }) => filename).sort()).toEqual(['sword-journal.json', 'sword-journal.md'])
+  const markdown = downloads.find(({ filename }) => filename === 'sword-journal.md')?.blob
+  const json = downloads.find(({ filename }) => filename === 'sword-journal.json')?.blob
+  return { markdown: await markdown!.text(), json: JSON.parse(await json!.text()) as unknown }
+}
+
+function holdJournalRequest<T, Args extends unknown[]>(request: (...args: Args) => Promise<T>, records: T) {
+  const pending = deferred<T>()
+  vi.mocked(request).mockReturnValueOnce(pending.promise)
+  return () => pending.resolve(records)
+}
+
+async function expectJournalExportLoading(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+  const row = exportRow(app)
+  expect(row.get('[role="status"]').text()).toContain('Loading your notes and highlights')
+  const button = row.get('button')
+  expect(button.element.disabled).toBe(true)
+  button.element.click()
+  await flushPromises()
+  expect(downloads).toHaveLength(0)
+}
+
+describe('Settings journal export', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+    vi.mocked(api.notes).mockResolvedValue([exportNote])
+    vi.mocked(api.highlights).mockResolvedValue([exportHighlight])
+  })
+
+  describe.each(['notes', 'highlights'] as const)('when %s are unavailable', (dataset) => {
+    function holdDataset() {
+      return dataset === 'notes'
+        ? holdJournalRequest(api.notes, [exportNote])
+        : holdJournalRequest(api.highlights, [exportHighlight])
+    }
+
+    async function expectCompleteDownload(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+      const { markdown, json } = await downloadJournal(app, downloads)
+      expect(markdown).toContain(`# ${exportNote.title}`)
+      expect(markdown).toContain(exportNote.body)
+      expect(json).toMatchObject({ notes: [exportNote], highlights: [exportHighlight] })
+    }
+
+    it('blocks export until the initial request succeeds', async () => {
+      const finish = holdDataset()
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+
+      await expectJournalExportLoading(app, downloads)
+
+      finish()
+      await flushPromises()
+      await expectCompleteDownload(app, downloads)
+    })
+
+    it('offers a retry after failure and exports both datasets after recovery', async () => {
+      vi.mocked(api[dataset]).mockRejectedValueOnce(new Error('Journal service offline'))
+      const finishRetry = holdDataset()
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+
+      const row = exportRow(app)
+      expect(row.get('[role="alert"]').text()).toContain(`${dataset}: Journal service offline`)
+      const retry = row.get('button')
+      expect(retry.text()).toBe('Retry loading')
+      expect(downloads).toHaveLength(0)
+      await retry.trigger('click')
+
+      await expectJournalExportLoading(app, downloads)
+      expect(api[dataset]).toHaveBeenCalledTimes(2)
+      expect(api[dataset === 'notes' ? 'highlights' : 'notes']).toHaveBeenCalledOnce()
+
+      finishRetry()
+      await flushPromises()
+      expect(app.find('.feature-errors').exists()).toBe(false)
+      await expectCompleteDownload(app, downloads)
+    })
+  })
+
+  it('retains the journal but blocks export when a queued refresh fails', async () => {
+    const finishInitial = holdJournalRequest(api.notes, [exportNote])
+    vi.mocked(api.notes).mockRejectedValueOnce(new Error('Refresh unavailable'))
+    const downloads = captureJournalDownloads()
+    const app = await startApp('/settings')
+
+    // Keep #250's successful startup snapshot when the queued refresh fails.
+    const refresh = expect(useNotes().load()).rejects.toThrow('Refresh unavailable')
+    finishInitial()
+    await refresh
+    await flushPromises()
+    expect(useNotes().list).toEqual([exportNote])
+    expect(useNotes().loaded).toBe(true)
+    const row = exportRow(app)
+    expect(row.get('[role="alert"]').text()).toContain('notes: Refresh unavailable')
+    expect(downloads).toHaveLength(0)
+
+    await row.get('button').trigger('click')
+    await flushPromises()
+    const { json } = await downloadJournal(app, downloads)
+    expect(json).toMatchObject({ notes: [exportNote], highlights: [exportHighlight] })
+  })
+
+  it('exports a successfully loaded empty journal', async () => {
+    vi.mocked(api.notes).mockResolvedValue([])
+    vi.mocked(api.highlights).mockResolvedValue([])
+    const downloads = captureJournalDownloads()
+    const app = await startApp('/settings')
+
+    const { markdown, json } = await downloadJournal(app, downloads)
+    expect(markdown).toBe('')
+    expect(json).toMatchObject({ notes: [], highlights: [] })
+  })
+
+  it('waits for the active account’s responses when the previous account’s requests finish late', async () => {
+    const finishOldNotes = holdJournalRequest(api.notes, [exportNote])
+    const finishOldHighlights = holdJournalRequest(api.highlights, [exportHighlight])
+    const currentNote = { ...exportNote, id: 'current-note', title: 'Current account', body: 'Current account entry.' }
+    const currentHighlight = { key: 'WEB/Gen/1/3', color: 'blue' }
+    const finishCurrentNotes = holdJournalRequest(api.notes, [currentNote])
+    const finishCurrentHighlights = holdJournalRequest(api.highlights, [currentHighlight])
+    const downloads = captureJournalDownloads()
+    const app = await startApp('/settings')
+
+    useAuth().user = { ...user, id: 'current-reader' }
+    await flushPromises()
+    expect(api.notes).toHaveBeenCalledTimes(2)
+    expect(api.highlights).toHaveBeenCalledTimes(2)
+    finishCurrentNotes()
+    finishOldNotes()
+    finishOldHighlights()
+    await flushPromises()
+    await expectJournalExportLoading(app, downloads)
+
+    finishCurrentHighlights()
+    await flushPromises()
+    const { markdown, json } = await downloadJournal(app, downloads)
+    expect(markdown).toContain(currentNote.body)
+    expect(markdown).not.toContain(exportNote.body)
+    expect(json).toMatchObject({ notes: [currentNote], highlights: [currentHighlight] })
+  })
+
+  describe('after importing legacy browser data', () => {
+    const importedNote = {
+      ...exportNote, id: 'imported-note', title: 'Imported reflection', body: 'An entry from this browser.', updatedAt: 2
+    }
+    const importedHighlight: Highlight = { key: 'WEB/Gen/1/4', color: 'blue' }
+    const refreshedNotes = [importedNote, exportNote]
+    const refreshedHighlights = [exportHighlight, importedHighlight]
+    const importResult = { notesImported: 1, notesSkipped: 0, highlightsImported: 1, highlightsSkipped: 0 }
+
+    beforeEach(() => {
+      vi.mocked(db.legacyPersonalData).mockResolvedValue({ notes: [importedNote], highlights: [importedHighlight] })
+      vi.stubGlobal('confirm', vi.fn(() => true))
+      vi.spyOn(api, 'importPersonalData').mockResolvedValue(importResult)
+    })
+
+    afterEach(() => vi.unstubAllGlobals())
+
+    async function startImport(app: VueWrapper) {
+      getByRole(app.element as HTMLElement, 'button', { name: `Import into ${user.username}` }).click()
+      await flushPromises()
+      expect(api.importPersonalData).toHaveBeenCalledExactlyOnceWith([importedNote], [importedHighlight])
+    }
+
+    async function expectImportedDownload(app: VueWrapper, downloads: ReturnType<typeof captureJournalDownloads>) {
+      const { markdown, json } = await downloadJournal(app, downloads)
+      expect(markdown).toContain(exportNote.body)
+      expect(markdown).toContain(importedNote.body)
+      expect(json).toMatchObject({ notes: refreshedNotes, highlights: refreshedHighlights })
+    }
+
+    it('ignores a rejected startup highlights request after an import refresh succeeds', async () => {
+      const initialHighlights = deferred<Highlight[]>()
+      vi.mocked(api.highlights).mockReturnValueOnce(initialHighlights.promise).mockResolvedValue(refreshedHighlights)
+      const app = await startApp('/settings')
+      await startImport(app)
+      await flushPromises()
+      expect(useReader().highlightsLoaded).toBe(true)
+      initialHighlights.reject(new Error('Obsolete startup failure'))
+      await flushPromises()
+      expect(app.text()).not.toContain('Obsolete startup failure')
+      expect(app.text()).not.toContain('Highlights unavailable')
+      expect(exportRow(app).get('button').text()).toBe('Export')
+    })
+
+    it('waits through the import and ignores startup snapshots that predate it', async () => {
+      const finishInitialNotes = holdJournalRequest(api.notes, [exportNote])
+      const finishInitialHighlights = holdJournalRequest(api.highlights, [exportHighlight])
+      const finishRefreshNotes = holdJournalRequest(api.notes, refreshedNotes)
+      const finishRefreshHighlights = holdJournalRequest(api.highlights, refreshedHighlights)
+      const finishImport = holdJournalRequest(api.importPersonalData, importResult)
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+
+      await startImport(app)
+      finishImport()
+      await flushPromises()
+      expect(api.notes).toHaveBeenCalledTimes(2)
+      expect(api.highlights).toHaveBeenCalledTimes(2)
+
+      finishRefreshNotes()
+      finishInitialNotes()
+      finishInitialHighlights()
+      await flushPromises()
+      await expectJournalExportLoading(app, downloads)
+
+      finishRefreshHighlights()
+      await flushPromises()
+      await expectImportedDownload(app, downloads)
+    })
+
+    it.each(['notes', 'highlights'] as const)('requires a successful %s refresh before allowing a download', async (dataset) => {
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+      expect(exportRow(app).get('button').text()).toBe('Export')
+
+      const finishImport = holdJournalRequest(api.importPersonalData, importResult)
+      vi.mocked(api.notes).mockResolvedValue(refreshedNotes)
+      vi.mocked(api.highlights).mockResolvedValue(refreshedHighlights)
+      vi.mocked(api[dataset]).mockRejectedValueOnce(new Error('Refresh unavailable'))
+      const finishRetry = dataset === 'notes'
+        ? holdJournalRequest(api.notes, refreshedNotes)
+        : holdJournalRequest(api.highlights, refreshedHighlights)
+
+      await startImport(app)
+      await expectJournalExportLoading(app, downloads)
+      finishImport()
+      await flushPromises()
+
+      const row = exportRow(app)
+      expect(row.get('[role="alert"]').text()).toContain(`${dataset}: Refresh unavailable`)
+      const retry = row.get('button')
+      expect(retry.text()).toBe('Retry loading')
+      expect(downloads).toHaveLength(0)
+      await retry.trigger('click')
+      await expectJournalExportLoading(app, downloads)
+      expect(api[dataset]).toHaveBeenCalledTimes(3)
+      expect(api[dataset === 'notes' ? 'highlights' : 'notes']).toHaveBeenCalledTimes(2)
+
+      finishRetry()
+      await flushPromises()
+      await expectImportedDownload(app, downloads)
+    })
+
+    it('includes a newly saved note and respects a removed highlight when refresh snapshots arrive late', async () => {
+      const downloads = captureJournalDownloads()
+      const app = await startApp('/settings')
+      const finishRefreshNotes = holdJournalRequest(api.notes, refreshedNotes)
+      const finishRefreshHighlights = holdJournalRequest(api.highlights, refreshedHighlights)
+      const savedNote = { ...exportNote, id: 'new-note', title: 'New note', body: 'Saved during refresh.', updatedAt: 3 }
+      vi.spyOn(api, 'createNote').mockResolvedValue(savedNote)
+      const updateHighlights = vi.spyOn(api, 'updateHighlights').mockResolvedValue()
+
+      await startImport(app)
+      await useNotes().create(savedNote)
+      await useReader().toggleHighlightRange([2])
+      expect(updateHighlights).toHaveBeenCalledExactlyOnceWith([], [exportHighlight.key])
+      await expectJournalExportLoading(app, downloads)
+
+      finishRefreshNotes()
+      finishRefreshHighlights()
+      await flushPromises()
+      const { markdown, json } = await downloadJournal(app, downloads)
+      for (const note of [savedNote, ...refreshedNotes]) expect(markdown).toContain(note.body)
+      expect(json).toMatchObject({ notes: [savedNote, ...refreshedNotes], highlights: [importedHighlight] })
+    })
+  })
+})
 
 describe('startup failure isolation', () => {
   it('keeps a damaged journal draft warning visible across routed screens', async () => {
