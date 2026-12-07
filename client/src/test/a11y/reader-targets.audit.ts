@@ -45,7 +45,7 @@ for (const viewport of [{ width: 744, height: 1000 }, { width: 390, height: 844 
       const withHitAreas = await verseGeometry()
       const disableHitAreas = await page.addStyleTag({ content: '.vnum::before, .noteref::before, .verse-note-marker::before { display: none !important; }' })
       expect(await verseGeometry(), 'Enlarged hit areas must not change the text layout').toEqual(withHitAreas)
-      await disableHitAreas.evaluate(element => element.remove())
+      await disableHitAreas.evaluate(element => element.parentNode?.removeChild(element))
 
       const second = page.getByRole('button', { name: 'Select verse 2' })
       await second.tap()

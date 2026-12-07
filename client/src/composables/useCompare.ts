@@ -62,16 +62,17 @@ export function useCompare(opts: UseCompareOptions = {}) {
 
   // Verse-stepping bounds. Prev/next roll over between chapters within the current book and
   // stop (disable) at the book's first chapter / verse 1 and last chapter / last verse.
-  const verseNums = computed(() => (reader.data?.verses ?? []).map((v) => v.n))
+  const verseNums = computed(() => reader.loadedPassage?.verses.map((v) => v.n) ?? [])
   const focusIdx = computed(() => verseNums.value.indexOf(focus.value))
   // The far edge of the compared passage. Equals focusIdx for a single verse; for a range the
   // bounds have to read from the end you're travelling towards, or ›/‹ appear enabled (and step)
   // while the range still has verses left in that direction.
   const focusEndIdx = computed(() => verseNums.value.indexOf(focusEnd.value))
   const chapterCount = computed(() => reader.currentBook?.chapters ?? 1)
-  const atStart = computed(() => focusIdx.value <= 0 && reader.chapter <= 1)
+  const atStart = computed(() => !reader.loadedPassage || (focusIdx.value <= 0 && reader.chapter <= 1))
   const atEnd = computed(
-    () => focusEndIdx.value === verseNums.value.length - 1 && reader.chapter >= chapterCount.value
+    () => !reader.loadedPassage ||
+      (focusEndIdx.value === verseNums.value.length - 1 && reader.chapter >= chapterCount.value)
   )
 
   // "16" for a single verse, "16–17" for a range — used by both screens' compare headers.
@@ -175,6 +176,7 @@ export function useCompare(opts: UseCompareOptions = {}) {
   // single verse — stepping from the anchor would walk › back into the middle of a range the
   // user just selected, since the selection pins focus to its low end.
   async function stepVerse(delta: number) {
+    if (!reader.loadedPassage) return
     const nums = verseNums.value
     const target = (delta > 0 ? focusEndIdx.value : focusIdx.value) + delta
     if (target >= 0 && target < nums.length) {

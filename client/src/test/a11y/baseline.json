@@ -109,22 +109,6 @@
   },
   {
     "rule": "color-contrast",
-    "node": ".entry-dialog :is(#search-entry-title, .entry-text)",
-    "reason": "Entry title and body inherit black on Ink.",
-    "issue": "https://github.com/gobha-me/machaira/issues/321",
-    "screens": [
-      "search entry dialog"
-    ],
-    "themes": [
-      "ink"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
-    "rule": "color-contrast",
     "node": ".item .tagchip",
     "reason": "Journal tag badge has insufficient Ink contrast.",
     "issue": "https://github.com/gobha-me/machaira/issues/322",
