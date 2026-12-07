@@ -10,6 +10,7 @@ import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
 import { EmbeddingProviderService, requestEmbeddings, SemanticInputError } from '../src/semantic.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 type ServiceKind = 'chat' | 'embeddings'
 const serviceKinds: ServiceKind[] = ['chat', 'embeddings']
@@ -260,14 +261,7 @@ describe('authenticated local endpoint credential updates', () => {
         method: 'POST', url: '/api/auth/bootstrap',
         payload: { username: 'Owner', password: 'test owner password 208' }
       }))
-      const created = await app.inject({
-        method: 'POST', url: '/api/users', headers: { cookie: owner },
-        payload: { username: 'Reader', password: 'test reader password 208', role: 'member' }
-      })
-      assert.equal(created.statusCode, 201)
-      const reader = cookie(await app.inject({
-        method: 'POST', url: '/api/auth/login', payload: { username: 'Reader', password: 'test reader password 208' }
-      }))
+      const reader = await provisionMemberSession(app, owner)
       const url = kind === 'chat' ? '/api/ai/provider' : '/api/embeddings/provider'
       const originalConfig = { kind: 'local', baseUrl: first.baseUrl, model: 'model', apiKey: original }
       for (const session of [owner, reader]) {
