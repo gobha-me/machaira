@@ -2,17 +2,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
+import { within } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
+import JournalScreen from './JournalScreen.vue'
 import ReadScreen from './ReadScreen.vue'
 import readScreenSource from './ReadScreen.vue?raw'
 import { parseVerseMarkup } from '../../../server/src/text'
+import { lsvPoetryVerse } from '../../../server/test/fixtures/verse-markup'
 import { useLibrary } from '../stores/library'
 import { useReader } from '../stores/reader'
+import { useReadingPlan } from '../stores/readingPlan'
 import { useSettings } from '../stores/settings'
 import { useTtsProvider } from '../stores/ttsProvider'
 import { useUi } from '../stores/ui'
 import { useNotes } from '../stores/notes'
-import { api, ApiError } from '../services/api'
+import { api, ApiError, type BookEntry, type ChapterPayload } from '../services/api'
+import { readingPlanDb } from '../services/db'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 
 let wrapper: VueWrapper
@@ -123,6 +128,24 @@ it('applies default and customized typography to the rendered passage', async ()
 })
 
 describe('translation picker labels', () => {
+  it('marks only the active translation as current after a switch', async () => {
+    const reader = useReader()
+    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', description: 'World English Bible', installed: true })
+    vi.spyOn(api, 'books').mockResolvedValue(reader.books)
+    vi.spyOn(api, 'chapter').mockResolvedValue({ ...reader.data!, module: 'WEB' })
+
+    const control = wrapper.get('[aria-controls="reader-translation-picker"]')
+    const currentOptions = () => wrapper.findAll('#reader-translation-picker button[aria-current="true"]')
+      .map((option) => option.attributes('title')?.split(' — ')[0])
+    await control.trigger('click')
+    expect(currentOptions()).toEqual(['KJV'])
+
+    await wrapper.get('#reader-translation-picker button[title="WEB — World English Bible"]').trigger('click')
+    await flushPromises()
+    await control.trigger('click')
+    expect(currentOptions()).toEqual(['WEB'])
+  })
+
   it('shows a friendly label with missing metadata and still selects the original module ID', async () => {
     const module = { ...pathologicalModule, name: 'enggnv1599eb', description: '', abbreviation: '', installed: true }
     useLibrary().modules = [module]
@@ -137,6 +160,190 @@ describe('translation picker labels', () => {
     expect(option.text()).toBe('Geneva 1599')
     await option.trigger('click')
     expect(pick).toHaveBeenCalledExactlyOnceWith(module.name)
+  })
+})
+
+describe('chapter navigation', () => {
+  beforeEach(() => {
+    const reader = useReader()
+    reader.books[0].chapters = 2
+    const passage = reader.data!
+    vi.spyOn(api, 'chapter').mockImplementation(async (_module, _book, chapter) => ({ ...passage, chapter }))
+  })
+
+  function chapterTouch(
+    type: 'touchstart' | 'touchend' | 'touchcancel',
+    x: number,
+    y: number,
+    target = wrapper.get('[data-selection-text]').element
+  ) {
+    const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y })
+    target.dispatchEvent(new TouchEvent(type, {
+      bubbles: true,
+      touches: type === 'touchstart' ? [touch] : [],
+      changedTouches: [touch]
+    }))
+  }
+
+  it('places controls above and below the passage and disables the unavailable direction at both ends', async () => {
+    const controls = wrapper.findAll('nav[aria-label^="Chapter navigation"]')
+    const verse = wrapper.get('[data-selection-text]').element
+    expect(controls).toHaveLength(2)
+    const [top, bottom] = controls
+    expect(top.attributes('aria-label')).toBe('Chapter navigation above passage')
+    expect(bottom.attributes('aria-label')).toBe('Chapter navigation below passage')
+    expect(top.element.compareDocumentPosition(verse)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(bottom.element.compareDocumentPosition(verse)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
+
+    for (const nav of controls) {
+      expect(nav.get('button[aria-label="Previous chapter"]').element).toHaveProperty('disabled', true)
+      expect(nav.get('button[aria-label="Next chapter: John 2"]').element).toHaveProperty('disabled', false)
+    }
+    const scroller = wrapper.get<HTMLElement>('.body').element
+    scroller.scrollTop = 400
+    await top.get('button[aria-label="Next chapter: John 2"]').trigger('click')
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(1, 'KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 2')
+    expect(scroller.scrollTop).toBe(0)
+
+    for (const nav of controls) {
+      expect(nav.get('button[aria-label="Previous chapter: John 1"]').element).toHaveProperty('disabled', false)
+      expect(nav.get('button[aria-label="Next chapter"]').element).toHaveProperty('disabled', true)
+    }
+    await bottom.get('button[aria-label="Previous chapter: John 1"]').trigger('click')
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(2, 'KJV', 'John', 1)
+    expect(api.chapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('h1').text()).toBe('John 1')
+  })
+
+  it('keeps the reading position on a failed chapter load and lets the reader retry', async () => {
+    vi.mocked(api.chapter).mockRejectedValueOnce(new ApiError(503, { error: 'Temporarily unavailable' }))
+    const scroller = wrapper.get<HTMLElement>('.body').element
+    const next = wrapper.findAll('nav[aria-label^="Chapter navigation"]')[1]
+      .get('button[aria-label="Next chapter: John 2"]')
+    const verse = wrapper.get('[data-selection-text]').text()
+    scroller.scrollTop = 400
+
+    await next.trigger('click')
+    await flushPromises()
+
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 1')
+    expect(wrapper.get('[data-selection-text]').text()).toBe(verse)
+    expect(scroller.scrollTop).toBe(400)
+    expect(next.element).toHaveProperty('disabled', false)
+
+    await next.trigger('click')
+    await flushPromises()
+
+    expect(api.chapter).toHaveBeenNthCalledWith(2, 'KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 2')
+    expect(scroller.scrollTop).toBe(0)
+  })
+
+  it('turns left swipes into next chapters and right swipes into previous chapters', async () => {
+    chapterTouch('touchstart', 100, 100)
+    chapterTouch('touchend', 220, 110)
+    await flushPromises()
+    expect(api.chapter).not.toHaveBeenCalled()
+
+    chapterTouch('touchstart', 220, 100)
+    chapterTouch('touchend', 100, 110)
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(1, 'KJV', 'John', 2)
+    expect(wrapper.get('h1').text()).toBe('John 2')
+
+    chapterTouch('touchstart', 220, 100)
+    chapterTouch('touchend', 100, 110)
+    await flushPromises()
+    expect(api.chapter).toHaveBeenCalledTimes(1)
+
+    chapterTouch('touchstart', 100, 100)
+    chapterTouch('touchend', 220, 110)
+    await flushPromises()
+    expect(api.chapter).toHaveBeenNthCalledWith(2, 'KJV', 'John', 1)
+    expect(api.chapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('h1').text()).toBe('John 1')
+  })
+
+  it.each([
+    { gesture: 'a short drag', x: 190, y: 105, cancel: false },
+    { gesture: 'a mostly vertical drag', x: 120, y: 280, cancel: false },
+    { gesture: 'a cancelled swipe', x: 100, y: 110, cancel: true }
+  ])('keeps the current chapter after $gesture', async ({ x, y, cancel }) => {
+    chapterTouch('touchstart', 220, 100)
+    if (cancel) chapterTouch('touchcancel', x, y)
+    chapterTouch('touchend', x, y)
+    await flushPromises()
+    expect(api.chapter).not.toHaveBeenCalled()
+    expect(wrapper.get('h1').text()).toBe('John 1')
+  })
+
+  it('keeps the current chapter when a swipe-like drag selects verse text', async () => {
+    const text = firstText(wrapper.get('[data-selection-text]').element)
+    chapterTouch('touchstart', 220, 100)
+    await selectText(text, 0, text, 6)
+    expect(window.getSelection()?.toString()).toBe('In the')
+    chapterTouch('touchend', 100, 110)
+    await flushPromises()
+    expect(api.chapter).not.toHaveBeenCalled()
+    expect(window.getSelection()?.toString()).toBe('In the')
+  })
+
+  it('keeps the selected verse when a verse-number long press ends with horizontal movement', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const number = wrapper.get('button[aria-label="Select verse 1"]')
+    const pointer = { pointerType: 'touch', pointerId: 1 }
+    await number.trigger('pointerdown', { ...pointer, clientX: 220, clientY: 100 })
+    chapterTouch('touchstart', 220, 100, number.element)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(document.querySelector('.passage-actions')).not.toBeNull()
+    expect(useReader().selectedVerses).toEqual([1])
+
+    await number.trigger('pointermove', { ...pointer, clientX: 100, clientY: 110 })
+    await number.trigger('pointerup', { ...pointer, clientX: 100, clientY: 110 })
+    chapterTouch('touchend', 100, 110, number.element)
+    await flushPromises()
+
+    expect(api.chapter).not.toHaveBeenCalled()
+    expect(wrapper.get('h1').text()).toBe('John 1')
+    expect(useReader().selectedVerses).toEqual([1])
+  })
+})
+
+describe('Read Compare', () => {
+  it('uses the active translation first and shows the target reference', async () => {
+    const reader = useReader()
+    reader.book = 'Ps'
+    reader.chapter = 51
+    reader.books = [{ code: 'Ps', name: 'Psalms', chapters: 150, section: 'ot' }]
+    reader.data = { ...reader.data!, book: 'Ps', bookName: 'Psalms', chapter: 51 }
+    useLibrary().modules.unshift({ ...pathologicalModule, name: 'RusSynodal', installed: true })
+    useSettings().compareModuleNames = ['RusSynodal']
+    const compare = vi.spyOn(api, 'compare').mockResolvedValue({
+      bookName: 'Psalms',
+      translations: [
+        { module: 'KJV', hasStrongs: false, license: '', status: 'same', verses: [{ n: 1, chapter: 51, text: 'Source verse' }] },
+        {
+          module: 'RusSynodal', hasStrongs: false, license: '', status: 'mapped',
+          passages: [{ book: 'Ps', chapter: 50, verseStart: 3, verseEnd: 3 }],
+          verses: [{ n: 3, chapter: 50, text: 'Corresponding verse' }]
+        }
+      ]
+    })
+    await flushPromises()
+    await wrapper.get('button.vnum').trigger('contextmenu')
+    const menu = document.querySelector<HTMLElement>('[aria-label="Passage actions"]')!
+    const action = [...menu.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Compare')!
+    action.click()
+    await flushPromises()
+
+    expect(compare).toHaveBeenCalledExactlyOnceWith('Ps', 51, 1, 1, ['KJV', 'RusSynodal'])
+    const target = wrapper.get('.cp-row [title="RusSynodal"]')
+    expect(target.text()).toContain('50:3')
+    expect(target.element.closest('.cp-row')?.textContent).toContain('Corresponding verse')
   })
 })
 
@@ -306,7 +513,9 @@ describe('word and phrase selection actions', () => {
     expect(reader.selectedVerses).toEqual([])
     await wrapper.findAll('.verse')[0].trigger('click', { detail: 1 })
     expect(reader.selectedVerses).toEqual([1])
-    expect(wrapper.findAll('.verse')[1].attributes('style')).toContain('opacity: 0.7')
+    const verseOpacities = () => wrapper.findAll('.verse')
+      .map((verse) => Number((verse.element as HTMLElement).style.opacity || 1))
+    expect(verseOpacities()).toEqual([1, 1])
     const shiftDown = new MouseEvent('mousedown', { shiftKey: true, bubbles: true, cancelable: true })
     prose[1].element.dispatchEvent(shiftDown)
     expect(shiftDown.defaultPrevented).toBe(false)
@@ -314,7 +523,7 @@ describe('word and phrase selection actions', () => {
     expect(reader.selectedVerses).toEqual([1])
     await wrapper.findAll('.verse')[1].trigger('click', { shiftKey: true, detail: 1 })
     expect(reader.selectedVerses).toEqual([1, 2])
-    expect(wrapper.findAll('.verse').every((verse) => verse.attributes('style')?.includes('opacity: 1'))).toBe(true)
+    expect(verseOpacities()).toEqual([1, 1])
   })
 
   it('searches partial text across verses without changing the verse selection or blocking native copy', async () => {
@@ -564,7 +773,169 @@ describe('reader keyboard accessibility', () => {
   })
 })
 
+describe('verse selection actions in Passage tools', () => {
+  function passageTools() {
+    return within(wrapper.get('aside[aria-label="Passage tools"]').element as HTMLElement)
+  }
+
+  async function selectRange() {
+    await wrapper.get('[aria-label="Select verse 1"]').trigger('click')
+    await wrapper.get('[aria-label="Select verse 2"]').trigger('click', { shiftKey: true })
+    return within(passageTools().getByRole('group', { name: 'Actions for John 1:1–2' }))
+  }
+
+  it('saves a note from the selected verse and displays its text and reference in Journal', async () => {
+    const reference = 'John 1:2 · KJV'
+    const body = 'A note from the reader'
+    const create = vi.spyOn(api, 'createNote').mockImplementation(async (seed) => ({
+      id: 'verse-note', title: '', body: '', tags: [], refs: [], createdAt: 1, updatedAt: 1, ...seed
+    }))
+    vi.spyOn(api, 'books').mockResolvedValue(useReader().books)
+    const go = vi.spyOn(useUi(), 'go')
+    const rail = wrapper.get('aside[aria-label="Passage tools"]')
+    expect(passageTools().queryByRole('group', { name: /^Actions for / })).toBeNull()
+
+    await wrapper.get('[aria-label="Select verse 2"]').trigger('click')
+    await flushPromises()
+    expect(rail.classes()).toContain('open')
+    const actions = within(passageTools().getByRole('group', { name: 'Actions for John 1:2' }))
+    actions.getByRole('button', { name: 'Note' }).click()
+    await flushPromises()
+    expect(wrapper.get('.note-anchor').text()).toBe(reference)
+    await wrapper.get('[aria-label="Note body"]').setValue(body)
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+
+    expect(create).toHaveBeenCalledExactlyOnceWith({ title: reference, body, tags: [], refs: [reference] })
+    const confirmation = within(wrapper.get('.inline-confirmation').element as HTMLElement)
+    confirmation.getByRole('link', { name: 'Open in Journal' }).click()
+    expect(go).toHaveBeenCalledExactlyOnceWith('journal')
+
+    const journal = mount(JournalScreen, { global: { plugins: [getActivePinia()!] } })
+    try {
+      await flushPromises()
+      expect(journal.get('button.item[aria-pressed="true"]').text()).toContain(reference)
+      expect(journal.get('[aria-label="Note Markdown"]').element).toHaveProperty('value', body)
+      expect(journal.get('.refchip').text()).toContain(reference)
+    } finally {
+      journal.unmount()
+    }
+  })
+
+  it('removes the Note action when the keyboard clears a selection and offers it for the next verse', async () => {
+    const user = userEvent.setup()
+    const rail = passageTools()
+    const first = wrapper.get<HTMLButtonElement>('[aria-label="Select verse 1"]').element
+    first.focus()
+    await user.keyboard('{Enter}')
+    const firstActions = within(rail.getByRole('group', { name: 'Actions for John 1:1' }))
+    expect(firstActions.getByRole('button', { name: 'Note' })).toBeDefined()
+
+    await user.keyboard(' ')
+    expect(rail.queryByRole('group', { name: /^Actions for / })).toBeNull()
+
+    const second = wrapper.get<HTMLButtonElement>('[aria-label="Select verse 2"]').element
+    second.focus()
+    await user.keyboard('{Enter}')
+    const secondActions = within(rail.getByRole('group', { name: 'Actions for John 1:2' }))
+    secondActions.getByRole('button', { name: 'Note' }).focus()
+    await user.keyboard('{Enter}')
+    expect(wrapper.get('.note-anchor').text()).toBe('John 1:2 · KJV')
+    expect(document.activeElement).toBe(wrapper.get('[aria-label="Note body"]').element)
+  })
+
+  it('retries a failed range note against the original verses after the selection changes', async () => {
+    const reference = 'John 1:1–2 · KJV'
+    const body = 'Notes on the opening verses'
+    const create = vi.spyOn(api, 'createNote')
+      .mockRejectedValueOnce(new Error('Note service unavailable'))
+      .mockImplementationOnce(async (seed) => ({
+        id: 'range-note', title: '', body: '', tags: [], refs: [], createdAt: 1, updatedAt: 1, ...seed
+      }))
+
+    await wrapper.get('[aria-label="Select verse 2"]').trigger('click')
+    await wrapper.get('[aria-label="Select verse 1"]').trigger('click', { shiftKey: true })
+    const actions = within(passageTools().getByRole('group', { name: 'Actions for John 1:1–2' }))
+    actions.getByRole('button', { name: 'Note' }).click()
+    await flushPromises()
+    expect(wrapper.get('.note-anchor').text()).toBe(reference)
+    await wrapper.get('[aria-label="Note body"]').setValue(body)
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+
+    const payload = { title: reference, body, tags: [], refs: [reference] }
+    expect(create).toHaveBeenCalledExactlyOnceWith(payload)
+    expect(wrapper.get('.note-composer [role="alert"]').text()).toContain('Note service unavailable')
+    expect(wrapper.find('.inline-confirmation').exists()).toBe(false)
+    expect(useNotes().list).toHaveLength(0)
+
+    await wrapper.get('[aria-label="Select verse 1"]').trigger('click')
+    expect(passageTools().getByRole('group', { name: 'Actions for John 1:1' })).toBeDefined()
+    expect(wrapper.get('.note-anchor').text()).toBe(reference)
+    expect(wrapper.get('[aria-label="Note body"]').element).toHaveProperty('value', body)
+    expect(wrapper.get('button.note-save').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenLastCalledWith(payload)
+    expect(useNotes().list).toMatchObject([{ id: 'range-note', body, refs: [reference] }])
+    expect(wrapper.get('.inline-confirmation').text()).toContain(reference)
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+  })
+
+  it('highlights and unhighlights both verses in a selected range from the rail', async () => {
+    const update = vi.spyOn(api, 'updateHighlights').mockResolvedValue()
+    const actions = await selectRange()
+
+    actions.getByRole('button', { name: 'Highlight' }).click()
+    await flushPromises()
+    expect(update).toHaveBeenNthCalledWith(1, [
+      { key: 'KJV/John/1/1', color: expect.any(String) },
+      { key: 'KJV/John/1/2', color: expect.any(String) }
+    ], [])
+
+    actions.getByRole('button', { name: 'Unhighlight' }).click()
+    await flushPromises()
+    expect(update).toHaveBeenNthCalledWith(2, [], ['KJV/John/1/1', 'KJV/John/1/2'])
+    expect(actions.queryByRole('button', { name: 'Highlight' })).not.toBeNull()
+  })
+
+  it('returns the tools rail to the top and compares the full selected range', async () => {
+    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', installed: true })
+    const compare = vi.spyOn(api, 'compare').mockResolvedValue({
+      bookName: 'John',
+      translations: [{
+        module: 'WEB', hasStrongs: false, license: '',
+        verses: [{ n: 1, text: 'First comparison verse' }, { n: 2, text: 'Second comparison verse' }]
+      }]
+    })
+    const actions = await selectRange()
+    const cards = wrapper.get<HTMLElement>('.rail-cards').element
+    cards.scrollTop = 160
+    expect(cards.scrollTop).toBe(160)
+
+    expect(compare).not.toHaveBeenCalled()
+    actions.getByRole('button', { name: 'Compare' }).click()
+    await flushPromises()
+
+    expect(cards.scrollTop).toBe(0)
+    expect(compare).toHaveBeenCalledExactlyOnceWith('John', 1, 1, 2, ['KJV', 'WEB'])
+    const rail = passageTools()
+    expect(rail.getByText('Compare · John 1:1–2')).toBeDefined()
+    expect(rail.getByText('First comparison verse')).toBeDefined()
+    expect(rail.getByText('Second comparison verse')).toBeDefined()
+  })
+})
+
 describe('read-aloud listening bar', () => {
+  function passageWithText(module: string, book: BookEntry, chapter: number, text: string): ChapterPayload {
+    return {
+      module, book: book.code, bookName: book.name, chapter,
+      verses: [{ n: 1, text, notes: [], crossReferences: [], segments: [{ kind: 'text', text }] }]
+    }
+  }
+
   function observeVerseBackgrounds() {
     // happy-dom drops color-mix values; observe the style assigned by Vue.
     const backgrounds = wrapper.findAll('.verse').map((verse) =>
@@ -672,8 +1043,8 @@ describe('read-aloud listening bar', () => {
     load = vi.fn()
   }
 
-  async function configureLocalAudio() {
-    vi.stubGlobal('Audio', ListeningAudio)
+  async function configureLocalAudio(AudioClass = ListeningAudio) {
+    vi.stubGlobal('Audio', AudioClass)
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:read-aloud-test')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     useTtsProvider().config = {
@@ -687,6 +1058,106 @@ describe('read-aloud listening bar', () => {
     }
     await flushPromises()
   }
+
+  it.each(['success', 'failure'])('hides the old translation and blocks Listen during book discovery (%s)', async (outcome) => {
+    const reader = useReader()
+    const book = reader.books[0]!
+    let resolveBooks!: (books: BookEntry[]) => void
+    let rejectBooks!: (error: Error) => void
+    const pendingBooks = new Promise<BookEntry[]>((resolve, reject) => {
+      resolveBooks = resolve
+      rejectBooks = reject
+    })
+    const books = vi.spyOn(api, 'books').mockReturnValue(pendingBooks)
+    const chapter = vi.spyOn(api, 'chapter').mockResolvedValue(passageWithText('WEB', book, 1, 'New translation text'))
+    const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio']))
+    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', abbreviation: 'WEB', installed: true })
+    await configureLocalAudio()
+
+    const listen = wrapper.get<HTMLButtonElement>('button.listen')
+    expect(listen.element.disabled).toBe(false)
+    expect(wrapper.get('.reading').text()).toContain('In the beginning was the Word')
+    const picker = wrapper.get('[aria-controls="reader-translation-picker"]')
+    await picker.trigger('click')
+    await wrapper.get('#reader-translation-picker button[title^="WEB —"]').trigger('click')
+
+    expect(books).toHaveBeenCalledExactlyOnceWith('WEB')
+    expect(chapter).not.toHaveBeenCalled()
+    expect(picker.attributes('aria-label')).toContain('WEB,')
+    expect(wrapper.get('.reading .loading').text()).toBe('Loading…')
+    expect(listen.element.disabled).toBe(true)
+    await listen.trigger('click')
+    expect(speech).not.toHaveBeenCalled()
+
+    if (outcome === 'failure') {
+      rejectBooks(new Error('WEB book list unavailable'))
+      await flushPromises()
+      expect(wrapper.get('.reading [role="alert"]').text()).toBe('WEB book list unavailable')
+      expect(wrapper.find('.reading [data-selection-text]').exists()).toBe(false)
+      expect(listen.element.disabled).toBe(true)
+      await listen.trigger('click')
+      expect(speech).not.toHaveBeenCalled()
+    } else {
+      resolveBooks([book])
+      await flushPromises()
+      expect(chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'John', 1)
+      expect(wrapper.get('.reading .meta').text()).toContain('WEB')
+      expect(wrapper.get('.reading [data-selection-text]').text()).toBe('New translation text')
+      expect(listen.element.disabled).toBe(false)
+    }
+  })
+
+  it('waits for Open today before playing and credits the chapter when its audio finishes', async () => {
+    const reader = useReader()
+    const book: BookEntry = { code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }
+    reader.$patch({ books: [book], book: book.code, chapter: 2, data: passageWithText('KJV', book, 2, 'Genesis two text') })
+    const plan = useReadingPlan()
+    plan.enabled = true
+    vi.spyOn(plan, 'persist').mockImplementation(() => {})
+    let resolveChapter!: (passage: ChapterPayload) => void
+    const pendingChapter = new Promise<ChapterPayload>((resolve) => { resolveChapter = resolve })
+    const chapter = vi.spyOn(api, 'chapter').mockReturnValue(pendingChapter)
+    const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    const audios: ListeningAudio[] = []
+    await configureLocalAudio()
+    vi.stubGlobal('Audio', class extends ListeningAudio {
+      constructor() {
+        super()
+        audios.push(this)
+      }
+    })
+
+    const listen = wrapper.get<HTMLButtonElement>('button.listen')
+    expect(listen.element.disabled).toBe(false)
+    expect(wrapper.get('.reading [data-selection-text]').text()).toBe('Genesis two text')
+    await wrapper.get('[aria-controls="passage-tools"]').trigger('click')
+    await wrapper.get('button.plan-open').trigger('click')
+
+    expect(chapter).toHaveBeenCalledExactlyOnceWith('KJV', 'Gen', 1)
+    expect(wrapper.get('[aria-controls="reader-book-picker"]').text()).toContain('Genesis 1')
+    expect(wrapper.find('.reading [data-selection-text]').exists()).toBe(false)
+    expect(listen.element.disabled).toBe(true)
+    await listen.trigger('click')
+    expect(speech).not.toHaveBeenCalled()
+    expect(plan.chaptersRead).toBe(0)
+
+    resolveChapter(passageWithText('KJV', book, 1, 'Genesis one text'))
+    await flushPromises()
+    expect(wrapper.get('.reading [data-selection-text]').text()).toBe('Genesis one text')
+    expect(listen.element.disabled).toBe(false)
+    await listen.trigger('click')
+    await flushPromises()
+    expect(speech.mock.calls.map(([, spoken]) => spoken)).toEqual(['Genesis one text'])
+    expect(plan.chaptersRead).toBe(0)
+
+    expect(audios[0]?.onended).toBeTypeOf('function')
+    audios[0]!.onended?.()
+    await flushPromises()
+    expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
+    expect(plan.isChapterRead('Gen', 1)).toBe(true)
+    expect(plan.isChapterRead('Gen', 2)).toBe(false)
+    expect(plan.chaptersRead).toBe(1)
+  })
 
   it('keeps Close usable while preparing and cancels pending audio', async () => {
     const signals: AbortSignal[] = []
@@ -704,6 +1175,25 @@ describe('read-aloud listening bar', () => {
     expect(wrapper.find('.listenbar').exists()).toBe(false)
     expect(signals.length).toBeGreaterThan(0)
     expect(signals.every((signal) => signal.aborted)).toBe(true)
+  })
+
+  it('shows a static, text-labelled indicator while preparing audio in reduced motion', async () => {
+    await configureLocalAudio()
+    vi.spyOn(api, 'ttsSpeech').mockImplementation(() => new Promise<Blob>(() => {}))
+    useSettings().setReduceMotion('on')
+    await wrapper.get('button.listen').trigger('click')
+
+    const control = wrapper.get('button.play')
+    expect(control.attributes('aria-label')).toBe('Preparing audio')
+    expect(control.attributes('aria-busy')).toBe('true')
+    expect(control.get('.listen-spinner').classes()).toContain('static')
+    expect(control.text()).toBe('Preparing audio…')
+
+    useSettings().setReduceMotion('off')
+    await flushPromises()
+    expect(control.get('.listen-spinner').classes()).not.toContain('static')
+    expect(control.text()).toBe('')
+    await wrapper.get('[aria-label="Close read-aloud"]').trigger('click')
   })
 
   it('moves the verse highlight with audio and stops at chapter end', async () => {
@@ -728,6 +1218,58 @@ describe('read-aloud listening bar', () => {
     expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
     expect(wrapper.get('button.play').attributes('aria-label')).toBe('Replay chapter')
     expect(audios[0]!.play).toHaveBeenCalledTimes(3) // unlock and two verses
+  })
+
+  it('keeps selection, saved highlight, and read-aloud markers on the same verse', async () => {
+    await configureLocalAudio()
+    vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    const reader = useReader()
+    reader.highlights = { 'KJV/John/1/1': '#ffcc00' }
+    await wrapper.get('.verse[data-verse="1"] .vnum').trigger('click')
+    const first = wrapper.get('.verse[data-verse="1"]')
+    const second = wrapper.get('.verse[data-verse="2"]')
+    expect(first.classes()).toEqual(expect.arrayContaining(['is-highlighted', 'is-selected']))
+    expect(first.classes()).not.toContain('is-reading')
+
+    await wrapper.get('button.listen').trigger('click')
+    await flushPromises()
+    expect(first.classes()).toEqual(expect.arrayContaining(['is-highlighted', 'is-selected', 'is-reading']))
+    expect(second.classes()).toEqual(['verse'])
+
+    useSettings().followAlong = false
+    await flushPromises()
+    expect(first.classes()).toEqual(expect.arrayContaining(['is-highlighted', 'is-selected']))
+    expect(first.classes()).not.toContain('is-reading')
+  })
+
+  it.each([
+    { book: 'John', bookName: 'John', expectedChapters: 1 },
+    { book: 'Tob', bookName: 'Tobit', expectedChapters: 0 }
+  ])('finishes read-aloud for $bookName and records $expectedChapters plan chapters', async ({ book, bookName, expectedChapters }) => {
+    const reader = useReader()
+    reader.book = book
+    reader.data = {
+      ...reader.data!, book, bookName,
+      verses: [{ n: 1, text: 'A test verse.', notes: [], crossReferences: [], segments: [] }]
+    }
+    const plan = useReadingPlan()
+    plan.enabled = true
+    vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
+    vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    const audios: ListeningAudio[] = []
+    await configureLocalAudio(class extends ListeningAudio {
+      constructor() { super(); audios.push(this) }
+    })
+
+    await wrapper.get('button.listen').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('button.play').attributes('aria-label')).toBe('Pause read-aloud')
+    expect(plan.chaptersRead).toBe(0)
+    audios[0]!.onended?.()
+    await flushPromises()
+
+    expect(wrapper.get('.listen-sub').text()).toBe('Chapter complete')
+    expect(plan.chaptersRead).toBe(expectedChapters)
   })
 
   it('shows chapter counts and a spinner before audio, then timeout and Retry, then pause after playback starts', async () => {
@@ -779,6 +1321,24 @@ describe('read-aloud listening bar', () => {
 })
 
 describe('reader verse spacing', () => {
+  it('renders the LSV Psalm 23 poetry marker as a line break between the two lines', async () => {
+    const reader = useReader()
+    reader.moduleName = 'LSV'
+    reader.book = 'Ps'
+    reader.chapter = 23
+    reader.data = {
+      module: 'LSV', book: 'Ps', bookName: 'Psalms', chapter: 23,
+      verses: [{ n: 2, ...parseVerseMarkup(lsvPoetryVerse.markup, 'LSV') }]
+    }
+    await flushPromises()
+
+    const prose = wrapper.get('[data-verse="2"] [data-selection-text]').element.cloneNode(true) as HTMLElement
+    const breaks = prose.querySelectorAll('br')
+    expect(breaks).toHaveLength(1)
+    breaks[0]!.replaceWith('\n')
+    expect(prose.textContent).toBe(lsvPoetryVerse.lines.join('\n'))
+  })
+
   it.each([
     [true, true], [true, false], [false, true], [false, false]
   ])('preserves quotes and brackets with Strong’s=%s and footnotes=%s', async (strongs, footnotes) => {

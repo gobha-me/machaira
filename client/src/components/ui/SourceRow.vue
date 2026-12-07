@@ -6,6 +6,7 @@ const emit = defineEmits<{
   (event: 'install', module: ModuleInfo): void
   (event: 'uninstall', name: string): void
   (event: 'details', module: ModuleInfo): void
+  (event: 'read', name: string): void
 }>()
 
 function kindLabel(module: ModuleInfo): string {
@@ -66,15 +67,24 @@ function kindLabel(module: ModuleInfo): string {
         </div>
         <span>Installing {{ progress }}%</span>
       </template>
-      <button
-        v-else-if="module.installed && canRemove"
-        class="secondary"
-        :aria-disabled="!!removing"
-        :aria-busy="!!removing"
-        @click="!removing && emit('uninstall', module.name)"
-      >
-        Remove
-      </button>
+      <template v-else-if="module.installed">
+        <button
+          v-if="module.kind === 'general-book'"
+          class="primary"
+          @click="emit('read', module.name)"
+        >
+          Read
+        </button>
+        <button
+          v-if="canRemove"
+          class="secondary"
+          :aria-disabled="!!removing"
+          :aria-busy="!!removing"
+          @click="!removing && emit('uninstall', module.name)"
+        >
+          Remove
+        </button>
+      </template>
       <button
         v-else-if="!module.installed"
         class="primary"

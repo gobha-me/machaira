@@ -4,6 +4,7 @@ import {
   chapterKey,
   chaptersThroughDay,
   daySlice,
+  isPlanChapterKey,
   PLAN_DAYS,
   rangeLabel,
   TOTAL_CHAPTERS,
@@ -69,13 +70,17 @@ export const useReadingPlan = defineStore('readingPlan', {
       return today.find((r) => !state.completed.has(chapterKey(r.book, r.chapter))) ?? today[0] ?? null
     },
     chaptersRead(state): number {
-      return state.completed.size
+      let count = 0
+      for (const key of state.completed) {
+        if (isPlanChapterKey(key)) count++
+      }
+      return count
     },
     totalChapters(): number {
       return TOTAL_CHAPTERS
     },
-    percent(state): number {
-      return Math.round((state.completed.size / TOTAL_CHAPTERS) * 100)
+    percent(): number {
+      return Math.round((this.chaptersRead / TOTAL_CHAPTERS) * 100)
     },
     // Chapters the reader "should" have finished by the end of today.
     expectedChapters(): number {
@@ -91,8 +96,10 @@ export const useReadingPlan = defineStore('readingPlan', {
       return this.todayReadings.every((r) => r.read)
     },
     isChapterRead(state) {
-      return (book: string, chapter: number): boolean =>
-        state.completed.has(chapterKey(book, chapter))
+      return (book: string, chapter: number): boolean => {
+        const key = chapterKey(book, chapter)
+        return isPlanChapterKey(key) && state.completed.has(key)
+      }
     },
     isDayComplete(state) {
       return (day: number): boolean =>
@@ -141,7 +148,7 @@ export const useReadingPlan = defineStore('readingPlan', {
       if (rec) {
         this.enabled = rec.enabled
         this.startDate = rec.startDate
-        this.completed = new Set(rec.completed)
+        this.completed = new Set(rec.completed.filter(isPlanChapterKey))
       }
       this.loaded = true
     },
@@ -150,7 +157,7 @@ export const useReadingPlan = defineStore('readingPlan', {
         id: 'plan',
         enabled: this.enabled,
         startDate: this.startDate,
-        completed: [...this.completed]
+        completed: [...this.completed].filter(isPlanChapterKey)
       })
     },
     setEnabled(v: boolean): void {
@@ -162,14 +169,19 @@ export const useReadingPlan = defineStore('readingPlan', {
       this.setEnabled(!this.enabled)
     },
     markChapterRead(book: string, chapter: number): void {
+      const key = chapterKey(book, chapter)
+      if (!isPlanChapterKey(key)) return
+      if (this.completed.has(key)) return
       const next = new Set(this.completed)
-      next.add(chapterKey(book, chapter))
+      next.add(key)
       this.completed = next
       this.persist()
     },
     unmarkChapterRead(book: string, chapter: number): void {
+      const key = chapterKey(book, chapter)
+      if (!this.completed.has(key)) return
       const next = new Set(this.completed)
-      next.delete(chapterKey(book, chapter))
+      next.delete(key)
       this.completed = next
       this.persist()
     },

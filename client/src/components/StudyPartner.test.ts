@@ -40,6 +40,33 @@ describe('StudyPartner', () => {
     })
   })
 
+  it('announces streaming with a static status when motion is reduced', async () => {
+    useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
+    const chats = useChatConversations()
+    chats.activeId = 'first'
+    chats.current = {
+      id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
+      messages: [message('answer', 'assistant', 'Partial response', null, 'streaming')]
+    }
+    const settings = useSettings()
+    settings.setReduceMotion('on')
+    const wrapper = mount(StudyPartner, {
+      props: { passage: { reference: 'John 1:1', module: 'WEB', content: 'The Word' } },
+      global: { plugins: [pinia], stubs: { VoiceInputButton: true } }
+    })
+    try {
+      expect(wrapper.get('.stream-status[role="status"]').text()).toBe('Writing…')
+      expect(wrapper.find('.stream-cursor').exists()).toBe(false)
+
+      settings.setReduceMotion('off')
+      await flushPromises()
+      expect(wrapper.find('.stream-status').exists()).toBe(false)
+      expect(wrapper.find('.stream-cursor').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   describe('scroll pinning', () => {
     let resized: () => void
     const disconnect = vi.fn()
