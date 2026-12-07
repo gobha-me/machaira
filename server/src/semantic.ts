@@ -1173,20 +1173,34 @@ export class SemanticIndexService {
     if (this.buildingRun(userId)) throw new SemanticStateError('The semantic index is building; wait until it is ready')
     const credentials = this.providers.credentials(userId)
     const installed = await this.eligibleModules(userId)
-    const active = this.activeRun(userId)
-    if (!active) throw new SemanticStateError('Build the semantic index in Settings first')
+    const original = this.activeRun(userId)
+    if (!original) throw new SemanticStateError('Build the semantic index in Settings first')
     if (
-      active.provider_signature !== providerSignature(credentials.config)
-      || active.module_signature !== moduleSignature(installed)
+      original.provider_signature !== providerSignature(credentials.config)
+      || original.module_signature !== moduleSignature(installed)
     ) throw new SemanticStateError('The semantic index is stale; rebuild it in Settings')
 
-    if (active.dimension === null && active.chunk_count === 0) return []
-    if (active.dimension === null) throw new SemanticStateError('Build the semantic index in Settings first')
+    if (original.dimension === null && original.chunk_count === 0) return []
+    if (original.dimension === null) throw new SemanticStateError('Build the semantic index in Settings first')
 
     const installedNames = new Set(installed.filter((module) => scopeIncludesKind(scope, module.kind)).map((module) => module.name))
     const modules = [...new Set(requested)].filter((module) => installedNames.has(module))
     if (modules.length === 0) return []
     const [vector] = await requestEmbeddings(credentials, [query], signal)
+
+    // A rebuild may have promoted a new run and removed the original vectors while
+    // the provider was computing the query. Refresh compatibility and select the
+    // active run after the last await; ranking below is synchronous.
+    const currentModules = await this.eligibleModules(userId)
+    const currentProvider = this.providers.get(userId)
+    const active = this.activeRun(userId)
+    if (!active || !currentProvider ||
+      providerSignature(currentProvider) !== original.provider_signature ||
+      moduleSignature(currentModules) !== original.module_signature ||
+      active.provider_signature !== original.provider_signature ||
+      active.module_signature !== original.module_signature
+    ) throw new SemanticStateError('The semantic index or its configuration changed during search; try again')
+    if (active.dimension === null && active.chunk_count === 0) return []
     if (vector.length !== active.dimension) {
       throw new SemanticStateError('The provider embedding dimension changed; rebuild the index')
     }

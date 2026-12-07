@@ -237,9 +237,9 @@ describe('embedding response validation', () => {
     assert.equal(vectors.all().length, 4)
   })
 })
-async function waitForTerminal(index: SemanticIndexService) {
+async function waitForTerminal(index: SemanticIndexService, userId = 'user-1') {
   for (let attempt = 0; attempt < 5000; attempt += 1) {
-    const status = await index.status('user-1')
+    const status = await index.status(userId)
     if (status.state !== 'building') {
       return status
     }
@@ -248,9 +248,9 @@ async function waitForTerminal(index: SemanticIndexService) {
   assert.fail('background job did not reach terminal state')
 }
 
-async function rebuild(index: SemanticIndexService) {
-  assert.equal((await index.rebuild('user-1')).state, 'building')
-  return waitForTerminal(index)
+async function rebuild(index: SemanticIndexService, userId = 'user-1') {
+  assert.equal((await index.rebuild(userId)).state, 'building')
+  return waitForTerminal(index, userId)
 }
 
 describe('semantic index', () => {
@@ -1668,6 +1668,80 @@ describe('rebuild input limits (#346)', () => {
 })
 
 describe('durable rebuild regressions', () => {
+  it('ranks an in-flight search against a compatible replacement run, preserving account, module and book filters', async (t) => {
+    let content = 'Other account'
+    let held: ServerResponse | undefined
+    const corpus: SemanticSources = {
+      ...sources,
+      async installed() {
+        const [bible] = await sources.installed()
+        return [bible,
+          { ...bible, id: 'Local:KJV', name: 'KJV' },
+          { ...bible, id: 'Local:Ancient', name: 'Ancient', type: 'GENBOOK', kind: 'general-book', collection: 'ancient-writings' }]
+      },
+      async books() {
+        return [{ code: 'John', name: 'John', section: 'nt', chapters: 1 }, { code: 'Tob', name: 'Tobit', section: 'apocrypha', chapters: 1 }]
+      },
+      async chapter(module, book) {
+        return [{ module, book, bookName: book, chapter: 1, verse: 1, content: `${content} ${module} ${book}` }]
+      },
+      async generalBookEntries() { return [{ key: 'Entry', title: 'Entry', content: `${content} Ancient` }] }
+    }
+    const fixture = await jobFixture(t, (inputs, response) => {
+      if (inputs.length === 1 && inputs[0] === 'held query') held = response
+      else sendVectors(response, inputs)
+    }, corpus)
+    fixture.db.prepare(`INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
+      VALUES ('user-2', 'Reader', 'reader', 'hash', 'member', 1)`).run()
+    fixture.providers.save('user-2', { kind: 'local', baseUrl: fixture.upstream.baseUrl, model: 'tiny' })
+    const index = fixture.service()
+    assert.equal((await rebuild(index, 'user-2')).state, 'ready')
+    content = 'Original generation'
+    assert.equal((await rebuild(index)).state, 'ready')
+    const old = fixture.active()!
+    const searching = index.search('user-1', { query: 'held query', modules: ['WEB', 'Ancient'], scope: 'apocrypha' })
+    await until(() => held !== undefined, 'query embedding was not requested')
+
+    content = 'Replacement generation'
+    assert.equal((await rebuild(index)).state, 'ready')
+    assert.notEqual(fixture.active(), old)
+    assert.equal(fixture.count('semantic_vectors_d2', old), 0)
+    sendVectors(held!, ['held query'])
+
+    const hits = await searching
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0].module, 'WEB')
+    assert.equal(hits[0].kind, 'scripture')
+    if (hits[0].kind === 'scripture') assert.equal(hits[0].book, 'Tob')
+    assert.equal(hits[0].content, 'Replacement generation WEB Tob')
+  })
+
+  for (const change of ['provider', 'corpus', 'dimension'] as const) {
+    it(`rejects an in-flight query when the active replacement changes ${change}`, async (t) => {
+      let version = '1'
+      let dimension = 2
+      let held: ServerResponse | undefined
+      const fixture = await jobFixture(t, (inputs, response) => {
+        if (inputs.length === 1 && inputs[0] === 'held query') held = response
+        else sendEmbeddingData(response, inputs.map((_input, index) => ({ index, embedding: Array(dimension).fill(1) })))
+      }, { ...sources, async installed() { return (await sources.installed()).map((module) => ({ ...module, version })) } })
+      const index = fixture.service()
+      assert.equal((await rebuild(index)).state, 'ready')
+      const old = fixture.active()!
+      const searching = index.search('user-1', { query: 'held query', modules: ['WEB'] })
+      await until(() => held !== undefined, 'query embedding was not requested')
+
+      if (change === 'provider') fixture.providers.save('user-1', { kind: 'local', baseUrl: fixture.upstream.baseUrl, model: 'changed' })
+      if (change === 'corpus') version = '2'
+      if (change === 'dimension') dimension = 3
+      assert.equal((await rebuild(index)).state, 'ready')
+      assert.notEqual(fixture.active(), old)
+      const rejection = assert.rejects(searching, /stale|dimension changed|retry|try again/i)
+      sendVectors(held!, ['held query'])
+      await rejection
+    })
+  }
+
   it('R1/R9 accepts over HTTP before embeddings finish, survives socket close and exposes exact progress', async (t) => {
     const requests: { inputs: string[]; response: ServerResponse }[] = []
     const f = await jobFixture(t, (inputs, response) => { requests.push({ inputs, response }) })
