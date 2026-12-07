@@ -55,9 +55,9 @@ describe('local IndexedDB persistence (in-memory API model)', () => {
   })
 
   it('upgrades v1 without losing notes or highlights and reads newest notes first', async () => {
-    const older = note('z-first', 100)
-    const newest = note('a-second', 300, { tags: ['saved'], refs: ['John 3:16'] })
-    const middle = note('m-third', 200)
+    const older = note('a-first', 100)
+    const newest = note('m-second', 300, { tags: ['saved'], refs: ['John 3:16'] })
+    const middle = note('z-third', 200)
     const highlight = { key: 'WEB/John/3/16', color: '#aabbcc' }
     const previous = await openDB('sword', 1, {
       upgrade(database) {
@@ -121,6 +121,10 @@ describe('local IndexedDB persistence (in-memory API model)', () => {
     expect(legacyImportComplete('owner')).toBe(true)
     expect(legacyImportComplete('reader')).toBe(false)
     expect(legacyImportComplete('owner.extra')).toBe(false)
+    markLegacyImportComplete('reader')
+    expect(localStorage.getItem('sword.personal-data-imported.v1.reader')).toBe('true')
+    expect(legacyImportComplete('reader')).toBe(true)
+    expect(legacyImportComplete('owner')).toBe(true)
   })
 
   it('exports an empty library with no plan and a reproducible export timestamp', async () => {

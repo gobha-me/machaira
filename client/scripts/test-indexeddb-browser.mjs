@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 
 const notes = [
@@ -20,6 +23,7 @@ await test('IndexedDB contracts in real Chromium', { timeout: 30_000 }, async (t
   let browserPromise
   let closingBrowser
   let closingServer
+  const cacheDir = await mkdtemp(join(tmpdir(), 'machaira-idb-vite-'))
   async function cleanup() {
     // Test cancellation must close the browser even when page.evaluate is still pending.
     const ownedBrowser = await browserPromise?.catch(() => undefined)
@@ -28,13 +32,18 @@ await test('IndexedDB contracts in real Chromium', { timeout: 30_000 }, async (t
     } finally {
       const ownedServer = await serverPromise?.catch(() => undefined)
       await listeningPromise?.catch(() => undefined)
-      if (ownedServer) await (closingServer ??= ownedServer.close())
+      try {
+        if (ownedServer) await (closingServer ??= ownedServer.close())
+      } finally {
+        await rm(cacheDir, { recursive: true, force: true })
+      }
     }
   }
   t.after(cleanup)
   try {
     serverPromise = createServer({
       configFile: false,
+      cacheDir,
       root: fileURLToPath(new URL('../', import.meta.url)),
       appType: 'custom',
       logLevel: 'error',
@@ -137,6 +146,7 @@ await test('IndexedDB contracts in real Chromium', { timeout: 30_000 }, async (t
         const initialPlan = await db.readingPlanDb.get()
         await db.readingPlanDb.save(plan)
         db.markLegacyImportComplete('owner')
+        db.markLegacyImportComplete('reader')
         const schema = await new Promise((resolve, reject) => {
           const request = indexedDB.open('sword')
           request.onerror = () => reject(request.error)
@@ -169,7 +179,7 @@ await test('IndexedDB contracts in real Chromium', { timeout: 30_000 }, async (t
       assert.deepEqual(reloaded.legacy, { notes: orderedNotes, highlights })
       assert.deepEqual(reloaded.plan, plan)
       assert.equal(reloaded.ownerImported, true)
-      assert.equal(reloaded.readerImported, false)
+      assert.equal(reloaded.readerImported, true)
       const exported = JSON.parse(reloaded.exported.json)
       assert.deepEqual({ ...exported, exportedAt: 0 }, { notes: orderedNotes, highlights, readingPlan: plan, exportedAt: 0 })
       assert.ok(Number.isSafeInteger(exported.exportedAt) && exported.exportedAt > 0)

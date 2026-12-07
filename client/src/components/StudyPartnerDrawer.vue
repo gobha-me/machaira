@@ -44,7 +44,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="partner-slot">
+  <div
+    class="partner-slot"
+    :class="{ docked: settings.studyPartnerOpen && !mobile }"
+  >
     <ModalDialog
       v-if="settings.studyPartnerOpen && mobile"
       labelledby="study-partner-title"
@@ -77,15 +80,17 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* Keep the desktop column even while closed so toggling never rewraps or scrolls
-   the reading passage. Below 1100px it takes no layout space at all. */
+/* The slot stays mounted but reserves no width while closed, so the reader recenters
+   into the freed space. On desktop an open drawer docks as a column; below 1100px it
+   overlays the reader and takes no layout space at all. */
 .partner-slot {
-  width: clamp(320px, 35vw, 430px);
+  width: 0;
   flex-shrink: 0;
   position: relative;
   min-height: 0;
   display: flex;
 }
+.partner-slot.docked { width: clamp(320px, 35vw, 430px); }
 .partner-drawer {
   width: 100%;
   min-height: 0;
@@ -95,7 +100,7 @@ onUnmounted(() => {
 }
 .partner-drawer :deep(.partner) { width: 100%; }
 @media (width < 1100px) {
-  .partner-slot { width: 0; }
+  .partner-slot.docked { width: 0; }
   .partner-drawer:not(.mobile-sheet) {
     position: absolute;
     inset: 0 0 0 auto;

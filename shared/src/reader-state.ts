@@ -6,12 +6,21 @@ export interface ReadingCursor {
   updated_at: number
 }
 
+export const READER_LINE_HEIGHTS: readonly number[] = [1.5, 1.7, 1.85, 2, 2.2]
+export const READER_LINE_WIDTHS: readonly number[] = [280, 360, 480, 620, 680, 760]
+export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout'] as const
+
 export interface ReaderPreferences {
-  theme: 'paper' | 'ink'
+  /** `cream` and `softBlue` are light reading-comfort tints; `paper` and `ink` are the base themes. */
+  theme: 'paper' | 'ink' | 'cream' | 'softBlue'
   accent: string
   textScale: number
   extraSpacing: boolean
+  lineHeight: number
+  maxLineWidth: number
+  verseLayout: 'paragraph' | 'verse-per-line'
   followAlong: boolean
+  browserVoiceURI?: string | null
   drawApocrypha: boolean
   alwaysCite: boolean
   showFootnotes: boolean
@@ -49,15 +58,20 @@ export function parseReadingCursor(value: unknown): ReadingCursor | null {
 }
 
 /** Unknown preference keys are deliberately dropped; known keys must have valid values. */
-export function parsePreferences(value: unknown): Partial<ReaderPreferences> | null {
+export function parsePreferences(value: unknown, includeTypography = true): Partial<ReaderPreferences> | null {
   if (!record(value)) return null
   const result: Record<string, unknown> = {}
   const validators: Record<keyof ReaderPreferences, (input: unknown) => boolean> = {
-    theme: (input) => input === 'paper' || input === 'ink',
+    theme: (input) => input === 'paper' || input === 'ink' || input === 'cream' || input === 'softBlue',
     accent: (input) => typeof input === 'string' && (input === '' || /^#[0-9a-fA-F]{6}$/.test(input)),
     textScale: (input) => typeof input === 'number' && Number.isFinite(input) && input >= 0.9 && input <= 1.4,
     extraSpacing: (input) => typeof input === 'boolean',
+    lineHeight: (input) => typeof input === 'number' && READER_LINE_HEIGHTS.includes(input),
+    maxLineWidth: (input) => typeof input === 'number' && READER_LINE_WIDTHS.includes(input),
+    verseLayout: (input) => input === 'paragraph' || input === 'verse-per-line',
     followAlong: (input) => typeof input === 'boolean',
+    browserVoiceURI: (input) => input === null ||
+      (typeof input === 'string' && input.length > 0 && input.length <= 512 && input === input.trim()),
     drawApocrypha: (input) => typeof input === 'boolean',
     alwaysCite: (input) => typeof input === 'boolean',
     showFootnotes: (input) => typeof input === 'boolean',
@@ -69,15 +83,16 @@ export function parsePreferences(value: unknown): Partial<ReaderPreferences> | n
   }
   for (const [key, validate] of Object.entries(validators)) {
     if (!Object.hasOwn(value, key)) continue
+    if (!includeTypography && READER_TYPOGRAPHY_FIELDS.some((field) => field === key)) continue
     if (!validate(value[key])) return null
     result[key] = value[key]
   }
   return result
 }
 
-export function parseUserPreferences(value: unknown): UserPreferences | null {
+export function parseUserPreferences(value: unknown, includeTypography = true): UserPreferences | null {
   if (!record(value) || Object.keys(value).some((key) => !['preferences', 'updated_at'].includes(key)) ||
       !timestamp(value.updated_at)) return null
-  const preferences = parsePreferences(value.preferences)
+  const preferences = parsePreferences(value.preferences, includeTypography)
   return preferences ? { preferences, updated_at: value.updated_at } : null
 }
