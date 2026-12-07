@@ -28,13 +28,21 @@ interface PendingSave {
 
 const SAVE_DELAY_MS = 400
 const pending = new Map<string, PendingSave>()
-const createdDuringLoad = new WeakMap<object, Set<string>>()
 let generation = 0
+let activeLoad: Promise<void> | null = null
+let activeLoadToken: symbol | null = null
+let reloadRequested = false
+// Keep acknowledgements in order so each list request can capture its starting position.
+const createdDuringLoad: string[] = []
 
 function cancelPending(): void {
   generation += 1
   for (const state of pending.values()) clearTimeout(state.timer)
   pending.clear()
+  activeLoad = null
+  activeLoadToken = null
+  reloadRequested = false
+  createdDuringLoad.length = 0
 }
 
 export const useNotes = defineStore('notes', {
@@ -91,40 +99,71 @@ export const useNotes = defineStore('notes', {
       }
     },
     async load({ refresh = false }: { refresh?: boolean } = {}): Promise<void> {
-      if (this.loading && !refresh) return
+      if (this.loading && !refresh) {
+        // The pending response may predate the caller's server change; fetch again before settling.
+        if (activeLoad) reloadRequested = true
+        return activeLoad ?? undefined
+      }
       const activeGeneration = generation
-      const created = new Set<string>()
-      createdDuringLoad.set(this, created)
-      const ownsLoad = () => activeGeneration === generation && createdDuringLoad.get(this) === created
+      const token = Symbol()
+      activeLoadToken = token
+      const ownsLoad = () => activeGeneration === generation && activeLoadToken === token
       this.loading = true
       if (refresh) this.loaded = false
       this.loadError = null
-      try {
-        const notes = await api.notes()
-        if (!ownsLoad()) return
-        const local = new Map(this.list.map((note) => [note.id, note]))
-        const serverIds = new Set(notes.map((note) => note.id))
-        this.list = [
-          ...this.list.filter((note) => this.dirty[note.id] || (created.has(note.id) && !serverIds.has(note.id))),
-          ...notes.filter((note) => !this.dirty[note.id] && !this.deleted.some((item) => item.id === note.id)).map((note) => {
-            const existing = local.get(note.id)
-            return existing && existing.updatedAt > note.updatedAt ? existing : note
-          })
-        ].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-        if (!this.currentId || !this.list.some((note) => note.id === this.currentId)) {
-          this.currentId = this.list[0]?.id ?? null
+      const run = (async () => {
+        try {
+          let latest: { notes: Note[]; creationOffset: number } | undefined
+          let refreshFailure: { error: unknown } | undefined
+          for (;;) {
+            reloadRequested = false
+            const creationOffset = createdDuringLoad.length
+            try {
+              latest = { notes: await api.notes(), creationOffset }
+            } catch (error) {
+              if (!ownsLoad()) return
+              if (reloadRequested) continue
+              if (!latest) throw error
+              // Reconcile the last successful response before reporting the refresh failure.
+              refreshFailure = { error }
+              break
+            }
+            if (!ownsLoad()) return
+            if (!reloadRequested) break
+          }
+          const { notes, creationOffset } = latest
+          const created = new Set(createdDuringLoad.slice(creationOffset))
+          const returned = new Set(notes.map((note) => note.id))
+          const local = new Map(this.list.map((note) => [note.id, note]))
+          this.list = [
+            ...this.list.filter((note) => this.dirty[note.id]
+              || (created.has(note.id) && !returned.has(note.id))),
+            ...notes.filter((note) => !this.dirty[note.id] && !this.deleted.some((item) => item.id === note.id)).map((note) => {
+              const existing = local.get(note.id)
+              return existing && existing.updatedAt > note.updatedAt ? existing : note
+            })
+          ].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+          if (!this.currentId || !this.list.some((note) => note.id === this.currentId)) {
+            this.currentId = this.list[0]?.id ?? null
+          }
+          this.loaded = true
+          if (refreshFailure) throw refreshFailure.error
+        } catch (error) {
+          if (!ownsLoad()) return
+          this.loadError = (error as Error).message
+          throw error
+        } finally {
+          if (ownsLoad()) {
+            createdDuringLoad.length = 0
+            this.loading = false
+            activeLoad = null
+            activeLoadToken = null
+            reloadRequested = false
+          }
         }
-        this.loaded = true
-      } catch (error) {
-        if (!ownsLoad()) return
-        this.loadError = (error as Error).message
-        throw error
-      } finally {
-        if (ownsLoad()) {
-          createdDuringLoad.delete(this)
-          this.loading = false
-        }
-      }
+      })()
+      activeLoad = run
+      return run
     },
     async create(seed?: Partial<Note>): Promise<Note | undefined> {
       const activeGeneration = generation
@@ -137,7 +176,7 @@ export const useNotes = defineStore('notes', {
           refs: seed?.refs ?? []
         })
         if (activeGeneration !== generation) return
-        createdDuringLoad.get(this)?.add(note.id)
+        if (this.loading) createdDuringLoad.push(note.id)
         this.list = [note, ...this.list.filter((item) => item.id !== note.id)]
         this.currentId = note.id
         return note
@@ -281,7 +320,6 @@ export const useNotes = defineStore('notes', {
     },
     resetPersonalData(): void {
       cancelPending()
-      createdDuringLoad.delete(this)
       this.list = []
       this.currentId = null
       this.loaded = false

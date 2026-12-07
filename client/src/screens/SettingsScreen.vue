@@ -325,8 +325,8 @@ function resetPlan() {
 
 // Export only complete snapshots: both the notes and the highlights of this account must have loaded.
 const exportReady = computed(() => !importing.value
-  && notes.loaded && !notes.loading && reader.highlightsLoaded && !reader.highlightsLoading)
-const notesLoadError = computed(() => (!notes.loaded && !notes.loading ? notes.loadError : null))
+  && notes.loaded && !notes.loading && !notes.loadError && reader.highlightsLoaded && !reader.highlightsLoading)
+const notesLoadError = computed(() => (!notes.loading ? notes.loadError : null))
 const highlightsLoadError = computed(() => (
   !reader.highlightsLoaded && !reader.highlightsLoading ? reader.highlightsLoadError : null
 ))
@@ -343,7 +343,7 @@ const exportLoadMessage = computed(() => {
 
 async function retryExportData() {
   await Promise.allSettled([
-    notes.loaded ? null : notes.load(),
+    notes.loaded && !notes.loadError ? null : notes.load(),
     reader.highlightsLoaded || reader.highlightsLoading ? null : reader.loadHighlights()
   ])
 }

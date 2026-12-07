@@ -85,6 +85,7 @@ afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
   wrapper = undefined
+  vi.unstubAllGlobals()
   useNotes().resetPersonalData()
   useReader().activateUser(null)
   useSettings().activateUser(null)
@@ -283,7 +284,7 @@ describe('first sign-in', () => {
       expect(useSettings().$state).toMatchObject(choices)
       expect(router.currentRoute.value.name).toBe('read')
       expect(app.findComponent(ReadScreen).exists()).toBe(true)
-      const nav = getByRole(region, 'navigation')
+      const nav = getByRole(region, 'navigation', { name: 'Main navigation' })
       expect(getByRole(nav, 'button', { name: 'Read' }).getAttribute('aria-current')).toBe('page')
 
       await navigate(app, 'Settings')
@@ -711,6 +712,54 @@ describe('hash navigation and passage URLs', () => {
     expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 4)
   })
 
+  it.each([
+    { book: { code: 'Ps', name: 'Psalms', section: 'ot', chapters: 150 }, chapter: 23 },
+    { book: { code: 'Jude', name: 'Jude', section: 'nt', chapters: 1 }, chapter: 1 }
+  ] as const)('opens $book.name $chapter in one picker pass and returns directly to John 3', async ({ book: target, chapter: targetChapter }) => {
+    const books = [
+      { code: 'John', name: 'John', section: 'nt', chapters: 21 },
+      target
+    ] as const
+    const cursorKey = 'sword.reader.pos.v2:reader'
+    const from = { moduleName: 'WEB', book: 'John', chapter: 3 }
+    const destination = deferred<ChapterPayload>()
+    vi.mocked(api.books).mockResolvedValue([...books])
+    vi.mocked(api.readingCursor).mockResolvedValue({ ...from, updated_at: 10 })
+    const loadChapter = vi.mocked(api.chapter).mockImplementation(async (module, book, chapter) => {
+      if (book === target.code && chapter === targetChapter) return destination.promise
+      return { ...passage(chapter, module), book, bookName: books.find((entry) => entry.code === book)!.name }
+    })
+    const app = await startApp('/read/WEB/John/3', createWebHashHistory())
+    loadChapter.mockClear()
+
+    await app.get('[aria-controls="reader-book-picker"]').trigger('click')
+    const picker = app.get('#reader-book-picker')
+    await picker.findAll('button.book-item').find((button) => button.text() === target.name)!.trigger('click')
+    const chapters = picker.findAll('button.chapter-cell')
+    expect(chapters).toHaveLength(target.chapters)
+    expect(app.get('.read h1').text()).toBe('John 3')
+    expect(router.currentRoute.value.path).toBe('/read/WEB/John/3')
+    expect(loadChapter).not.toHaveBeenCalled()
+
+    await chapters.find((button) => button.text() === String(targetChapter))!.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(localStorage.getItem(cursorKey)!)).toMatchObject(from)
+
+    destination.resolve({ ...passage(targetChapter), book: target.code, bookName: target.name })
+    await flushPromises()
+    expect(loadChapter).toHaveBeenCalledExactlyOnceWith('WEB', target.code, targetChapter)
+    expect(JSON.parse(localStorage.getItem(cursorKey)!)).toMatchObject({
+      moduleName: 'WEB', book: target.code, chapter: targetChapter
+    })
+    expect(app.get('.read h1').text()).toBe(`${target.name} ${targetChapter}`)
+    expect(app.find('#reader-book-picker').exists()).toBe(false)
+    expect(window.location.hash).toBe(`#/read/WEB/${target.code}/${targetChapter}`)
+
+    window.history.back()
+    await vi.waitFor(() => expect(app.get('.read h1').text()).toBe('John 3'))
+    expect(window.location.hash).toBe('#/read/WEB/John/3')
+  })
+
   it('returns Back and Forward through screens and chapter changes without extra history entries', async () => {
     const app = await startApp('/read', createWebHashHistory())
     await navigate(app, 'Search')
@@ -901,6 +950,35 @@ function expectRead(app: VueWrapper) {
   expect(app.find('.loading-page').exists()).toBe(false)
 }
 
+describe('Journal startup synchronization', () => {
+  it('shows an imported browser note after a pending startup list settles', async () => {
+    const imported: Note = {
+      id: 'imported', title: 'Browser journal note', body: 'Imported content', tags: [], refs: [], createdAt: 1, updatedAt: 1
+    }
+    const staleList = deferred<Note[]>()
+    vi.mocked(api.notes).mockReturnValueOnce(staleList.promise).mockResolvedValue([imported])
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [imported], highlights: [] })
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const importData = vi.spyOn(api, 'importPersonalData').mockResolvedValue({
+      notesImported: 1, notesSkipped: 0, highlightsImported: 0, highlightsSkipped: 0
+    })
+    vi.stubGlobal('confirm', () => true)
+
+    const app = await startApp()
+    expect(api.notes).toHaveBeenCalledOnce()
+    await navigate(app, 'Settings')
+    await app.findAll('button').find((button) => button.text() === `Import into ${user.username}`)!.trigger('click')
+    await flushPromises()
+    expect(importData).toHaveBeenCalledExactlyOnceWith([imported], [])
+    expect(app.text()).toContain('Imported 1 notes and 0 highlights')
+
+    staleList.resolve([])
+    await flushPromises()
+    await navigate(app, 'Journal')
+    expect(app.get('.journal .item-title').text()).toBe(imported.title)
+  })
+})
+
 const exportNote: Note = {
   id: 'journal-note', title: 'Genesis reflection', body: 'Remember the beginning.',
   tags: ['study'], refs: ['Gen.1.1'], createdAt: 1, updatedAt: 1
@@ -1016,6 +1094,29 @@ describe('Settings journal export', () => {
       expect(app.find('.feature-errors').exists()).toBe(false)
       await expectCompleteDownload(app, downloads)
     })
+  })
+
+  it('retains the journal but blocks export when a queued refresh fails', async () => {
+    const finishInitial = holdJournalRequest(api.notes, [exportNote])
+    vi.mocked(api.notes).mockRejectedValueOnce(new Error('Refresh unavailable'))
+    const downloads = captureJournalDownloads()
+    const app = await startApp('/settings')
+
+    // Keep #250's successful startup snapshot when the queued refresh fails.
+    const refresh = expect(useNotes().load()).rejects.toThrow('Refresh unavailable')
+    finishInitial()
+    await refresh
+    await flushPromises()
+    expect(useNotes().list).toEqual([exportNote])
+    expect(useNotes().loaded).toBe(true)
+    const row = exportRow(app)
+    expect(row.get('[role="alert"]').text()).toContain('notes: Refresh unavailable')
+    expect(downloads).toHaveLength(0)
+
+    await row.get('button').trigger('click')
+    await flushPromises()
+    const { json } = await downloadJournal(app, downloads)
+    expect(json).toMatchObject({ notes: [exportNote], highlights: [exportHighlight] })
   })
 
   it('exports a successfully loaded empty journal', async () => {

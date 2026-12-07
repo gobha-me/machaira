@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { parseVerseMarkup, stripMarkup } from '../src/text.ts'
-import { spacingCases } from './fixtures/verse-markup.ts'
+import { ordinaryWordEntityCases, spacingCases } from './fixtures/verse-markup.ts'
 import { parseDisplayTargets, parseOsisTargets } from '../src/scripture-reference.ts'
 
 describe('SWORD verse markup', () => {
@@ -27,6 +27,63 @@ describe('SWORD verse markup', () => {
         { kind: 'word', text: 'God', strongs: ['G3588', 'G2316'] }
       ])
     }
+  })
+
+  for (const { name, markup, expected } of ordinaryWordEntityCases) {
+    it(`preserves ordinary word text: ${name}`, () => {
+      const parsed = parseVerseMarkup(markup)
+
+      assert.equal(stripMarkup(markup), expected, 'plain text')
+      assert.equal(parsed.text, expected, 'reading text')
+      assert.deepEqual(parsed.segments, [{ kind: 'text', text: expected }], 'ordinary text segments')
+    })
+  }
+
+  it('preserves escaped ordinary text alongside formatting, notes, and Strong’s words', () => {
+    const markup = '(<w><hi><transChange type="added">said</transChange></hi> &lt;word&gt;</w>' +
+      '<w lemma="strong:G3056">&lt;word&gt;</w>' +
+      '<div class="sword-markup sword-note"><hi>Translator</hi> &amp; note.</div>' +
+      '<w lemma="strong:invalid">&amp;lt;</w>), then.'
+    const expected = '(said <word> <word> &lt;), then.'
+    const note = { label: 'a', text: 'Translator & note.' }
+    const parsed = parseVerseMarkup(markup)
+
+    assert.equal(stripMarkup(markup), expected, 'plain text')
+    assert.equal(parsed.text, expected, 'reading text')
+    assert.deepEqual(parsed.notes, [note], 'extracted notes')
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: '(said <word>' },
+      { kind: 'word', text: '<word>', strongs: ['G3056'] },
+      { kind: 'note', ...note },
+      { kind: 'text', text: '&lt;), then.' }
+    ], 'verse segments in reading order')
+  })
+
+  it('keeps an inline note between escaped text in a rendered ordinary word', () => {
+    const markup = '<w class="strong:invalid"><hi>&lt;word&gt;</hi>' +
+      '<div class="sword-markup sword-note">See &amp;lt;.</div>&amp;lt;</w>, then.'
+    const expected = '<word> &lt;, then.'
+    const note = { label: 'a', text: 'See &lt;.' }
+    const parsed = parseVerseMarkup(markup)
+
+    assert.equal(stripMarkup(markup), expected, 'plain text')
+    assert.equal(parsed.text, expected, 'reading text')
+    assert.deepEqual(parsed.notes, [note], 'extracted notes')
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: '<word>' },
+      { kind: 'note', ...note },
+      { kind: 'text', text: '&lt;, then.' }
+    ])
+  })
+
+  it('decodes entities once in a word with a rendered Strong’s class', () => {
+    const markup = '<w class="strong:G3056"><hi>&lt;word&gt; &amp;lt;</hi></w>'
+    const expected = '<word> &lt;'
+    const parsed = parseVerseMarkup(markup)
+
+    assert.equal(stripMarkup(markup), expected, 'plain text')
+    assert.equal(parsed.text, expected, 'reading text')
+    assert.deepEqual(parsed.segments, [{ kind: 'word', text: expected, strongs: ['G3056'] }])
   })
 
   it('separates cross-references from translator footnotes and verse text', () => {
@@ -103,5 +160,25 @@ describe('Scripture reference targets', () => {
       { book: 'Ps', chapter: 91, verseStart: 11, verseEnd: 11 }
     ])
     assert.deepEqual(parseDisplayTargets('vv. 4-8 & 13'), [])
+  })
+})
+
+
+describe('Strong’s attribute boundaries', () => {
+  it('does not treat unrelated attributes or partial tokens as Strong’s keys', () => {
+    for (const attrs of ['title="strong:G3056"', 'data-lemma="strong:G3056"',
+      'class="strong:G3056suffix"', `title="A lemma='strong:G3056' > B"`]) {
+      const markup = `<w ${attrs}>&lt;Word&gt;</w>`
+      const parsed = parseVerseMarkup(markup)
+      assert.deepEqual(parsed.segments, [{ kind: 'text', text: '<Word>' }])
+      assert.equal(stripMarkup(markup), '<Word>')
+    }
+  })
+  it('recognizes complete encoded-whitespace-separated keys after quoted attributes', () => {
+    const markup = `<w title="A > B" lemma="strong:G3056&#x20;strong:H216">Word</w>`
+    assert.deepEqual(parseVerseMarkup(markup).segments, [
+      { kind: 'word', text: 'Word', strongs: ['G3056', 'H216'] }
+    ])
+    assert.equal(stripMarkup(markup), 'Word')
   })
 })
