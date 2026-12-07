@@ -101,15 +101,21 @@ describe('SWORD installation JSON field validation (issue #195)', () => {
       ['number', 123], ['zero', 0], ['false', false], ['true', true],
       ['array', ['ASV']], ['empty array', []], ['object', { value: 'ASV' }], ['empty object', {}]
     ] as const) {
-      // Bug #195: non-string installation fields throw during trimming on main.
-      // Node TODO executes the assertion; remove this marker when a code lane fixes it.
-      it(`rejects ${field}: ${name} before trimming`, {
-        todo: 'Bug #195: non-string SWORD installation fields produce 500 before validation'
-      }, async () => {
+      it(`rejects ${field}: ${name} before trimming`, async () => {
         await reject({ repository: 'CrossWire', module: 'ASV', [field]: value })
       })
     }
   }
+
+
+  it('preserves a distinct caller-selected repository after trimming', async () => {
+    const response = await app.inject({
+      method: 'POST', url: '/api/sources/install', headers: { cookie },
+      payload: { repository: '  DistinctRepository  ', module: ' ASV ' }
+    })
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.body, 'event: error\ndata: {"module":"ASV","message":"Module ASV is not available from DistinctRepository"}\n\n')
+  })
 
   it('returns the same controlled error for trimmed and untrimmed unknown module names', async () => {
     const request = (repository: string, module: string) => app.inject({
