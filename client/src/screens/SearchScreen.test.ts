@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { getByRole } from '@testing-library/dom'
 import { useReader } from '../stores/reader'
 import { useNotes } from '../stores/notes'
-import { api, ApiError, type SearchHit, type SemanticSearchHit } from '../services/api'
+import { api, ApiError, type Note, type SearchHit, type SemanticSearchHit } from '../services/api'
 import { useUi } from '../stores/ui'
 import { useLibrary } from '../stores/library'
 import { useSemanticIndex } from '../stores/semanticIndex'
@@ -30,6 +30,7 @@ beforeEach(() => {
   vi.restoreAllMocks()
   const pinia = createPinia()
   setActivePinia(pinia)
+  useNotes().loaded = true // Default fixture: the journal has successfully loaded empty.
   const library = useLibrary()
   library.modules = [
     { ...pathologicalModule, id: 'WEB', name: 'WEB', type: 'BIBLE', kind: 'scripture', installed: true },
@@ -44,6 +45,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   wrapper.unmount()
+  useNotes().resetPersonalData()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
@@ -585,5 +587,96 @@ describe('search accessibility', () => {
     await user.keyboard('{Enter}')
     expect(open).toHaveBeenCalledExactlyOnceWith('Ancient', 'Entry')
     expect(document.activeElement).toBe(result)
+  })
+})
+
+describe('journal search readiness', () => {
+  const saved: Note = { id: 'saved', title: 'saved reflection', body: 'A journal note', refs: [], tags: [], createdAt: 1, updatedAt: 1 }
+
+  it('updates a Notes & journal search automatically after a delayed notes load', async () => {
+    const notes = useNotes()
+    notes.activateUser('reader')
+    const pending = deferred<Note[]>()
+    vi.spyOn(api, 'notes').mockReturnValue(pending.promise)
+    const load = notes.load()
+    await scope('Notes & journal')
+    await search('reflection')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Loading saved notes')
+    expect(wrapper.text()).not.toContain('No matches')
+    pending.resolve([saved])
+    await load
+    await flushPromises()
+    expect(wrapper.get('.note-result').text()).toContain('saved reflection')
+    expect(wrapper.text()).not.toContain('Loading saved notes')
+  })
+
+  it.each(['offline', ''])('preserves corpus hits after journal failure (%s) and updates after retry', async (message) => {
+    const notes = useNotes()
+    notes.activateUser('reader')
+    const pending = deferred<Note[]>()
+    vi.spyOn(api, 'notes').mockReturnValueOnce(pending.promise).mockResolvedValueOnce([saved])
+    const exact = vi.spyOn(api, 'search').mockResolvedValue([hit('Corpus reflection')])
+    const load = notes.load()
+    const failure = expect(load).rejects.toThrow(message)
+    await search('reflection')
+    await flushPromises()
+    expect(wrapper.get('.result').text()).toContain('Corpus reflection')
+    expect(wrapper.text()).toContain('Loading saved notes')
+    pending.reject(new Error(message))
+    await failure
+    await flushPromises()
+    expect(wrapper.text()).toContain('Notes search is incomplete')
+    expect(wrapper.get('.result').text()).toContain('Corpus reflection')
+    await notes.load()
+    await flushPromises()
+    expect(wrapper.get('.note-result').text()).toContain('saved reflection')
+    expect(wrapper.text()).not.toContain('Notes search is incomplete')
+    expect(exact).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not apply delayed notes to a changed query, corpus-only scope or another account', async () => {
+    const notes = useNotes()
+    notes.activateUser('reader')
+    const pending = deferred<Note[]>()
+    vi.spyOn(api, 'notes').mockReturnValue(pending.promise)
+    vi.spyOn(api, 'search').mockResolvedValue([])
+    const load = notes.load()
+    await scope('Notes & journal')
+    await search('reflection')
+    await search('different')
+    await scope('Scripture')
+    pending.resolve([saved])
+    await load
+    await flushPromises()
+    expect(wrapper.find('.note-result').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Loading saved notes')
+    expect(wrapper.text()).toContain('No matches')
+    await scope('Notes & journal')
+    await search('reflection')
+    await flushPromises()
+    expect(wrapper.find('.note-result').exists()).toBe(true)
+    notes.activateUser('other')
+    await flushPromises()
+    expect(wrapper.find('.note-result').exists()).toBe(false)
+    expect(wrapper.find('.hint').exists()).toBe(true)
+  })
+
+  it('ignores an obsolete journal response after an account switch', async () => {
+    const notes = useNotes()
+    notes.activateUser('reader')
+    const pending = deferred<Note[]>()
+    vi.spyOn(api, 'notes').mockReturnValueOnce(pending.promise).mockResolvedValueOnce([])
+    const load = notes.load()
+    await scope('Notes & journal')
+    await search('reflection')
+    notes.activateUser('other')
+    await notes.load()
+    await search('reflection')
+    pending.resolve([saved])
+    await load
+    await flushPromises()
+    expect(wrapper.find('.note-result').exists()).toBe(false)
+    expect(wrapper.text()).toContain('No matches')
   })
 })
