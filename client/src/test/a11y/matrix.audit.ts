@@ -9,7 +9,7 @@ const screens = [
   'book picker', 'active chapter hover', 'translation picker', 'passage actions',
   'connections', 'note composer', 'study partner', 'settings', 'library',
   'library available details', 'library installed details', 'search exact',
-  'search meaning', 'search entry dialog', 'journal'
+  'search meaning', 'general book reader', 'journal'
 ]
 const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.url), 'utf8')) as BaselineEntry[]
 
@@ -164,8 +164,11 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             await expect(page.locator('.status[role="status"]')).toContainText('Exact-word search does not use the semantic index.')
           })
           await page.locator('.result').filter({ hasText: 'Enoch chapter 1' }).click()
-          await capture('search entry dialog', () => expect(page.getByRole('dialog')).toContainText('Enoch chapter 1'))
-          await button('Close').click()
+          await capture('general book reader', async () => {
+            await expect(page.getByRole('heading', { name: 'Enoch chapter 1' })).toBeVisible()
+            await expect(page.getByRole('button', { name: /^Next entry/ })).toBeEnabled()
+          })
+          await button('Close book').click()
           await go('journal')
           await page.locator('.item').filter({ hasText: 'Creation reflection' }).click()
           await capture('journal', () => expect(page.locator('.title-input')).toHaveValue('Creation reflection'))

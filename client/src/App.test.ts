@@ -2,13 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { within } from '@testing-library/dom'
+import userEvent from '@testing-library/user-event'
 import { nextTick } from 'vue'
 import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
 import readScreenSource from './screens/ReadScreen.vue?raw'
 import firstSignInLayoutSource from './components/FirstSignInLayout.vue?raw'
-import { api, ApiError, type ChapterPayload, type Highlight, type Note } from './services/api'
+import { api, ApiError, type ChapterPayload, type GeneralBookEntry, type Highlight, type ModuleInfo, type Note } from './services/api'
 import { readingPlanDb } from './services/db'
 import * as db from './services/db'
 import { useAuth } from './stores/auth'
@@ -518,6 +520,118 @@ describe('global Study partner', () => {
   })
 })
 
+describe('general-book reader navigation', () => {
+  const enochEntries: GeneralBookEntry[] = [
+    { key: '/Enoch/Chapter I', title: 'Chapter I', content: 'First Enoch entry', depth: 1 },
+    { key: '/Enoch/Chapter II & III', title: 'Chapter II & III', content: 'Second Enoch entry', depth: 1 },
+    { key: '/Enoch/Chapter IV', title: 'Chapter IV', content: 'Last Enoch entry', depth: 1 }
+  ]
+  const jubileesEntry: GeneralBookEntry = {
+    key: '/Jubilees/Chapter I', title: 'Chapter I', content: 'First Jubilees entry', depth: 1
+  }
+
+  function generalBook(name: string, installed: boolean): ModuleInfo {
+    return {
+      ...pathologicalModule,
+      id: name,
+      name,
+      description: `The Book of ${name}`,
+      type: 'GENBOOK',
+      kind: 'general-book',
+      collection: 'ancient-writings',
+      coverage: [],
+      installed
+    }
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.catalog).mockResolvedValue({
+      modules: [
+        { ...pathologicalModule, id: 'WEB', name: 'WEB', installed: true },
+        generalBook('Enoch', true),
+        generalBook('Jubilees', true),
+        generalBook('Other', false)
+      ],
+      diagnostics: { repositories: [], usedCachedCatalog: false, refreshedAt: 1 }
+    })
+    vi.spyOn(api, 'generalBookEntries').mockImplementation(async (name) => {
+      if (name === 'Enoch') return enochEntries
+      if (name === 'Jubilees') return [jubileesEntry]
+      throw new Error(`Unexpected general-book request for ${name}`)
+    })
+  })
+
+  it('reads installed ancient writings from Library and navigates books and entries', async () => {
+    const app = await startApp('/library')
+    document.body.append(app.element)
+    const user = userEvent.setup()
+    const view = within(app.element)
+
+    await user.click(view.getByRole('button', { name: 'Ancient writings' }))
+    const cards = view.getAllByRole('article')
+    const enoch = cards.find((card) => within(card).queryByRole('heading', { name: 'The Book of Enoch' }))!
+    const other = cards.find((card) => within(card).queryByRole('heading', { name: 'The Book of Other' }))!
+    expect(within(other).queryByRole('button', { name: 'Read' })).toBeNull()
+    expect(view.getByRole('note').textContent).toMatch(/1–3 Meqabyan.*not published/)
+    await user.click(within(enoch).getByRole('button', { name: 'Read' }))
+    await vi.waitFor(() => expect(view.getByRole('heading', { name: 'Chapter I' })).toBeDefined())
+
+    expect(router.currentRoute.value.path).toBe('/books/Enoch')
+    expect(view.getByText('First Enoch entry')).toBeDefined()
+    const previous = view.getByRole<HTMLButtonElement>('button', { name: /^Previous entry/ })
+    const next = view.getByRole<HTMLButtonElement>('button', { name: /^Next entry/ })
+    expect(previous.disabled).toBe(true)
+    await user.click(next)
+    await flushPromises()
+    expect(router.currentRoute.value.query.entry).toBe(enochEntries[1].key)
+    expect(view.getByText('Second Enoch entry')).toBeDefined()
+    await user.click(previous)
+    await flushPromises()
+    expect(view.getByText('First Enoch entry')).toBeDefined()
+
+    await user.selectOptions(view.getByRole('combobox', { name: 'Choose entry' }), enochEntries[2].key)
+    await flushPromises()
+    expect(view.getByText('Last Enoch entry')).toBeDefined()
+    expect(next.disabled).toBe(true)
+    expect(api.generalBookEntries).toHaveBeenCalledExactlyOnceWith('Enoch')
+
+    const bookPicker = view.getByRole<HTMLSelectElement>('combobox', { name: 'Choose ancient writing' })
+    expect(Array.from(bookPicker.options, (option) => option.value)).toEqual(['Enoch', 'Jubilees'])
+    await user.selectOptions(bookPicker, 'Jubilees')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/books/Jubilees')
+    expect(router.currentRoute.value.query.entry).toBeUndefined()
+    expect(view.getByText('First Jubilees entry')).toBeDefined()
+    expect(api.generalBookEntries).toHaveBeenLastCalledWith('Jubilees')
+
+    await navigate(app, 'Read')
+    expect(router.currentRoute.value.name).toBe('read')
+    expect(app.getComponent(ReadScreen).get('h1').text()).toBe('Genesis 1')
+  })
+
+  it('opens the matching entry from Search and preserves the results on Back', async () => {
+    const { key, title, content } = enochEntries[1]
+    vi.spyOn(api, 'search').mockResolvedValue([{ kind: 'general-book', module: 'Enoch', key, title, content }])
+    const app = await startApp('/search')
+    await app.get('input.query').setValue('enoch')
+    await app.get('input.query').trigger('keydown.enter')
+    await flushPromises()
+    await app.get('button.result').trigger('click')
+    await vi.waitFor(() => expect(app.find('.book-screen h1').text()).toBe(title))
+
+    expect(router.currentRoute.value.path).toBe('/books/Enoch')
+    expect(router.currentRoute.value.query.entry).toBe(key)
+    expect(app.get('.book-screen article').text()).toContain(content)
+    expect(api.generalBookEntries).toHaveBeenCalledExactlyOnceWith('Enoch')
+
+    router.back()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/search')
+    expect(app.get('button.result').text()).toContain(title)
+    expect(api.search).toHaveBeenCalledOnce()
+  })
+})
+
 describe('hash navigation and passage URLs', () => {
   beforeEach(() => {
     vi.mocked(api.chapter).mockImplementation(async (module, _book, chapter) => passage(chapter, module))
@@ -819,7 +933,7 @@ describe('hash navigation and passage URLs', () => {
     expect(api.semanticSearch).toHaveBeenCalledOnce()
   })
 
-  it('releases an open search dialog on navigation without reopening it from the cached screen', async () => {
+  it('returns to cached general-book search results after opening a book', async () => {
     vi.spyOn(api, 'search').mockResolvedValue([
       { kind: 'general-book', module: 'Ancient', key: 'Entry', title: 'Entry', content: 'Entry content' }
     ])
@@ -829,16 +943,15 @@ describe('hash navigation and passage URLs', () => {
     await app.get('input.query').trigger('keydown.enter')
     await flushPromises()
     await app.get('button.result').trigger('click')
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
-    expect(app.element.getAttribute('inert')).toBe('')
-    await router.push('/library')
     await flushPromises()
+    expect(router.currentRoute.value.name).toBe('book')
+    expect(router.currentRoute.value.params.module).toBe('Ancient')
+    expect(router.currentRoute.value.query.entry).toBe('Entry')
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(app.element.hasAttribute('inert')).toBe(false)
-    expect(app.element.hasAttribute('aria-hidden')).toBe(false)
     router.back()
     await flushPromises()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(router.currentRoute.value.name).toBe('search')
     expect(app.get('button.result').text()).toContain('Entry')
     expect(api.search).toHaveBeenCalledOnce()
   })
