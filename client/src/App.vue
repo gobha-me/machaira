@@ -21,6 +21,7 @@ import AuthScreen from './components/AuthScreen.vue'
 import FirstPasswordScreen from './components/FirstPasswordScreen.vue'
 import FirstSetupScreen from './components/FirstSetupScreen.vue'
 import { useReaderRouting } from './composables/useReaderRouting'
+import { useReducedMotion } from './composables/useReducedMotion'
 
 const auth = useAuth()
 const settings = useSettings()
@@ -40,6 +41,7 @@ const partnerButton = ref<HTMLButtonElement | null>(null)
 const router = useRouter()
 const { initialize: initializeReader, routeError } = useReaderRouting(personalReady)
 const personalError = ref<string | null>(null)
+const reducedMotion = useReducedMotion()
 let personalLoadGeneration = 0
 // True once the sign-in screen has been reached. The next identity is then an interactive
 // sign-in, whose landing must not inherit a hash route left by a previous session.
@@ -88,6 +90,15 @@ watchEffect(() => {
     accent: settings.effectiveAccent,
     textScale: settings.textScale
   })
+})
+
+// Reduce motion lives on :root too so Teleported overlays are covered by the global rule.
+// "full" marks an explicit "Always off", which overrides the OS prefers-reduced-motion query.
+watchEffect(() => {
+  const root = document.documentElement
+  if (reducedMotion.value) root.dataset.motion = 'reduce'
+  else if (settings.reduceMotion === 'off') root.dataset.motion = 'full'
+  else delete root.dataset.motion
 })
 
 function onKey(e: KeyboardEvent) {
@@ -234,7 +245,18 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
     v-else-if="auth.state === 'loading' || (auth.authenticated && personalLoading)"
     class="loading-page"
   >
-    <div class="loading-mark" />
+    <div
+      class="loading-mark"
+      :class="{ static: reducedMotion }"
+      aria-hidden="true"
+    />
+    <p
+      v-if="reducedMotion"
+      class="loading-text"
+      role="status"
+    >
+      Loading…
+    </p>
   </div>
   <div
     v-else-if="auth.state === 'error' || (auth.authenticated && (personalError || !personalReady))"
@@ -380,6 +402,8 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
   min-height: 100dvh;
   display: grid;
   place-items: center;
+  place-content: center;
+  gap: 12px;
   background: var(--paper);
 }
 .personal-error-page {
@@ -415,4 +439,6 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
   animation: pulse 1s ease-in-out infinite alternate;
 }
 @keyframes pulse { to { opacity: 0.35; } }
+.loading-mark.static { animation: none; }
+.loading-text { margin: 0; color: var(--muted); font-size: 14px; }
 </style>
