@@ -49,8 +49,8 @@ for (const [name, readText] of readers) {
 }
 
 describe('numeric XML references in structured verse markup', () => {
-  it('preserves existing nested named-entity decoding in ordinary words', () => {
-    assert.equal(parseVerseMarkup('<w>&amp;quot;Tag&amp;quot;</w>').text, '"Tag"')
+  it('decodes escaped named entities once in ordinary words', () => {
+    assert.equal(parseVerseMarkup('<w>&amp;quot;Tag&amp;quot;</w>').text, '&quot;Tag&quot;')
   })
 
   it('preserves the inline note segment inside an ordinary word', () => {

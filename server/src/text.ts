@@ -9,7 +9,7 @@ import { parseCrossReferenceTargets, type ScriptureTarget } from './scripture-re
 // `<div class="sword-markup sword-note">…</div>`, headings as `sword-section-title`,
 // Strong's words as `<w>`, etc. A few modules also carry GBF `/f … /f*` note markers.
 
-const TAG = /<[^>]*>/g
+const TAG = /<(?:[^"'<>]|"[^"]*"|'[^']*')*>/g
 const ENTITIES: Record<string, string> = {
   '&amp;': '&',
   '&lt;': '<',
@@ -45,21 +45,19 @@ function decodeEntities(input: string): string {
   })
 }
 
-// Re-escape decoded text so a later tag-strip and decode pass reproduces it
-// exactly, without creating tags, entities, or parser tokens.
-function encodeText(input: string): string {
-  return input.replace(/[&<>\uE000]/g, (c) => `&#${c.codePointAt(0)};`)
-}
-
 // Stripping tags leaves spaces before punctuation (e.g. `</w> ,`). Tighten those and
 // spaces after opening brackets/quotes. Never joins two word characters, so it can't
 // glue words the way SWORD's own strip filter does.
-function tighten(input: string): string {
-  return input.replace(/\s+([,.;:!?)\]”’])/g, '$1').replace(/([([“‘])\s+/g, '$1')
+const SPACE_BEFORE_PUNCTUATION = /\s+([,.;!?)\]”’]|:)/g
+// Spaces on both sides of a colon can mark a cross-chapter endpoint.
+const SPACE_BEFORE_REFERENCE_PUNCTUATION = /\s+([,.;!?)\]”’]|:(?!\s+\d))/g
+
+function tighten(input: string, spaceBeforePunctuation = SPACE_BEFORE_PUNCTUATION): string {
+  return input.replace(spaceBeforePunctuation, '$1').replace(/([([“‘])\s+/g, '$1')
 }
 
-function stripInline(input: string): string {
-  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(/\s+/g, ' ')).trim()
+function stripInline(input: string, spaceBeforePunctuation = SPACE_BEFORE_PUNCTUATION): string {
+  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(/\s+/g, ' '), spaceBeforePunctuation).trim()
 }
 
 // Skip entire quoted attribute values when looking for an actual attribute, so
@@ -124,15 +122,25 @@ export interface ParsedVerse {
 }
 
 // `<w>` carries per-word Strong's keys as `lemma="strong:G3056"` (a lemma may list
-// several space-separated tokens). Only tagged modules (e.g. KJVA) emit these.
-const W_TAG = /<w\b([^>]*)>([\s\S]*?)<\/w>/gi
-const LEMMA = /strong:([GH]\d+)/gi
+// several space-separated tokens). The native renderer also uses `class` for these
+// tokens. Other attributes and partial tokens must not invent a lookup key.
+const W_TAG = /<w(?=[\s>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/w>/gi
+const W_ATTRIBUTE = /(?:^|\s)([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g
+// XML character references for tab, line feed, carriage return and space.
+const XML_WHITESPACE_REFERENCE = /&#(?:0*(?:9|10|13|32)|x0*(?:9|[aAdD]|20));/g
+const LEMMA = /^strong:([GH]\d+)$/i
 
 function parseLemma(attrs: string): string[] {
   const out: string[] = []
-  LEMMA.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = LEMMA.exec(attrs)) !== null) out.push(m[1].toUpperCase())
+  for (const attribute of attrs.matchAll(W_ATTRIBUTE)) {
+    const name = attribute[1].toLowerCase()
+    if (name !== 'lemma' && name !== 'class') continue
+    const value = attribute[2] ?? attribute[3] ?? attribute[4]
+    for (const token of value.replace(XML_WHITESPACE_REFERENCE, ' ').split(/\s+/)) {
+      const match = token.match(LEMMA)
+      if (match) out.push(match[1].toUpperCase())
+    }
+  }
   return out
 }
 
@@ -152,9 +160,9 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const crossReferences: string[] = []
   const crossReferenceTargets: ScriptureTarget[] = []
   const takeCrossReference = (markup: string, inner: string): string => {
-    const text = stripInline(inner)
+    const text = stripInline(inner, SPACE_BEFORE_REFERENCE_PUNCTUATION)
     if (text) {
-      crossReferences.push(text)
+      crossReferences.push(tighten(text))
       crossReferenceTargets.push(...parseCrossReferenceTargets(markup, text))
     }
     return ' '
@@ -170,17 +178,8 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const wordTokens: { text: string; strongs: string[] }[] = []
   const takeWord = (attrs: string, inner: string): string => {
     const strongs = parseLemma(attrs)
-    // No Strong's key → let it fall through as ordinary (non-tappable) text.
-    // Ordinary words keep their historical extra pass over named entities that
-    // `&amp;` introduces (`&amp;quot;` reads as a quote). Numeric references,
-    // including `&#38;`, decode once in the common path below. Raw markup is
-    // kept otherwise so note tokens inside the word survive.
-    if (strongs.length === 0) {
-      const once = inner.replace(/&amp;([a-zA-Z][a-zA-Z0-9]*);/g, (_e, name: string) =>
-        encodeText(ENTITIES[`&${name};`] ?? ' ')
-      )
-      return ` ${once} `
-    }
+    // Ordinary word markup stays encoded through the common decode pass.
+    if (strongs.length === 0) return ` ${inner} `
     const innerText = stripInline(inner)
     const j = wordTokens.length
     wordTokens.push({ text: innerText, strongs })
