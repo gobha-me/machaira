@@ -18,6 +18,8 @@ import { invalidateAccountRequests } from './services/api'
 import RailNav from './components/RailNav.vue'
 import StudyPartnerDrawer from './components/StudyPartnerDrawer.vue'
 import AuthScreen from './components/AuthScreen.vue'
+import FirstPasswordScreen from './components/FirstPasswordScreen.vue'
+import FirstSetupScreen from './components/FirstSetupScreen.vue'
 import { useReaderRouting } from './composables/useReaderRouting'
 import { useReducedMotion } from './composables/useReducedMotion'
 
@@ -41,6 +43,15 @@ const { initialize: initializeReader, routeError } = useReaderRouting(personalRe
 const personalError = ref<string | null>(null)
 const reducedMotion = useReducedMotion()
 let personalLoadGeneration = 0
+// True once the sign-in screen has been reached. The next identity is then an interactive
+// sign-in, whose landing must not inherit a hash route left by a previous session.
+let awaitingSignIn = false
+let landOnLastPassage = false
+const passwordRequired = computed(() => auth.user?.mustChangePassword === true)
+const setupRequired = computed(() => auth.user?.setupCompleted === false)
+watch(() => auth.state, (state) => {
+  if (state === 'anonymous' || state === 'bootstrap') awaitingSignIn = true
+}, { flush: 'sync', immediate: true })
 
 const optionalFeatures = reactive([
   { label: 'Notes', load: () => notes.load() },
@@ -80,7 +91,7 @@ watchEffect(() => {
 })
 
 function onKey(e: KeyboardEvent) {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+  if (personalReady.value && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     ui.go('search')
   }
@@ -128,7 +139,7 @@ async function loadOptionalData(features: OptionalFeature[] = optionalFeatures):
 }
 
 function onOnline(): void {
-  if (!auth.user) return
+  if (!auth.user || passwordRequired.value || setupRequired.value) return
   void settings.restore()
   void reader.restorePosition()
 }
@@ -141,11 +152,16 @@ async function loadPersonalData(userId: string): Promise<void> {
   try {
     await settings.restore()
     if (generation !== personalLoadGeneration || auth.user?.id !== userId) return
+    // After signing in, open this account's own last passage instead of any screen or
+    // passage hash left in the browser by an earlier session.
+    if (landOnLastPassage) await router.replace({ name: 'read' })
+    if (generation !== personalLoadGeneration || auth.user?.id !== userId) return
     await initializeReader()
     if (generation === personalLoadGeneration && auth.user?.id === userId) {
       // These stores expose failures as state instead of rejecting their load promises.
       const essentialError = library.error ?? reader.error
       if (essentialError !== null) throw new Error(essentialError)
+      landOnLastPassage = false
       personalReady.value = true
       void loadOptionalData()
     }
@@ -193,16 +209,29 @@ watch(
       feature.loading = false
       feature.error = null
     }
-    if (userId) void loadPersonalData(userId)
-    else personalLoading.value = false
+    landOnLastPassage = userId !== null && (awaitingSignIn || auth.user?.setupCompleted === false)
+    if (userId) awaitingSignIn = false
+    personalLoading.value = false
   },
   { flush: 'sync' }
 )
+
+watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePassword, setup]) => {
+  if (userId && !changePassword && !setup) void loadPersonalData(userId)
+})
 </script>
 
 <template>
+  <FirstPasswordScreen
+    v-if="auth.authenticated && passwordRequired"
+    :key="auth.user?.id"
+  />
+  <FirstSetupScreen
+    v-else-if="auth.authenticated && setupRequired"
+    :key="auth.user?.id"
+  />
   <div
-    v-if="auth.state === 'loading' || (auth.authenticated && personalLoading)"
+    v-else-if="auth.state === 'loading' || (auth.authenticated && personalLoading)"
     class="loading-page"
   >
     <div
@@ -379,7 +408,7 @@ watch(
   text-align: center;
 }
 .personal-error-card h1 {
-  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-family: var(--font-scripture);
   font-weight: 500;
 }
 .personal-error-card p { color: var(--muted); }

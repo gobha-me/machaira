@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -22,8 +23,15 @@ function assertSecurityHeaders(response: {
   assert.deepEqual(directives.get('script-src-attr'), ["'none'"])
   assert.deepEqual(directives.get('connect-src'), ["'self'"])
   assert.deepEqual(directives.get('media-src'), ["'self'", 'blob:'])
-  assert.deepEqual(directives.get('style-src'), ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'])
-  assert.deepEqual(directives.get('font-src'), ["'self'", 'https://fonts.gstatic.com'])
+  assert.deepEqual(directives.get('style-src'), ["'self'", "'unsafe-inline'"])
+  assert.deepEqual(directives.get('font-src'), ["'self'"])
+  assert.doesNotMatch(csp as string, /https?:|fonts\.googleapis\.com|fonts\.gstatic\.com/i)
+  // Reject host sources without a scheme as well, in every directive.
+  for (const [name, sources] of directives) {
+    for (const source of sources) {
+      assert.ok(["'self'", "'none'", "'unsafe-inline'", 'blob:'].includes(source), `${name}: unexpected CSP source ${source}`)
+    }
+  }
   for (const name of ['object-src', 'base-uri', 'frame-ancestors', 'frame-src']) {
     assert.deepEqual(directives.get(name), ["'none'"], name)
   }
@@ -102,20 +110,57 @@ describe('security headers', () => {
         assertSecurityHeaders(failure)
       }
 
-      // Missing provider configuration must still deliver an SSE error event,
-      // then close the stream. This path bypasses Fastify's onSend entirely.
+      // Rebuild no longer opens a stream. Rejected validation never spends a
+      // manual-start slot; the JSON error receives the same security headers.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const stream = await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild', headers })
-        assertSecurityHeaders(stream)
-        if (attempt === 2) {
-          assert.equal(stream.statusCode, 429)
-        } else {
-          assert.equal(stream.statusCode, 200)
-          assert.match(stream.headers['content-type'] ?? '', /^text\/event-stream/)
-          assert.equal(stream.headers['x-accel-buffering'], 'no')
-          assert.match(stream.body, /^event: error\ndata: .*provider.*\n\n$/i)
-        }
+        const rebuild = await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild', headers })
+        assert.equal(rebuild.statusCode, 409)
+        assert.match(rebuild.headers['content-type'] ?? '', /^application\/json/)
+        assert.match(rebuild.json().error, /provider/i)
+        assertSecurityHeaders(rebuild)
       }
+
+      // A real chat SSE response still bypasses Fastify onSend. Force an
+      // early provider failure after the raw headers have been sent.
+      const upstream = createServer((_request, response) => {
+        response.writeHead(503)
+        response.end('provider offline')
+      })
+      await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+      try {
+        const address = upstream.address()
+        assert.ok(address && typeof address === 'object')
+        const configured = await app.inject({
+          method: 'PUT', url: '/api/ai/provider', headers,
+          payload: { kind: 'local', baseUrl: `http://127.0.0.1:${address.port}/v1`, model: 'test' }
+        })
+        assert.equal(configured.statusCode, 200)
+        const created = await app.inject({ method: 'POST', url: '/api/ai/conversations', headers })
+        assert.equal(created.statusCode, 201)
+        const url = `/api/ai/conversations/${created.json().conversation.id}/messages`
+        for (let attempt = 0; attempt <= 10; attempt += 1) {
+          const stream = await app.inject({
+            method: 'POST', url, headers,
+            payload: {
+              content: 'Explain the text', passage: { reference: 'John 1:1', module: 'WEB', content: 'The Word' },
+              preferences: { alwaysCite: true, drawApocrypha: false }
+            }
+          })
+          assertSecurityHeaders(stream)
+          if (attempt === 10) {
+            assert.equal(stream.statusCode, 429)
+          } else {
+            assert.equal(stream.statusCode, 200)
+            assert.match(stream.headers['content-type'] ?? '', /^text\/event-stream/)
+            assert.equal(stream.headers['x-accel-buffering'], 'no')
+            assert.match(stream.body, /event: error\ndata: .*provider.*\n\n$/i)
+          }
+        }
+      } finally {
+        upstream.closeAllConnections()
+        await new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()))
+      }
+
     } finally {
       await app.close()
       await rm(clientPath, { recursive: true, force: true })

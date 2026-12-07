@@ -3,11 +3,13 @@ import {
   EmbeddingProviderError,
   type EmbeddingProviderService,
   SemanticInputError,
+  SemanticRebuildLimitError,
   type SemanticIndexService,
   SemanticStateError
 } from '../semantic.js'
 
 function inputError(reply: FastifyReply, error: unknown): FastifyReply | null {
+  if (error instanceof SemanticRebuildLimitError) return reply.code(429).send({ error: error.message, nextAllowedAt: error.nextAllowedAt })
   if (error instanceof SemanticInputError) return reply.code(400).send({ error: error.message })
   if (error instanceof SemanticStateError) return reply.code(409).send({ error: error.message })
   if (error instanceof EmbeddingProviderError) return reply.code(502).send({ error: error.message })
@@ -52,41 +54,19 @@ export async function registerSemantic(
     }
   })
 
-  app.post('/api/semantic-index/rebuild', {
-    config: {
-      rateLimit: {
-        max: 2,
-        timeWindow: '1 hour',
-        keyGenerator: (request) => request.authUser?.id ?? request.ip
-      }
-    }
-  }, async (request, reply) => {
-    const abort = new AbortController()
-    request.raw.once('aborted', () => abort.abort())
-    reply.raw.once('close', () => {
-      if (!reply.raw.writableEnded) abort.abort()
-    })
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no'
-    })
-    const send = (event: string, data: unknown) => {
-      if (!reply.raw.destroyed) reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
-    }
-
+  app.post('/api/semantic-index/rebuild', async (request, reply) => {
     try {
-      const status = await index.rebuild(
-        request.authUser!.id,
-        (progress) => send('progress', progress),
-        abort.signal
-      )
-      send('done', status)
+      return reply.code(202).send({ index: await index.rebuild(request.authUser!.id) })
     } catch (error) {
-      if (!abort.signal.aborted) send('error', { message: (error as Error).message })
-    } finally {
-      reply.raw.end()
+      return inputError(reply, error) ?? Promise.reject(error)
+    }
+  })
+
+  app.post('/api/semantic-index/cancel', async (request, reply) => {
+    try {
+      return { index: await index.cancel(request.authUser!.id) }
+    } catch (error) {
+      return inputError(reply, error) ?? Promise.reject(error)
     }
   })
 

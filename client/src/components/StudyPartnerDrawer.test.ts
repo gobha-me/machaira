@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
+// @vitest-environment-options {"width":1280}
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import userEvent from '@testing-library/user-event'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, ref } from 'vue'
+import { parse } from 'vue/compiler-sfc'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSettings } from '../stores/settings'
 import { useChatConversations } from '../stores/chatConversations'
 import { useAiProvider } from '../stores/aiProvider'
 import StudyPartnerDrawer from './StudyPartnerDrawer.vue'
+import drawerSource from './StudyPartnerDrawer.vue?raw'
 
 let wrapper: VueWrapper
 let mobile: boolean
@@ -40,6 +43,30 @@ function start() {
   }), { attachTo: document.body })
   return wrapper.get('main button').element as HTMLButtonElement
 }
+
+it('releases the desktop study partner slot when closed', async () => {
+  // Vitest strips component CSS by default. Load the drawer's declarations for this check.
+  const style = document.createElement('style')
+  style.textContent = parse(drawerSource).descriptor.styles.map(({ content }) => content).join('\n')
+  document.head.append(style)
+
+  try {
+    expect(window.innerWidth).toBeGreaterThanOrEqual(1100)
+    const opener = start()
+    const slot = wrapper.get('.partner-slot')
+    expect(getComputedStyle(slot.element).width).toBe('0px')
+
+    opener.click()
+    await flushPromises()
+    expect(slot.classes()).toContain('docked')
+
+    await wrapper.get('.close-partner').trigger('click')
+    expect(slot.classes()).not.toContain('docked')
+    expect(getComputedStyle(slot.element).width).toBe('0px')
+  } finally {
+    style.remove()
+  }
+})
 
 describe('Study partner drawer accessibility', () => {
   it('opens by shortcut inside an editor, allows desktop focus to leave, and restores focus on Escape', async () => {

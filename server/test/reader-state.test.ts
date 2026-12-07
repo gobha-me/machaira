@@ -6,9 +6,19 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
+import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 
 const cursor = { moduleName: 'WEB', book: 'Gen', chapter: 2, updated_at: 100 }
-const prefs = { preferences: { theme: 'ink', followAlong: false, studyPartnerOpen: true }, updated_at: 100 }
+const legacyPrefs = {
+  theme: 'ink', followAlong: false, studyPartnerOpen: true, textScale: 0.9, extraSpacing: true
+}
+const typography = { lineHeight: 2.2, maxLineWidth: 280, verseLayout: 'verse-per-line' }
+const prefs = {
+  preferences: { ...legacyPrefs, ...typography },
+  updated_at: 100
+}
+const legacyPreferencesUrl = '/api/me/preferences'
+const typographyPreferencesUrl = '/api/me/preferences?readerTypography=1'
 
 it('isolates both reader resources, authenticates every method, and keeps newer writes including ties', async () => {
   const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
@@ -17,12 +27,19 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
     const ownerCookie = String(owner.headers['set-cookie']).split(';')[0]
     await app.inject({ method: 'POST', url: '/api/users', headers: { cookie: ownerCookie }, payload: { username: 'Reader', password: 'reader secure password', role: 'member' } })
     const member = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'Reader', password: 'reader secure password' } })
-    const memberCookie = String(member.headers['set-cookie']).split(';')[0]
-    for (const [path, value, changed] of [
-      ['reading-cursor', cursor, { ...cursor, chapter: 3 }],
-      ['preferences', prefs, { ...prefs, preferences: { theme: 'paper' } }]
+    const changed = await app.inject({
+      method: 'POST', url: '/api/auth/password',
+      headers: { cookie: String(member.headers['set-cookie']).split(';')[0] },
+      payload: { currentPassword: 'reader secure password', newPassword: 'reader permanent password' }
+    })
+    assert.equal(changed.statusCode, 204)
+    const memberCookie = String(changed.headers['set-cookie']).split(';')[0]
+    for (const [url, value, changed] of [
+      ['/api/me/reading-cursor', cursor, { ...cursor, chapter: 3 }],
+      [typographyPreferencesUrl, prefs, {
+        ...prefs, preferences: { theme: 'paper', textScale: 1.4, extraSpacing: false, lineHeight: 1.5, maxLineWidth: 760, verseLayout: 'paragraph' }
+      }]
     ] as const) {
-      const url = `/api/me/${path}`
       for (const method of ['GET', 'PUT'] as const) {
         assert.equal((await app.inject({ method, url, ...(method === 'PUT' ? { payload: value } : {}) })).statusCode, 401)
       }
@@ -31,6 +48,7 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
       assert.deepEqual((await put(ownerCookie, value)).json(), value)
       assert.equal((await app.inject({ url, headers: { cookie: memberCookie } })).body, 'null')
       assert.deepEqual((await put(memberCookie, { ...changed, updated_at: 101 })).json(), { ...changed, updated_at: 101 })
+      assert.deepEqual((await app.inject({ url, headers: { cookie: ownerCookie } })).json(), value)
       for (const updated_at of [99, 100]) {
         const stale = await put(ownerCookie, { ...changed, updated_at })
         assert.equal(stale.statusCode, 200)
@@ -63,35 +81,62 @@ it('rejects malformed, oversized and coercible inputs without changing stored da
   try {
     const login = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'correct horse battery staple' } })
     const headers = { cookie: String(login.headers['set-cookie']).split(';')[0] }
-    const put = (path: string, payload: unknown) => app.inject({ method: 'PUT', url: `/api/me/${path}`, headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(payload) })
-    for (const [path, value, invalid] of [
-      ['reading-cursor', cursor, [
+    const put = (url: string, payload: unknown) => app.inject({ method: 'PUT', url, headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(payload) })
+    for (const [url, value, invalid] of [
+      ['/api/me/reading-cursor', cursor, [
         { moduleName: '../WEB' }, { moduleName: 'WEB/KJV' }, { moduleName: 'x'.repeat(129) }, { moduleName: 1 },
         { book: '' }, { book: {} }, { book: 'x'.repeat(33) }, { chapter: 0 }, { chapter: -1 }, { chapter: 1.5 }, { chapter: '2' },
         { chapter: Number.MAX_SAFE_INTEGER + 1 }, { updated_at: -1 }, { updated_at: 1.1 }, { updated_at: '101' },
         { updated_at: Number.MAX_SAFE_INTEGER + 1 }, { user_id: 'another-user' }
       ]],
-      ['preferences', prefs, [
+      [typographyPreferencesUrl, prefs, [
         { preferences: null }, { preferences: [] }, { preferences: { theme: 'sepia' } },
         { preferences: { followAlong: 'false' } }, { preferences: { textScale: 0.89 } }, { preferences: { textScale: 1.41 } },
+        { preferences: { ...prefs.preferences, lineHeight: '2.2' }, updated_at: 101 },
+        { preferences: { ...prefs.preferences, maxLineWidth: 761 }, updated_at: 101 },
+        { preferences: { ...prefs.preferences, verseLayout: 'poetry' }, updated_at: 101 },
         ...['false', 0, 1, null, [], {}].map((studyPartnerOpen) => ({ preferences: { studyPartnerOpen } })),
         { preferences: { accent: 'red' } }, { preferences: { defaultModuleName: '../WEB' } },
         { preferences: { compareModuleNames: ['WEB', 1] } }, { preferences: { compareModuleNames: Array(129).fill('WEB') } },
         { preferences: { commentaryModuleName: {} } }, { updated_at: null }, { updated_at: -1 }, { user_id: 'another-user' }
       ]]
     ] as const) {
-      assert.equal((await put(path, value)).statusCode, 200)
+      assert.equal((await put(url, value)).statusCode, 200)
       for (const payload of [null, [], 'value', {}, ...invalid.map((patch) => ({ ...value, ...patch }))]) {
-        assert.equal((await put(path, payload)).statusCode, 400, JSON.stringify(payload))
+        assert.equal((await put(url, payload)).statusCode, 400, JSON.stringify(payload))
       }
-      assert.equal((await put(path, { ...value, padding: 'x'.repeat(16 * 1024) })).statusCode, 413)
-      assert.deepEqual((await app.inject({ url: `/api/me/${path}`, headers })).json(), value)
+      assert.equal((await put(url, { ...value, padding: 'x'.repeat(16 * 1024) })).statusCode, 413)
+      assert.deepEqual((await app.inject({ url, headers })).json(), value)
     }
-    assert.deepEqual((await put('preferences', { preferences: { theme: 'ink', unknown: true, user_id: 'other' }, updated_at: 101 })).json(), {
-      preferences: { theme: 'ink' }, updated_at: 101
+    assert.deepEqual((await put(typographyPreferencesUrl, { preferences: { theme: 'ink', unknown: true, user_id: 'other' }, updated_at: 101 })).json(), {
+      preferences: { theme: 'ink', ...typography }, updated_at: 101
     })
-    const prototypeKey = await app.inject({ method: 'PUT', url: '/api/me/preferences', headers: { ...headers, 'content-type': 'application/json' }, payload: '{"preferences":{"__proto__":{"polluted":true}},"updated_at":102}' })
+    const prototypeKey = await app.inject({ method: 'PUT', url: typographyPreferencesUrl, headers: { ...headers, 'content-type': 'application/json' }, payload: '{"preferences":{"__proto__":{"polluted":true}},"updated_at":102}' })
     assert.equal(prototypeKey.statusCode, 400)
+  } finally { await app.close() }
+})
+
+it('preserves stored typography when a legacy client writes preferences', async () => {
+  const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
+  try {
+    const login = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'correct horse battery staple' } })
+    const headers = { cookie: String(login.headers['set-cookie']).split(';')[0] }
+    const seeded = await app.inject({ method: 'PUT', url: typographyPreferencesUrl, headers, payload: prefs })
+    assert.equal(seeded.statusCode, 200)
+    assert.deepEqual(seeded.json(), prefs)
+
+    const read = await app.inject({ url: legacyPreferencesUrl, headers })
+    assert.equal(read.statusCode, 200)
+    const legacy = read.json<{ preferences: typeof legacyPrefs, updated_at: number }>()
+    assert.deepEqual(legacy, { preferences: legacyPrefs, updated_at: 100 })
+    const payload = { preferences: { ...legacy.preferences, theme: 'paper' }, updated_at: 101 }
+    const written = await app.inject({ method: 'PUT', url: legacyPreferencesUrl, headers, payload })
+    assert.equal(written.statusCode, 200)
+    assert.deepEqual(written.json(), payload)
+
+    const restored = await app.inject({ url: typographyPreferencesUrl, headers })
+    assert.equal(restored.statusCode, 200)
+    assert.deepEqual(restored.json(), { preferences: { ...payload.preferences, ...typography }, updated_at: 101 })
   } finally { await app.close() }
 })
 
@@ -100,11 +145,25 @@ it('migrates an existing v10 database without losing users and persists reader s
   const filename = join(dir, 'test.sqlite')
   try {
     const initial = openDatabase(filename)
-    initial.exec("INSERT INTO users VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1)")
-    initial.exec('DROP TABLE reading_cursors; DROP TABLE user_preferences; DROP TABLE embedding_provider_opt_outs; DELETE FROM schema_migrations WHERE version >= 11')
+    rollbackSemanticV15(initial)
+    initial.exec(`
+      INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at)
+        VALUES ('reader', 'Reader', 'reader', 'hash', 'member', NULL, 1);
+      DROP TABLE reading_cursors;
+      DROP TABLE user_preferences;
+      DROP TABLE embedding_provider_opt_outs;
+      ALTER TABLE users DROP COLUMN must_change_password;
+      ALTER TABLE users DROP COLUMN setup_completed_at;
+      DROP TABLE semantic_manual_starts;
+      ALTER TABLE semantic_index_runs DROP COLUMN planned;
+      ALTER TABLE semantic_index_runs DROP COLUMN restarted;
+      ALTER TABLE semantic_index_runs DROP COLUMN retries;
+      ALTER TABLE semantic_index_runs DROP COLUMN trigger;
+      DELETE FROM schema_migrations WHERE version >= 11;
+    `)
     initial.close()
     const migrated = openDatabase(filename)
-    assert.equal((migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }).version, 12)
+    assert.equal((migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }).version, 16)
     migrated.prepare('INSERT INTO reading_cursors VALUES (?, ?, ?, ?, ?)').run('reader', 'WEB', 'Gen', 2, 100)
     migrated.prepare('INSERT INTO user_preferences VALUES (?, ?, ?)').run('reader', '{"theme":"ink"}', 100)
     migrated.close()
@@ -116,4 +175,37 @@ it('migrates an existing v10 database without losing users and persists reader s
     assert.equal(reopened.prepare('SELECT * FROM user_preferences').all().length, 0)
     reopened.close()
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('round-trips an optional browser voice and rejects malformed writes without replacing it', async (t) => {
+  const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
+  t.after(() => app.close())
+  const login = await app.inject({
+    method: 'POST', url: '/api/auth/bootstrap',
+    payload: { username: 'Owner', password: 'owner bootstrap password' }
+  })
+  assert.equal(login.statusCode, 201)
+  const headers = { cookie: String(login.headers['set-cookie']).split(';')[0] }
+  const put = (browserVoiceURI: unknown, updated_at: number) => app.inject({
+    method: 'PUT', url: typographyPreferencesUrl, headers,
+    payload: { preferences: { theme: 'ink', browserVoiceURI }, updated_at }
+  })
+  const initial = await app.inject({
+    method: 'PUT', url: typographyPreferencesUrl, headers,
+    payload: { preferences: { theme: 'ink' }, updated_at: 100 }
+  })
+  assert.equal(initial.statusCode, 200)
+  assert.deepEqual(initial.json(), { preferences: { theme: 'ink' }, updated_at: 100 })
+  const voice = { preferences: { theme: 'ink', browserVoiceURI: 'device:English Voice' }, updated_at: 101 }
+  const saved = await put(voice.preferences.browserVoiceURI, voice.updated_at)
+  assert.equal(saved.statusCode, 200)
+  assert.deepEqual(saved.json(), voice)
+  for (const invalid of ['', ' device:English Voice', 'x'.repeat(513), 10, {}]) {
+    const rejected = await put(invalid, 102)
+    assert.equal(rejected.statusCode, 400)
+    assert.deepEqual(rejected.json(), { error: 'Invalid preferences' })
+  }
+  const read = await app.inject({ url: typographyPreferencesUrl, headers })
+  assert.equal(read.statusCode, 200)
+  assert.deepEqual(read.json(), voice)
 })

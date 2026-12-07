@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -41,5 +41,38 @@ describe('production static application', () => {
       await app.close()
       await rm(clientPath, { recursive: true, force: true })
     }
+  })
+
+  it('serves the client favicon at the linked and default browser URLs', async (t) => {
+    const clientPath = await mkdtemp(join(tmpdir(), 'machaira-client-'))
+    t.after(() => rm(clientPath, { recursive: true, force: true }))
+
+    await copyFile(new URL('../../client/index.html', import.meta.url), join(clientPath, 'index.html'))
+    await copyFile(new URL('../../client/public/favicon.svg', import.meta.url), join(clientPath, 'favicon.svg'))
+
+    const app = await buildApp({
+      databasePath: ':memory:',
+      secretKey: randomBytes(32),
+      logger: false,
+      registerFeatureRoutes: false,
+      clientPath
+    })
+    t.after(() => app.close())
+
+    const index = await app.inject({ method: 'GET', url: '/' })
+    assert.equal(index.statusCode, 200)
+    const iconLink = index.body.match(/<link\b[^>]*\brel=["']icon["'][^>]*>/i)
+    assert.ok(iconLink, 'expected the page to link to a favicon')
+    assert.match(iconLink[0], /\bhref=["']\/favicon\.svg["']/)
+
+    const linkedIcon = await app.inject({ method: 'GET', url: '/favicon.svg' })
+    assert.equal(linkedIcon.statusCode, 200)
+    assert.match(linkedIcon.headers['content-type'] ?? '', /^image\/svg\+xml\b/)
+    assert.match(linkedIcon.body, /^<svg\b/)
+
+    const defaultIcon = await app.inject({ method: 'GET', url: '/favicon.ico' })
+    assert.equal(defaultIcon.statusCode, 200)
+    assert.match(defaultIcon.headers['content-type'] ?? '', /^image\/svg\+xml\b/)
+    assert.equal(defaultIcon.body, linkedIcon.body)
   })
 })

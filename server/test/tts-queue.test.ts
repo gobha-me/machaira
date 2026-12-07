@@ -70,8 +70,10 @@ function service(t: TestContext, source: 'bundled' | 'external' = 'bundled') {
   const db = openDatabase(':memory:')
   t.after(() => db.close())
   for (const id of ['first', 'second']) {
-    db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?, NULL, 1)')
-      .run(id, id, id, 'unused', 'member')
+    db.prepare(`
+      INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
+      VALUES (?, ?, ?, ?, ?, 1)
+    `).run(id, id, id, 'unused', 'member')
   }
   return new TtsService(db, new SecretStore(db, randomBytes(32)), { ...bundled, source })
 }
