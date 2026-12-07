@@ -103,9 +103,10 @@ async function pickChapter(n: number) {
   const code = draftBook.value ?? reader.book
   if (!code) return
   if (code !== reader.book) {
-    await reader.setBook(code)
+    await reader.setBook(code, n)
+  } else {
+    await reader.setChapter(n)
   }
-  await reader.setChapter(n)
   bookOpen.value = false
   stopListening()
 }
