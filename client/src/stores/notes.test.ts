@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { api, type Note } from '../services/api'
+import { readNoteDrafts, writeNoteDraft } from '../services/noteDrafts'
 import { useNotes } from './notes'
 
 const baseNote: Note = {
@@ -264,13 +265,88 @@ describe('notes store', () => {
     await reloaded.load()
     expect(reloaded.current?.body).toBe('Unsynced draft')
     expect(reloaded.saveError).toContain('recovered')
-    expect(localStorage.getItem('machaira:note-drafts:reader')).toContain('Unsynced draft')
+    expect(readNoteDrafts('reader')).toContainEqual(expect.objectContaining({ id: baseNote.id, body: 'Unsynced draft' }))
 
     update.mockResolvedValue({ ...baseNote, body: 'Unsynced draft', updatedAt: 200 })
     reloaded.retrySave()
     await vi.runAllTimersAsync()
     expect(reloaded.dirty).toEqual({})
-    expect(localStorage.getItem('machaira:note-drafts:reader')).toBeNull()
+    expect(readNoteDrafts('reader')).toEqual([])
+  })
+
+  it('preserves a draft from a closed tab when an already-open tab saves a different note', async () => {
+    vi.useFakeTimers()
+    const otherNote = { ...baseNote, id: 'note-2', body: 'Other original' }
+    const update = vi.spyOn(api, 'updateNote')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...otherNote, body: 'Other saved', updatedAt: 300 })
+    const secondTab = useNotes()
+    secondTab.activateUser('reader')
+    secondTab.list = [baseNote, otherNote]
+
+    const firstTab = useNotes(createPinia())
+    firstTab.activateUser('reader')
+    firstTab.list = [baseNote, otherNote]
+    firstTab.saveFor(baseNote.id, { body: 'Unsaved first-tab text' })
+    await vi.advanceTimersByTimeAsync(400)
+    firstTab.resetPersonalData() // Close the first tab, with only its recovery copy remaining.
+    expect(readNoteDrafts('reader')).toEqual([expect.objectContaining({
+      id: baseNote.id, body: 'Unsaved first-tab text'
+    })])
+
+    secondTab.saveFor(otherNote.id, { body: 'Other saved' })
+    expect(readNoteDrafts('reader')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: baseNote.id, body: 'Unsaved first-tab text' }),
+      expect.objectContaining({ id: otherNote.id, body: 'Other saved' })
+    ]))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(readNoteDrafts('reader')).toEqual([expect.objectContaining({
+      id: baseNote.id, body: 'Unsaved first-tab text'
+    })])
+
+    const reopened = useNotes(createPinia())
+    reopened.activateUser('reader')
+    expect(reopened.list).toEqual([expect.objectContaining({ id: baseNote.id, body: 'Unsaved first-tab text' })])
+    reopened.resetPersonalData()
+  })
+
+  it('does not clear another tab’s newer draft when an older revision is acknowledged', async () => {
+    vi.useFakeTimers()
+    const response = deferred<Note>()
+    vi.spyOn(api, 'updateNote').mockReturnValueOnce(response.promise)
+    const notes = useNotes()
+    notes.activateUser('reader')
+    notes.list = [baseNote]
+    notes.saveFor(baseNote.id, { body: 'First revision' })
+    await vi.advanceTimersByTimeAsync(400)
+
+    const first = readNoteDrafts('reader')[0]
+    const newer = { ...first, body: 'Newer revision in another tab', updatedAt: first.updatedAt + 1 }
+    writeNoteDraft('reader', newer)
+    response.resolve({ ...baseNote, body: 'First revision' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readNoteDrafts('reader')).toEqual([newer])
+    expect(notes.dirty).toEqual({})
+  })
+
+  it('recovers legacy array entries and clears only the revision acknowledged by the server', async () => {
+    vi.useFakeTimers()
+    const oldDraft = { ...baseNote, body: 'Legacy recovery', updatedAt: 200 }
+    const other = { ...oldDraft, id: 'note-2', body: 'Other legacy recovery' }
+    localStorage.setItem('machaira:note-drafts:reader', JSON.stringify([oldDraft, other]))
+    vi.spyOn(api, 'updateNote').mockResolvedValue({ ...oldDraft, body: 'Updated legacy recovery', updatedAt: 300 })
+    const notes = useNotes()
+    notes.activateUser('reader')
+    expect(notes.list).toEqual([oldDraft, other])
+    expect(readNoteDrafts('other-reader')).toEqual([])
+
+    notes.saveFor(oldDraft.id, { body: 'Updated legacy recovery' })
+    expect(readNoteDrafts('reader')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: oldDraft.id, body: 'Updated legacy recovery' }), other
+    ]))
+    await vi.advanceTimersByTimeAsync(400)
+    expect(readNoteDrafts('reader')).toEqual([other])
   })
 
   it('persists before debounce and keeps newer input when an older save is acknowledged', async () => {
@@ -282,12 +358,12 @@ describe('notes store', () => {
     notes.list = [baseNote]
     notes.currentId = baseNote.id
     notes.save({ body: 'Before debounce' })
-    expect(localStorage.getItem('machaira:note-drafts:reader')).toContain('Before debounce')
+    expect(readNoteDrafts('reader')).toContainEqual(expect.objectContaining({ id: baseNote.id, body: 'Before debounce' }))
     await vi.advanceTimersByTimeAsync(400)
     notes.save({ body: 'Newer input' })
     response.resolve({ ...baseNote, body: 'Before debounce' })
     await Promise.resolve()
-    expect(localStorage.getItem('machaira:note-drafts:reader')).toContain('Newer input')
+    expect(readNoteDrafts('reader')).toContainEqual(expect.objectContaining({ id: baseNote.id, body: 'Newer input' }))
 
     notes.resetPersonalData()
     setActivePinia(createPinia())
@@ -310,7 +386,7 @@ describe('notes store', () => {
     response.resolve({ ...baseNote, body: 'First account draft' })
     await Promise.resolve()
     expect(notes.list).toEqual([])
-    expect(localStorage.getItem('machaira:note-drafts:second')).toBeNull()
+    expect(readNoteDrafts('second')).toEqual([])
     notes.activateUser(null)
     expect(notes.list).toEqual([])
     notes.activateUser('first')
@@ -346,6 +422,39 @@ describe('notes store', () => {
     await vi.advanceTimersByTimeAsync(400)
     expect(notes.current?.body).toBe('Retained in memory')
     expect(notes.saveError).toBe('offline')
+  })
+
+  it('retries a failed recovery write without clearing the warning after a different draft succeeds', async () => {
+    vi.useFakeTimers()
+    const storage = localStorage
+    const other = { ...baseNote, id: 'note-2' }
+    let failFirst = true
+    vi.stubGlobal('localStorage', {
+      get length() { return storage.length },
+      key: (index: number) => storage.key(index),
+      getItem: (key: string) => storage.getItem(key),
+      removeItem: (key: string) => storage.removeItem(key),
+      setItem: (key: string, value: string) => {
+        if (failFirst && value.includes('First unsaved')) throw new Error('Quota exceeded')
+        storage.setItem(key, value)
+      }
+    })
+    vi.spyOn(api, 'updateNote').mockRejectedValue(new Error('offline'))
+    const notes = useNotes()
+    notes.activateUser('reader')
+    notes.list = [baseNote, other]
+    notes.saveFor(baseNote.id, { body: 'First unsaved' })
+    notes.saveFor(other.id, { body: 'Second unsaved' })
+    expect(notes.draftError).toContain('Could not keep a local copy')
+    expect(readNoteDrafts('reader')).toEqual([expect.objectContaining({ id: other.id, body: 'Second unsaved' })])
+    failFirst = false
+    notes.flushPending()
+    expect(notes.draftError).toBeNull()
+    expect(readNoteDrafts('reader')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: baseNote.id, body: 'First unsaved' }),
+      expect.objectContaining({ id: other.id, body: 'Second unsaved' })
+    ]))
+    await vi.advanceTimersByTimeAsync(0)
   })
 
   it('flushes before debounce, retries failed drafts, and avoids duplicate in-flight writes', async () => {
@@ -384,7 +493,7 @@ describe('notes store', () => {
     await expect(notes.remove(baseNote.id)).rejects.toThrow('permission denied')
     expect(notes.error).toContain('Could not delete note: permission denied')
     expect(notes.deleted).toEqual([])
-    expect(localStorage.getItem('machaira:note-drafts:reader')).toContain('Keep me')
+    expect(readNoteDrafts('reader')).toContainEqual(expect.objectContaining({ id: baseNote.id, body: 'Keep me' }))
     await vi.advanceTimersByTimeAsync(400)
     expect(api.updateNote).toHaveBeenCalledOnce()
     expect(notes.current?.body).toBe('Keep me')
