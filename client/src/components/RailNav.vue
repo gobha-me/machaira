@@ -11,7 +11,7 @@ const visibleScreens = computed(() => SCREENS.filter((s) => s.id !== 'plan' || p
 </script>
 
 <template>
-  <nav class="rail">
+  <nav class="rail" aria-label="Main navigation">
     <div class="brand">
       <div class="brand-mark" />
       <div class="brand-name serif">
