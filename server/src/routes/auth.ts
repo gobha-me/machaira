@@ -63,7 +63,7 @@ export async function registerAuth(
   secureCookies: boolean
 ): Promise<void> {
   app.get('/api/auth/status', async (request) => {
-    const user = auth.authenticate(request.cookies[SESSION_COOKIE])
+    const user = request.authUser
     if (user) return { state: 'authenticated' as const, user }
     return { state: auth.hasUsers() ? 'anonymous' as const : 'bootstrap' as const }
   })
@@ -88,10 +88,10 @@ export async function registerAuth(
     if (typeof username !== 'string' || typeof password !== 'string') {
       return reply.code(400).send({ error: 'Username and password are required' })
     }
-    const user = await auth.login(username, password)
-    if (!user) return reply.code(401).send({ error: 'Invalid username or password' })
-    setSessionCookie(reply, auth.createSession(user.id), secureCookies)
-    return { user }
+    const session = await auth.login(username, password)
+    if (!session) return reply.code(401).send({ error: 'Invalid username or password' })
+    setSessionCookie(reply, session.token, secureCookies)
+    return { user: session.user }
   })
 
   await registerBodilessPost(app, '/api/auth/logout', async (request, reply) => {
@@ -113,6 +113,11 @@ export async function registerAuth(
     } catch (error) {
       return reply.code(statusFor(error)).send({ error: messageFor(error) })
     }
+  })
+
+  await registerBodilessPost(app, '/api/auth/setup-complete', async (request, reply) => {
+    auth.completeSetup(request.authUser!.id)
+    return reply.code(204).send()
   })
 
   app.get('/api/users', async (request, reply) => {

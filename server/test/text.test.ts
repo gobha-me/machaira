@@ -57,6 +57,17 @@ describe('SWORD verse markup', () => {
     }])
   })
 
+  it('keeps an unsupported range visible and links the following cross-reference correctly', () => {
+    const parsed = parseVerseMarkup(
+      'Text <note type="crossReference"><reference>John 3:1–4:2 John 1:1</reference></note> end.'
+    )
+
+    assert.deepEqual(parsed.crossReferences, ['John 3:1–4:2 John 1:1'])
+    assert.deepEqual(parsed.crossReferenceTargets, [{
+      book: 'John', chapter: 1, verseStart: 1, verseEnd: 1
+    }])
+  })
+
   it('keeps cross-reference notes out of plain-text consumers', () => {
     assert.equal(
       stripMarkup(

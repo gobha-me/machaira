@@ -83,7 +83,7 @@ describe('effective deployment defaults', () => {
     }
   })
 
-  it('uses defaults for real requests without leaking orphaned account keys and surfaces upstream failures', async () => {
+  it('uses defaults for real requests without leaking orphaned account keys and surfaces upstream failures', async (t) => {
     let failing = false
     const paths: string[] = []
     async function respond(request: IncomingMessage, response: ServerResponse) {
@@ -100,17 +100,21 @@ describe('effective deployment defaults', () => {
       void respond(request, response).catch((error: Error) => response.destroy(error))
     })
     await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    t.after(() => new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve())))
     const address = upstream.address()
     assert.ok(address && typeof address === 'object')
     const baseUrl = `http://127.0.0.1:${address.port}/v1`
     const db = openDatabase(':memory:')
-    db.prepare("INSERT INTO users VALUES ('owner', 'Owner', 'owner', 'hash', 'admin', NULL, 1)").run()
-    const secrets = new SecretStore(db, randomBytes(32))
-    for (const name of ['embedding-provider-api-key', 'tts-local-api-key', 'stt-local-api-key']) secrets.set('owner', name, 'orphan-secret')
-    const embeddings = new EmbeddingProviderService(db, secrets, { ...defaults.embeddings!, baseUrl })
-    const tts = new TtsService(db, secrets, { ...defaults.tts!, baseUrl })
-    const stt = new SttService(db, secrets, { ...defaults.stt!, baseUrl })
     try {
+      db.prepare(`
+        INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
+        VALUES ('owner', 'Owner', 'owner', 'hash', 'admin', 1)
+      `).run()
+      const secrets = new SecretStore(db, randomBytes(32))
+      for (const name of ['embedding-provider-api-key', 'tts-local-api-key', 'stt-local-api-key']) secrets.set('owner', name, 'orphan-secret')
+      const embeddings = new EmbeddingProviderService(db, secrets, { ...defaults.embeddings!, baseUrl })
+      const tts = new TtsService(db, secrets, { ...defaults.tts!, baseUrl })
+      const stt = new SttService(db, secrets, { ...defaults.stt!, baseUrl })
       assert.deepEqual(await requestEmbeddings(embeddings.credentials('owner'), ['Love']), [[1, 0]])
       assert.equal((await tts.speech('owner', { provider: 'local', text: 'Love' })).audio.toString(), 'audio')
       assert.equal(await stt.transcribe('owner', 'local', Buffer.from('recording')), 'Love one another.')
@@ -127,7 +131,6 @@ describe('effective deployment defaults', () => {
       assert.equal(paths.length, count)
     } finally {
       db.close()
-      await new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()))
     }
   })
 })
