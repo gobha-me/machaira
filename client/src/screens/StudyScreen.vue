@@ -650,7 +650,7 @@ function menuNote() {
   cursor: pointer;
 }
 .context {
-  font-size: 20px;
+  font-size: calc(20px * var(--vs, 1));
   line-height: 1.75;
   margin: 16px 0 28px;
   text-wrap: pretty;
@@ -844,7 +844,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible, .tool-panel:f
     padding: 16px 16px 32px;
   }
   .ref { font-size: 21px; }
-  .context { font-size: 18px; }
+  .context { font-size: calc(18px * var(--vs, 1)); }
   .verse-picker select { min-height: 44px; }
   .back { font-size: 12px; }
   .cverse {

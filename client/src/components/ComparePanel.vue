@@ -198,7 +198,7 @@ function passageLabel(r: CompareRow): string | null {
   padding-top: 3px;
 }
 .page .cp-verse {
-  font-size: 16.5px;
+  font-size: calc(16.5px * var(--vs, 1));
   line-height: 1.6;
 }
 </style>
