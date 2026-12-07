@@ -27,12 +27,16 @@ function decodeEntities(input: string): string {
 // Stripping tags leaves spaces before punctuation (e.g. `</w> ,`). Tighten those and
 // spaces after opening brackets/quotes. Never joins two word characters, so it can't
 // glue words the way SWORD's own strip filter does.
-function tighten(input: string): string {
-  return input.replace(/\s+([,.;:!?)\]”’])/g, '$1').replace(/([([“‘])\s+/g, '$1')
+const SPACE_BEFORE_PUNCTUATION = /\s+([,.;!?)\]”’]|:)/g
+// Spaces on both sides of a colon can mark a cross-chapter endpoint.
+const SPACE_BEFORE_REFERENCE_PUNCTUATION = /\s+([,.;!?)\]”’]|:(?!\s+\d))/g
+
+function tighten(input: string, spaceBeforePunctuation = SPACE_BEFORE_PUNCTUATION): string {
+  return input.replace(spaceBeforePunctuation, '$1').replace(/([([“‘])\s+/g, '$1')
 }
 
-function stripInline(input: string): string {
-  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(/\s+/g, ' ')).trim()
+function stripInline(input: string, spaceBeforePunctuation = SPACE_BEFORE_PUNCTUATION): string {
+  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(/\s+/g, ' '), spaceBeforePunctuation).trim()
 }
 
 // Skip entire quoted attribute values when looking for an actual attribute, so
@@ -125,9 +129,9 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const crossReferences: string[] = []
   const crossReferenceTargets: ScriptureTarget[] = []
   const takeCrossReference = (markup: string, inner: string): string => {
-    const text = stripInline(inner)
+    const text = stripInline(inner, SPACE_BEFORE_REFERENCE_PUNCTUATION)
     if (text) {
-      crossReferences.push(text)
+      crossReferences.push(tighten(text))
       crossReferenceTargets.push(...parseCrossReferenceTargets(markup, text))
     }
     return ' '

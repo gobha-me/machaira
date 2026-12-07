@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { api, type Note, type SemanticIndexStatus } from '../services/api'
@@ -21,7 +22,7 @@ const chatConfig = { kind: 'local' as const, baseUrl: 'https://provider.invalid/
 const voiceConfig = { order: ['browser' as const], local: null, cloud: null, remoteAudioCacheSize: 4 }
 const embeddingConfig = { ...chatConfig, batchSize: 16 }
 const status: SemanticIndexStatus = {
-  state: 'ready', chunkCount: 12, modules: ['WEB'], model: 'test', updatedAt: 1, lastError: null
+  state: 'ready', chunkCount: 12, modules: ['WEB'], model: 'test', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
 }
 const note: Note = { id: 'note', title: 'Title', body: 'Body', tags: [], refs: [], createdAt: 1, updatedAt: 1 }
 
@@ -131,26 +132,31 @@ describe('personal request lifecycle', () => {
     expect(reload).not.toHaveBeenCalled()
   })
 
-  it('cancels a rebuild and ignores its late progress and completion', async () => {
+  it('stops polling without cancelling a rebuild and ignores its late progress and completion', async () => {
+    vi.useFakeTimers()
     const old = deferred<SemanticIndexStatus>()
-    let progress!: Parameters<typeof api.rebuildSemanticIndex>[0]
-    let signal: AbortSignal | undefined
-    vi.spyOn(api, 'rebuildSemanticIndex').mockImplementation((callback, suppliedSignal) => {
-      progress = callback; signal = suppliedSignal; return old.promise
-    })
+    const building: SemanticIndexStatus = { ...status, state: 'building', job: { processed: 2, planned: 12, percent: 16, restarted: false, retries: 0, startedAt: 1 } }
+    vi.spyOn(api, 'rebuildSemanticIndex').mockResolvedValue(building)
+    const poll = vi.spyOn(api, 'semanticIndexStatus').mockReturnValue(old.promise)
+    const cancel = vi.spyOn(api, 'cancelSemanticIndexRebuild')
     const store = useSemanticIndex()
-    const pending = store.rebuild()
-    store.reset()
-    store.building = true
-    store.currentModule = 'current'
-    progress({ module: 'obsolete', processed: 100, batchSize: 32 })
-    old.resolve(status)
-    await pending
-    expect(signal?.aborted).toBe(true)
-    expect(store.currentModule).toBe('current')
-    expect(store.processed).toBe(0)
-    expect(store.status.state).toBe('unconfigured')
-    expect(store.building).toBe(true)
+    try {
+      await store.rebuild()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(poll).toHaveBeenCalledOnce()
+      store.reset()
+      store.status = { ...building, modules: ['current'], job: { ...building.job!, processed: 0, percent: 0 } }
+      old.resolve(status)
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(poll).toHaveBeenCalledOnce()
+      expect(cancel).not.toHaveBeenCalled()
+      expect(store.status.modules).toEqual(['current'])
+      expect(store.status.job?.processed).toBe(0)
+      expect(store.status.state).toBe('building')
+    } finally {
+      store.reset()
+      vi.useRealTimers()
+    }
   })
 
   it('guards each await in embedding configuration and failure recovery', async () => {
@@ -196,8 +202,7 @@ describe('personal request lifecycle', () => {
     const pending = store.rebuild()
     await vi.waitFor(() => expect(api.semanticIndexStatus).toHaveBeenCalledOnce())
     store.reset()
-    store.status = { ...status, modules: ['current'] }
-    store.building = true
+    store.status = { ...status, state: 'building', modules: ['current'], job: { processed: 0, planned: 12, percent: 0, restarted: false, retries: 0, startedAt: 1 } }
     old.resolve(status)
     await pending
     expect(store.status.modules).toEqual(['current'])

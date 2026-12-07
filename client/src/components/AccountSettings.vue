@@ -201,6 +201,7 @@ onMounted(loadUsers)
           <input
             v-model="newUserPassword"
             aria-label="Temporary password"
+            aria-describedby="temporary-password-help"
             required
             type="password"
             autocomplete="new-password"
@@ -225,6 +226,12 @@ onMounted(loadUsers)
             Create
           </button>
         </div>
+        <p
+          id="temporary-password-help"
+          class="row-sub"
+        >
+          The member will be asked to choose a new password at first sign-in.
+        </p>
       </form>
       <div
         v-for="user in users"

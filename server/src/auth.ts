@@ -11,9 +11,11 @@ export interface AuthUser {
   id: string
   username: string
   role: UserRole
+  mustChangePassword: boolean
+  setupCompleted: boolean
 }
 
-export interface ManagedUser extends AuthUser {
+export interface ManagedUser extends Pick<AuthUser, 'id' | 'username' | 'role'> {
   disabled: boolean
   createdAt: number
 }
@@ -26,6 +28,8 @@ interface UserRow {
   role: UserRole
   disabled_at: number | null
   created_at: number
+  must_change_password: number
+  setup_completed_at: number | null
 }
 
 export class AuthInputError extends Error {}
@@ -54,8 +58,14 @@ function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex')
 }
 
-function publicUser(row: Pick<UserRow, 'id' | 'username' | 'role'>): AuthUser {
-  return { id: row.id, username: row.username, role: row.role }
+function publicUser(row: UserRow): AuthUser {
+  return {
+    id: row.id,
+    username: row.username,
+    role: row.role,
+    mustChangePassword: row.must_change_password === 1,
+    setupCompleted: row.setup_completed_at !== null
+  }
 }
 
 function isUniqueConstraint(error: unknown): boolean {
@@ -85,10 +95,11 @@ export class AuthService {
       this.db.transaction(() => {
         const count = this.db.prepare('SELECT COUNT(*) AS count FROM users').get() as { count: number }
         if (count.count !== 0) throw new AuthConflictError('Bootstrap is already complete')
+        const now = Date.now()
         this.db.prepare(`
-          INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
-          VALUES (?, ?, ?, ?, 'admin', ?)
-        `).run(id, display, normalizeUsername(display), passwordHash, Date.now())
+          INSERT INTO users (id, username, username_normalized, password_hash, role, created_at, setup_completed_at)
+          VALUES (?, ?, ?, ?, 'admin', ?, ?)
+        `).run(id, display, normalizeUsername(display), passwordHash, now, now)
       })()
     } catch (error) {
       if (error instanceof AuthConflictError) throw error
@@ -96,10 +107,10 @@ export class AuthService {
       throw error
     }
 
-    return { id, username: display, role: 'admin' }
+    return { id, username: display, role: 'admin', mustChangePassword: false, setupCompleted: true }
   }
 
-  async login(username: string, password: string): Promise<AuthUser | null> {
+  async login(username: string, password: string): Promise<{ user: AuthUser; token: string } | null> {
     const normalized = normalizeUsername(username)
     const row = this.db.prepare('SELECT * FROM users WHERE username_normalized = ?').get(normalized) as
       | UserRow
@@ -107,7 +118,12 @@ export class AuthService {
     const hash = row?.password_hash ?? await this.dummyHash
     const valid = await argon2.verify(hash, password).catch(() => false)
     if (!row || !valid || row.disabled_at !== null) return null
-    return publicUser(row)
+    // A password change or account disable may have landed while verification was running.
+    return this.db.transaction(() => {
+      const current = this.db.prepare('SELECT * FROM users WHERE id = ?').get(row.id) as UserRow | undefined
+      if (!current || current.disabled_at !== null || current.password_hash !== row.password_hash) return null
+      return { user: publicUser(current), token: this.createSession(current.id) }
+    })()
   }
 
   createSession(userId: string): string {
@@ -149,18 +165,30 @@ export class AuthService {
     if (!row || !await argon2.verify(row.password_hash, currentPassword).catch(() => false)) {
       throw new AuthForbiddenError('Current password is incorrect')
     }
+    if (currentPassword === newPassword) throw new AuthInputError('Choose a password different from your current password')
     const hash = await argon2.hash(newPassword, { type: argon2.argon2id })
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId)
+    return this.db.transaction(() => {
+      const updated = this.db.prepare(`
+        UPDATE users SET password_hash = ?, must_change_password = 0
+        WHERE id = ? AND password_hash = ? AND disabled_at IS NULL
+      `).run(hash, userId, row.password_hash)
+      if (!updated.changes) throw new AuthForbiddenError('Current password is incorrect')
       this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)
+      return this.createSession(userId)
     })()
-    return this.createSession(userId)
+  }
+
+  completeSetup(userId: string): void {
+    this.db.prepare('UPDATE users SET setup_completed_at = ? WHERE id = ? AND setup_completed_at IS NULL')
+      .run(Date.now(), userId)
   }
 
   listUsers(): ManagedUser[] {
     const rows = this.db.prepare('SELECT * FROM users ORDER BY created_at, username_normalized').all() as UserRow[]
     return rows.map((row) => ({
-      ...publicUser(row),
+      id: row.id,
+      username: row.username,
+      role: row.role,
       disabled: row.disabled_at !== null,
       createdAt: row.created_at
     }))
@@ -175,8 +203,8 @@ export class AuthService {
     const createdAt = Date.now()
     try {
       this.db.prepare(`
-        INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO users (id, username, username_normalized, password_hash, role, created_at, must_change_password)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
       `).run(id, display, normalizeUsername(display), hash, role, createdAt)
     } catch (error) {
       if (isUniqueConstraint(error)) throw new AuthConflictError('Username is already in use')
@@ -208,7 +236,7 @@ export class AuthService {
     if (!exists) throw new AuthInputError('User not found')
     const hash = await argon2.hash(password, { type: argon2.argon2id })
     this.db.transaction(() => {
-      this.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId)
+      this.db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(hash, userId)
       this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)
     })()
   }

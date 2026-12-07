@@ -6,6 +6,7 @@ defineProps<{
   modelValue: string
   label: string
   placeholder?: string
+  descriptionId?: string
 }>()
 
 const emit = defineEmits<{
@@ -26,6 +27,7 @@ const revealed = ref(false)
       autocomplete="new-password"
       autocapitalize="off"
       :aria-label="label"
+      :aria-describedby="descriptionId"
       data-1p-ignore="true"
       data-bwignore="true"
       data-lpignore="true"
