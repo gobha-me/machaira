@@ -53,7 +53,7 @@ function activateLink(event: MouseEvent): void {
 .markdown-content :deep(h6) {
   margin: 1.1em 0 0.45em;
   color: var(--ink);
-  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-family: var(--font-scripture);
   font-weight: 600;
   line-height: 1.2;
 }

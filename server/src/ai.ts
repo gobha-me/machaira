@@ -1,3 +1,4 @@
+import { localProviderEndpoint } from '@machaira/scripture'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
 
@@ -104,9 +105,11 @@ export class AiProviderService {
     }
 
     const existing = this.get(userId)
-    const kindChanged = existing !== null && existing.kind !== kind
+    const identityChanged = existing !== null
+      && (existing.kind !== kind
+        || (kind === 'local' && localProviderEndpoint(existing.baseUrl) !== localProviderEndpoint(baseUrl)))
     const willHaveKey = apiKey !== undefined
-      || (!kindChanged && body.clearApiKey !== true && existing?.hasApiKey === true)
+      || (!identityChanged && body.clearApiKey !== true && existing?.hasApiKey === true)
     if (kind !== 'local' && !willHaveKey) {
       throw new AiInputError('An API key is required for this provider')
     }
@@ -122,7 +125,7 @@ export class AiProviderService {
           updated_at = excluded.updated_at
       `).run(userId, kind, baseUrl, model, Date.now())
       if (apiKey !== undefined) this.secrets.set(userId, API_KEY_SECRET, apiKey)
-      else if (body.clearApiKey === true || kindChanged) this.secrets.remove(userId, API_KEY_SECRET)
+      else if (body.clearApiKey === true || identityChanged) this.secrets.remove(userId, API_KEY_SECRET)
     })()
     return this.get(userId)!
   }
@@ -298,10 +301,15 @@ export async function* streamProviderChat(
           if (!emitted) throw new AiProviderError('Provider returned no response text')
           return
         }
-        if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) {
-          emitted = true
-          yield event.delta.text
-          combinedSignal.throwIfAborted()
+        if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+          if (typeof event.delta.text !== 'string') {
+            throw new AiProviderError('Provider sent a malformed stream event')
+          }
+          if (event.delta.text) {
+            emitted = true
+            yield event.delta.text
+            combinedSignal.throwIfAborted()
+          }
         }
       } else {
         const providerError = (payload as { error?: { message?: string } })?.error

@@ -17,7 +17,7 @@ import {
   getGeneralBookEntries,
   type ModuleType
 } from '../sword.js'
-import { importSwordZip, SwordImportError } from '../sword-import.js'
+import { importSwordZip, SwordImportError, validSwordModuleName } from '../sword-import.js'
 
 const VALID_TYPES: ModuleType[] = ['BIBLE', 'GENBOOK', 'DICT', 'COMMENTARY']
 
@@ -59,8 +59,14 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     return { modules: await listInstalledModules() }
   })
 
-  app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req) => {
-    await uninstallModule(req.params.module)
+  app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req, reply) => {
+    if (req.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
+    const moduleName = req.params.module
+    // The URL path reserves the current and parent directory segments.
+    if (!validSwordModuleName(moduleName) || moduleName === '.' || moduleName === '..') {
+      return reply.code(400).send({ error: 'Invalid module' })
+    }
+    await uninstallModule(moduleName)
     return { ok: true }
   })
 
