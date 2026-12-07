@@ -1,3 +1,5 @@
+:root { --font-scripture: 'Newsreader', Georgia, serif; }
+
 html, body { margin: 0; padding: 0; height: 100%; }
 body {
   font-family: 'Instrument Sans', sans-serif;
@@ -8,7 +10,23 @@ body {
 
 a { color: var(--accent, #8A3B34); text-decoration: none; }
 a:hover { filter: brightness(0.85); }
+:root[data-theme="ink"] a:hover { filter: brightness(1.15); }
 ::selection { background: rgba(201, 162, 39, 0.3); }
+/* Word being read aloud (engine timings only). A static underline, not color or motion alone,
+   keeps it distinguishable on e-ink and under reduced motion. */
+::highlight(read-aloud-word) {
+  background-color: color-mix(in oklab, var(--accent, #8A3B34) 32%, transparent);
+  color: var(--ink, #231D14);
+  text-decoration: underline 3px var(--ink, #231D14);
+  text-underline-offset: 3px;
+}
+.read-aloud-word {
+  background-color: color-mix(in oklab, var(--accent, #8A3B34) 32%, transparent);
+  color: var(--ink, #231D14);
+  text-decoration: underline;
+  text-decoration-thickness: 3px;
+  text-underline-offset: 3px;
+}
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent, #8A3B34);
   outline-offset: 3px;
@@ -25,7 +43,7 @@ input, textarea { font-family: 'Instrument Sans', sans-serif; }
 .hover-dim:hover { opacity: 0.9; }
 .focus-accent:focus { border-color: var(--accent) !important; }
 
-.serif { font-family: 'Newsreader', Georgia, serif; }
+.serif { font-family: var(--font-scripture); }
 
 /* Thin, unobtrusive scrollbars to match the calm aesthetic. */
 *::-webkit-scrollbar { width: 10px; height: 10px; }

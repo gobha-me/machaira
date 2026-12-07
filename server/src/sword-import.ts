@@ -30,15 +30,18 @@ function isSymlink(entry: Entry): boolean {
   return ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000
 }
 
+function zipReadError(error: unknown): Error {
+  if (error instanceof Error && 'syscall' in error) return error
+  return new SwordImportError('Archive is not a valid ZIP file', { cause: error })
+}
+
 function openZip(path: string): Promise<ZipFile> {
   return new Promise((resolveZip, reject) => {
     yauzl.open(path, { lazyEntries: true }, (error, zip) => {
       if (error || !zip) {
         // ZIP parsing failures describe the upload; filesystem errors still
         // describe a server failure and must keep their original status.
-        reject(error && 'code' in error
-          ? error
-          : new SwordImportError('Archive is not a valid ZIP file', { cause: error }))
+        reject(zipReadError(error))
         return
       }
       resolveZip(zip)
@@ -48,7 +51,7 @@ function openZip(path: string): Promise<ZipFile> {
 
 function entryStream(zip: ZipFile, entry: Entry): Promise<NodeJS.ReadableStream> {
   return new Promise((resolveStream, reject) => {
-    zip.openReadStream(entry, (error, stream) => error || !stream ? reject(error) : resolveStream(stream))
+    zip.openReadStream(entry, (error, stream) => error || !stream ? reject(zipReadError(error)) : resolveStream(stream))
   })
 }
 
@@ -60,7 +63,7 @@ async function extractValidated(zipPath: string, staging: string): Promise<strin
   let expanded = 0
   try {
     await new Promise<void>((resolveEntries, reject) => {
-      zip.once('error', reject)
+      zip.once('error', (error) => reject(zipReadError(error)))
       zip.once('end', resolveEntries)
       zip.on('entry', (entry) => {
         void (async () => {
@@ -94,18 +97,25 @@ async function extractValidated(zipPath: string, staging: string): Promise<strin
   return files
 }
 
+export function validSwordModuleName(name: unknown): name is string {
+  return typeof name === 'string' && name !== '.' && name !== '..' && /^[A-Za-z0-9_.-]{1,80}$/.test(name)
+}
+
 export function parseSwordModuleConfig(text: string): { name: string; driver: string; dataPath: string } {
   const sections = [...text.matchAll(/^\s*\[([^\]]+)]\s*$/gm)]
   if (sections.length !== 1) throw new SwordImportError('Each module configuration must contain exactly one module')
   const section = sections[0][1].trim()
   const driver = text.match(/^\s*ModDrv\s*=\s*(.+?)\s*$/mi)?.[1]?.trim()
   const dataPath = text.match(/^\s*DataPath\s*=\s*(.+?)\s*$/mi)?.[1]?.trim()
-  if (!section || !/^[A-Za-z0-9_.-]{1,80}$/.test(section)) throw new SwordImportError('Module configuration has an invalid name')
+  if (!validSwordModuleName(section)) throw new SwordImportError('Module configuration has an invalid name')
   if (!driver || !MODULE_DRIVERS.has(driver)) throw new SwordImportError('Module uses an unsupported SWORD driver')
   // Validate before normalizing so an interior traversal cannot disappear. Keep
   // the same POSIX path semantics as ZIP entries, independent of the host OS.
   if (!dataPath || dataPath.includes('\\') || dataPath.includes('\0')
     || posix.isAbsolute(dataPath) || dataPath.split('/').includes('..')) {
+    throw new SwordImportError('Module configuration has an unsafe DataPath')
+  }
+  if (['RawLD', 'RawLD4', 'zLD', 'RawGenBook'].includes(driver) && dataPath.endsWith('/')) {
     throw new SwordImportError('Module configuration has an unsafe DataPath')
   }
   const clean = posix.normalize(dataPath).replace(/\/+$/, '')
@@ -123,8 +133,18 @@ export function validateSwordModuleFiles(config: ReturnType<typeof parseSwordMod
     RawGenBook: ['.dat', '.idx', '.bdt']
   }
   const dataPrefix = config.dataPath
-  if (!files.some((file) => file === dataPrefix || file.startsWith(`${dataPrefix}/`)
-    || (suffixes[config.driver] ?? []).some((suffix) => file === `${dataPrefix}${suffix}`))) {
+  const paths = new Set(files)
+  const stemSuffixes = suffixes[config.driver]
+  const hasData = stemSuffixes
+    ? stemSuffixes.every((suffix) => paths.has(`${dataPrefix}${suffix}`))
+    : ['ot', 'nt'].some((testament) => {
+      if (config.driver === 'zText' || config.driver === 'zCom') {
+        return ['b', 'c', 'v'].some((block) => ['zs', 'zv', 'zz'].every((suffix) =>
+          paths.has(`${dataPrefix}/${testament}.${block}${suffix}`)))
+      }
+      return paths.has(`${dataPrefix}/${testament}`) && paths.has(`${dataPrefix}/${testament}.vss`)
+    })
+  if (!hasData) {
     throw new SwordImportError(`Module ${config.name} is missing its configured data files`)
   }
 }

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import type { ServerResponse } from 'node:http'
 import { it } from 'node:test'
-import { streamProviderChat, type AiProviderKind, type ChatInput } from '../src/ai.ts'
+import { AiProviderError, streamProviderChat, type AiProviderKind, type ChatInput } from '../src/ai.ts'
+import { anthropicMessageStop, anthropicTextDelta, listen } from './fixtures/provider-stream.ts'
 
 const input: ChatInput = {
   passage: { reference: 'John 1:1', module: 'WEB', content: 'The Word' },
@@ -10,6 +13,45 @@ const input: ChatInput = {
 
 const openAiDelta = 'data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n'
 const anthropicDelta = 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial"}}\n\n'
+
+for (const prefix of ['', 'Partial']) {
+  const position = prefix ? 'after a valid prefix' : 'as the first delta'
+  it(`rejects malformed Anthropic text ${position} and closes the upstream stream`, async (t) => {
+    let frames = ''
+    const responses: ServerResponse[] = []
+    const upstream = await listen((request, response) => {
+      request.resume()
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.write(frames)
+      // Leave the response open so the client has to cancel the body.
+      responses.push(response)
+    }, { closeOpenConnections: true })
+    t.after(upstream.close)
+
+    const malformedValues = {
+      number: 42, zero: 0, true: true, false: false,
+      object: { value: 'text' }, array: ['text'], null: null, missing: undefined
+    }
+    for (const [label, value] of Object.entries(malformedValues)) {
+      frames = (prefix ? anthropicTextDelta(prefix) : '') + anthropicTextDelta(value) + anthropicMessageStop
+      const deltas: string[] = []
+      await assert.rejects(async () => {
+        const stream = streamProviderChat({
+          config: { kind: 'anthropic', baseUrl: upstream.baseUrl, model: 'test', hasApiKey: true },
+          apiKey: 'fake-key'
+        }, input, t.signal)
+        for await (const delta of stream) deltas.push(delta)
+      }, (error: unknown) => error instanceof AiProviderError &&
+        error.message === 'Provider sent a malformed stream event', label)
+      assert.deepEqual(deltas, prefix ? [prefix] : [], label)
+
+      const response = responses.shift()
+      assert.ok(response, label)
+      if (!response.destroyed) await once(response, 'close', { signal: AbortSignal.timeout(5000) })
+      assert.equal(response.writableEnded, false, label)
+    }
+  })
+}
 
 it('requires provider-specific completion, preserves partial text, and releases the stream', async (t) => {
   const cases: Array<[AiProviderKind, string, boolean]> = [
