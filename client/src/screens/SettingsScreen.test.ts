@@ -4,14 +4,18 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from '@vue/server-renderer'
+import { getByRole } from '@testing-library/dom'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
 import SettingsScreen from './SettingsScreen.vue'
+import { semanticStatusCases } from '../test/fixtures/semanticStatus'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { useSttProvider } from '../stores/sttProvider'
 import { useUi } from '../stores/ui'
 import { useLibrary } from '../stores/library'
+import { useSettings } from '../stores/settings'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 
 vi.mock('../services/db', () => ({
@@ -132,6 +136,48 @@ async function selectOpenOption(wrapper: VueWrapper, inputId: string, query: str
   expect(option, `expected a discovery option matching ${query}`).toBeDefined()
   await option!.trigger('mousedown')
 }
+
+it('lets readers change typography alongside the existing text size and spacing controls', async () => {
+  const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const user = userEvent.setup()
+    const lineHeight = getByRole(document.body, 'combobox', { name: 'Line height' })
+    const lineWidth = getByRole(document.body, 'combobox', { name: 'Maximum line width' })
+    const layout = getByRole(document.body, 'combobox', { name: 'Verse layout' })
+    const decrease = getByRole(document.body, 'button', { name: 'Decrease scripture text size' })
+    const increase = getByRole(document.body, 'button', { name: 'Increase scripture text size' })
+    const spacing = getByRole(document.body, 'switch', { name: 'Extra letter and word spacing' })
+
+    expect(lineHeight).toHaveProperty('value', '1.85')
+    expect(lineWidth).toHaveProperty('value', '620')
+    expect(layout).toHaveProperty('value', 'paragraph')
+
+    await user.selectOptions(lineHeight, '2.2')
+    await user.selectOptions(lineWidth, '280')
+    await user.selectOptions(layout, 'verse-per-line')
+    await user.click(decrease)
+    await user.click(decrease)
+    await user.click(decrease)
+    await user.click(spacing)
+    expect(settings.$state).toMatchObject({
+      lineHeight: 2.2, maxLineWidth: 280, verseLayout: 'verse-per-line', textScale: 0.9, extraSpacing: true
+    })
+    expect(wrapper.get('.step-val').text()).toBe('90%')
+    expect(spacing.getAttribute('aria-checked')).toBe('true')
+
+    await user.selectOptions(layout, 'paragraph')
+    await user.click(increase)
+    await user.click(spacing)
+    expect(settings.$state).toMatchObject({ verseLayout: 'paragraph', textScale: 0.95, extraSpacing: false })
+  } finally {
+    wrapper.unmount()
+    deploymentProviders.mockRestore()
+  }
+})
 
 describe('Settings provider controls', () => {
   it('labels translation choices with friendly names while keeping IDs as option values', async () => {
@@ -439,5 +485,96 @@ describe('Settings voice sample', () => {
     expect(audio.play).toHaveBeenCalledOnce()
     expect(createUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'audio/wav' }))
     expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:voice-unlock')
+  })
+})
+
+describe('durable semantic rebuild controls', () => {
+  it.each(semanticStatusCases)('shows exact Settings status and accent for $name', async ({ status, text, badge, accented, badgeAccented }) => {
+    vi.restoreAllMocks()
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const pinia = createPinia()
+    const semantic = useSemanticIndex(pinia)
+    semantic.status = status
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      const line = wrapper.get('.semantic-job-status')
+      const label = wrapper.get('#semantic-search .soon')
+      expect(line.get('span:first-child').text()).toBe(text)
+      expect(line.get('[aria-live="polite"]').text()).toBe(text)
+      expect(line.classes().includes('failed')).toBe(accented)
+      expect(label.text()).toBe(badge)
+      expect(label.classes().includes('failed')).toBe(badgeAccented)
+    } finally {
+      semantic.reset()
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('C3 shows textual status beneath Rebuild, disables it while building and cancels once; C5 throttles live announcements', async () => {
+    vi.restoreAllMocks()
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const pinia = createPinia()
+    const semantic = useSemanticIndex(pinia)
+    semantic.provider = { kind: 'local', baseUrl: 'http://localhost:1234/v1', model: 'tiny', batchSize: 32, hasApiKey: false }
+    const ready = { ...semantic.status, state: 'ready' as const, chunkCount: 100, modules: ['WEB'], model: 'tiny', updatedAt: 1 }
+    const running = (percent: number) => ({ ...ready, state: 'building' as const, job: { planned: 100, processed: percent, percent, restarted: false, retries: 0, startedAt: 2 } })
+    semantic.status = ready
+    const start = vi.spyOn(api, 'rebuildSemanticIndex').mockResolvedValue(running(41))
+    const poll = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(running(42))
+    const cancel = vi.spyOn(api, 'cancelSemanticIndexRebuild').mockResolvedValue({ ...ready, lastError: 'Cancelled. The previous index is still in use.', lastErrorAt: 3 })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      vi.useFakeTimers()
+      const button = (label: string) => wrapper.findAll('button').find((node) => node.text() === label)
+      const badge = () => wrapper.get('#semantic-search .soon').text()
+      const status = () => wrapper.get('.semantic-job-status')
+      const live = () => status().get('[aria-live="polite"]').text()
+      expect(badge()).toBe('Ready')
+      expect(button('Cancel')).toBeUndefined()
+      await button('Rebuild')!.trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(start).toHaveBeenCalledOnce()
+      expect(badge()).toBe('Building 41%')
+      expect(button('Rebuild')!.attributes('disabled')).toBeDefined()
+      expect(button('Cancel')!.element.tagName).toBe('BUTTON')
+      expect(status().text()).toContain('Building 41%')
+      expect(button('Rebuild')!.element.compareDocumentPosition(status().element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const initial = live()
+      expect(initial).toContain('Building')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(poll).toHaveBeenCalledOnce()
+      expect(badge()).toBe('Building 42%')
+      expect(live()).toBe(initial)
+      poll.mockResolvedValue(running(43))
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(badge()).toBe('Building 43%')
+      expect(live()).toBe(initial)
+      poll.mockResolvedValue(running(50))
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(live()).toBe('Building 50%')
+      await button('Cancel')!.trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(button('Cancel')).toBeUndefined()
+      expect(live()).toBe('Ready · Cancelled. The previous index is still in use.')
+      expect(button('Rebuild')!.attributes('disabled')).toBeUndefined()
+      semantic.applyStatus(running(50))
+      poll.mockResolvedValue({ ...ready, state: 'error', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: 'Provider returned 500', lastErrorAt: 4 })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(live()).toBe('Error: Provider returned 500')
+      semantic.applyStatus(running(50))
+      poll.mockResolvedValue(ready)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(live()).toBe('Ready')
+    } finally {
+      semantic.reset()
+      wrapper.unmount()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 })

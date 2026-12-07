@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isDeuterocanonicalBook } from '@machaira/scripture'
 import { useRoute } from 'vue-router'
 import { useReader } from '../stores/reader'
@@ -51,6 +51,14 @@ watch(q, () => {
 }, { flush: 'sync' })
 watch([scope, mode], invalidate, { flush: 'sync' })
 onUnmounted(invalidate)
+// Keep the query, results, and any pending search available across navigation for Back.
+let wasDeactivated = false
+onDeactivated(() => {
+  wasDeactivated = true
+})
+onActivated(() => {
+  if (wasDeactivated) void semantic.load().catch(() => undefined)
+})
 
 onMounted(() => {
   void Promise.all([lib.load(), semantic.load()]).catch(() => undefined)
@@ -95,6 +103,7 @@ async function execute(related = false) {
   const query = q.value.trim()
   invalidate()
   if (!query) { searched.value = false; return }
+  if (mode.value === 'meaning' && !semantic.searchable) mode.value = 'exact'
   const activeGeneration = generation
   const requestedMode = mode.value
   const requestedScope = scope.value
@@ -279,18 +288,19 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
       </p>
 
       <div
-        v-if="!semantic.searchable || semantic.status.lastError || semantic.error"
+        class="semantic-live"
+        aria-live="polite"
+      >
+        {{ semantic.announcedSearchStatus }}
+      </div>
+      <div
+        v-if="!semantic.searchable || semantic.status.summary || semantic.status.lastError || semantic.error || semantic.status.nextManualRebuildAt"
         class="status"
         role="status"
+        aria-live="off"
       >
-        <div v-if="!semantic.searchable">
-          Semantic index: {{ semantic.status.state }} · {{ semantic.statusText }}
-        </div>
-        <div v-else-if="semantic.status.lastError">
-          The last rebuild failed; meaning search still uses the old index.
-        </div>
-        <div v-if="semantic.status.lastError">
-          Last rebuild error: {{ semantic.status.lastError }}
+        <div :class="{ error: semantic.statusHasNotice }">
+          {{ semantic.searchStatusText }}
         </div>
         <div v-if="semantic.error">
           {{ semantic.error }}
@@ -417,6 +427,16 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
 </template>
 
 <style scoped>
+.semantic-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .scroll {
   flex: 1;
   overflow-y: auto;

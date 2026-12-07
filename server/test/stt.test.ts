@@ -8,6 +8,7 @@ import { describe, it } from 'node:test'
 import Database from 'better-sqlite3'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -113,14 +114,7 @@ describe('STT configuration API', () => {
       })
       assert.doesNotMatch(saved.body, /local-stt-secret|cloud-stt-secret/)
 
-      await app.inject({
-        method: 'POST', url: '/api/users', headers: { cookie: owner },
-        payload: { username: 'Reader', password: 'reader secure password', role: 'member' }
-      })
-      const member = cookie(await app.inject({
-        method: 'POST', url: '/api/auth/login',
-        payload: { username: 'Reader', password: 'reader secure password' }
-      }))
+      const member = await provisionMemberSession(app, owner)
       assert.deepEqual((await app.inject({
         method: 'GET', url: '/api/stt/config', headers: { cookie: member }
       })).json().config, { order: ['browser'], local: null, cloud: null })
@@ -434,6 +428,18 @@ describe('STT schema migration', () => {
         id TEXT PRIMARY KEY, username TEXT NOT NULL, username_normalized TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL, role TEXT NOT NULL, disabled_at INTEGER, created_at INTEGER NOT NULL
       );
+      CREATE TABLE semantic_index_runs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider_signature TEXT NOT NULL,
+        module_signature TEXT NOT NULL,
+        dimension INTEGER,
+        status TEXT NOT NULL CHECK (status IN ('building', 'ready', 'failed')),
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        error TEXT
+      );
       CREATE TABLE tts_configs (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         provider_order_json TEXT NOT NULL,
@@ -449,7 +455,7 @@ describe('STT schema migration', () => {
     const db = openDatabase(filename)
     try {
       const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }
-      assert.equal(version.version, 12)
+      assert.equal(version.version, 16)
       db.prepare(`
         INSERT INTO stt_configs (user_id, provider_order_json, updated_at)
         VALUES ('user-1', '["browser"]', 1)

@@ -1,17 +1,36 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from 'vue'
 import { api, ApiError, type TtsConfig, type TtsTier } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
-import { splitSpeechText } from '../utils/speechChunks'
+import { speechWordAt, splitSpeechText } from '../utils/speechChunks'
 
 export interface SpokenVerse {
   n: number
   text: string
 }
 
+interface SpeechBoundaryEventLike {
+  name?: string
+  charIndex: number
+  charLength?: number
+}
+
 interface SpeechSynthesisUtteranceLike {
   onstart: (() => void) | null
   onend: (() => void) | null
   onerror: ((event: { error: string }) => void) | null
+  onboundary?: ((event: SpeechBoundaryEventLike) => void) | null
+}
+
+/**
+ * The word being spoken, as reported by engine timings (SpeechSynthesis boundary
+ * events). Offsets index the verse text with whitespace collapsed and trimmed.
+ * Null when the engine provides no timings; follow-along then stays verse-level.
+ */
+export interface SpokenWord {
+  verse: number
+  start: number
+  end: number
+  text: string
 }
 
 interface SpeechSynthesisLike {
@@ -39,7 +58,7 @@ class ReadAloudCancelledError extends Error {
 
 export interface ReadAloudEnvironment {
   synthesis: SpeechSynthesisLike | null
-  createUtterance: ((text: string) => SpeechSynthesisUtteranceLike) | null
+  createUtterance: ((text: string, voiceURI?: string | null) => SpeechSynthesisUtteranceLike) | null
   createAudio: (() => {
     audio: AudioLike
     unlock: () => void
@@ -53,6 +72,7 @@ export interface ReadAloudOptions {
   verses: () => readonly SpokenVerse[]
   startVerse: () => number | null
   config: () => TtsConfig
+  browserVoice?: () => string | null
   onComplete?: () => void
 }
 
@@ -253,6 +273,10 @@ class RemoteAudioBuffer {
   }
 }
 
+export function availableBrowserVoices(): SpeechSynthesisVoice[] {
+  return typeof window === 'undefined' ? [] : window.speechSynthesis?.getVoices?.() ?? []
+}
+
 function browserEnvironment(): ReadAloudEnvironment {
   const speechAvailable = typeof window !== 'undefined'
     && 'speechSynthesis' in window
@@ -271,7 +295,12 @@ function browserEnvironment(): ReadAloudEnvironment {
       resume: () => window.speechSynthesis.resume()
     } : null,
     createUtterance: speechAvailable
-      ? (text) => new SpeechSynthesisUtterance(text) as unknown as SpeechSynthesisUtteranceLike
+      ? (text, voiceURI) => {
+          const utterance = new SpeechSynthesisUtterance(text)
+          const voice = voiceURI && availableBrowserVoices().find((item) => item.voiceURI === voiceURI)
+          if (voice) utterance.voice = voice
+          return utterance as unknown as SpeechSynthesisUtteranceLike
+        }
       : null,
     createAudio: audioAvailable ? () => {
       const audio = new Audio()
@@ -380,6 +409,7 @@ export function createReadAloudController(
   const preparationTarget = ref(0)
   const currentVerse = ref<number | null>(null)
   const currentIndex = ref<number | null>(null)
+  const currentWord = ref<SpokenWord | null>(null)
   const currentProvider = ref<TtsTier | null>(null)
   const completed = ref(false)
   const error = ref<string | null>(null)
@@ -388,6 +418,8 @@ export function createReadAloudController(
   let playbackGeneration = 0
   let config: TtsConfig | null = null
   let verses: readonly SpokenVerse[] = []
+  // Offset of each queued chunk within its verse's whitespace-normalized text.
+  let chunkOffsets: number[] = []
   // Count every successfully synthesized verse once, including audio already
   // consumed and evicted from the bounded buffer.
   const preparedVerses = new Set<number>()
@@ -456,6 +488,7 @@ export function createReadAloudController(
   }
 
   function cancelCurrentPlayback(): void {
+    currentWord.value = null
     const settle = settleBrowser
     settleBrowser = null
     clearBrowserWatchdog()
@@ -485,17 +518,19 @@ export function createReadAloudController(
     pendingChunksByVerse.clear()
   }
 
-  function playBrowser(text: string, token: number): Promise<void> {
+  function playBrowser(text: string, token: number, verse: number, offset: number): Promise<void> {
     const synthesis = environment.synthesis
     const createUtterance = environment.createUtterance
     if (!synthesis || !createUtterance) return Promise.reject(new Error('Browser speech is unavailable'))
     return new Promise((resolve, reject) => {
-      const utterance = createUtterance(text)
+      const utterance = createUtterance(text, options.browserVoice?.())
       let settled = false
       const finish = (failure?: Error) => {
         if (settled) return
         settled = true
         utterance.onstart = null
+        utterance.onboundary = null
+        currentWord.value = null
         preparing.value = false
         playing.value = false
         clearBrowserWatchdog()
@@ -517,6 +552,27 @@ export function createReadAloudController(
         if (settled) return
         preparing.value = false
         playing.value = true
+      }
+      utterance.onboundary = (event) => {
+        if (settled || token !== generation) return
+        if (event.name && event.name !== 'word') return
+        let start = Math.floor(event.charIndex)
+        if (!Number.isFinite(start) || start < 0 || start >= text.length) return
+        while (start < text.length && /\s/.test(text[start]!)) start += 1
+        const reported = event.charLength && Number.isFinite(event.charLength) && event.charLength > 0
+          ? text.slice(start, start + event.charLength).trim()
+          : ''
+        const word = reported ? { index: start, segment: reported } : speechWordAt(text, start)
+        if (!word) {
+          currentWord.value = null
+          return
+        }
+        currentWord.value = {
+          verse,
+          start: offset + word.index,
+          end: offset + word.index + word.segment.length,
+          text: word.segment
+        }
       }
       utterance.onend = () => finish()
       utterance.onerror = (event) => {
@@ -667,8 +723,9 @@ export function createReadAloudController(
         currentProvider.value = tier
         currentVerse.value = verse.n
         currentIndex.value = index
+        currentWord.value = null
         if (tier === 'browser') {
-          await playBrowser(verse.text, token)
+          await playBrowser(verse.text, token, verse.n, chunkOffsets[index] ?? 0)
         } else {
           if (bufferedTier !== tier) {
             buffer?.clear()
@@ -740,10 +797,19 @@ export function createReadAloudController(
     const chapterVerses = options.verses()
     const found = chapterVerses.findIndex((verse) => verse.n === options.startVerse())
     let chunked = false
+    const offsets: number[] = []
     // Snapshot the chapter tail and retain verse numbers across bounded chunks.
     const queued = chapterVerses.slice(Math.max(0, found)).flatMap((verse) => {
       const parts = splitSpeechText(verse.text)
       chunked ||= parts.length > 1
+      const normalized = verse.text.trim().replace(/\s+/g, ' ')
+      let cursor = 0
+      for (const part of parts) {
+        const at = normalized.indexOf(part, cursor)
+        const offset = at >= 0 ? at : cursor
+        offsets.push(offset)
+        cursor = offset + part.length
+      }
       return parts.map((text) => ({ ...verse, text }))
     })
     if (!queued.length) {
@@ -754,6 +820,7 @@ export function createReadAloudController(
     cancelSession()
     unavailable.clear()
     verses = queued
+    chunkOffsets = offsets
     for (const verse of verses) {
       pendingChunksByVerse.set(verse.n, (pendingChunksByVerse.get(verse.n) ?? 0) + 1)
     }
@@ -866,6 +933,7 @@ export function createReadAloudController(
     playing.value = false
     currentVerse.value = null
     currentIndex.value = null
+    currentWord.value = null
     currentProvider.value = null
     completed.value = false
     error.value = null
@@ -882,6 +950,7 @@ export function createReadAloudController(
     preparationTarget,
     preparationProgress,
     currentVerse,
+    currentWord,
     currentProvider,
     completed,
     error,
@@ -902,7 +971,14 @@ export function createReadAloudController(
 
 export function useReadAloud(options: Omit<ReadAloudOptions, 'config'>) {
   const tts = useTtsProvider()
-  const controller = createReadAloudController({ ...options, config: () => tts.config })
+  const controller = createReadAloudController({
+    ...options,
+    config: () => {
+      const voiceURI = options.browserVoice?.()
+      if (!voiceURI || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return tts.config
+      return { ...tts.config, order: ['browser', ...tts.config.order.filter((tier) => tier !== 'browser')] }
+    }
+  })
   watch(() => tts.config, controller.stop, { deep: true })
   onBeforeUnmount(controller.stop)
   return controller

@@ -9,6 +9,7 @@ import { api, ApiError, type SearchHit, type SemanticSearchHit } from '../servic
 import { useUi } from '../stores/ui'
 import { useLibrary } from '../stores/library'
 import { useSemanticIndex } from '../stores/semanticIndex'
+import { semanticStatusCases } from '../test/fixtures/semanticStatus'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 import SearchScreen from './SearchScreen.vue'
 import { createMemoryHistory } from 'vue-router'
@@ -55,7 +56,7 @@ async function scope(label: string) {
 }
 
 describe('search request ownership and scopes', () => {
-  it.each(['unconfigured', 'stale', 'failed', 'empty', 'building'] as const)(
+  it.each(['unconfigured', 'stale', 'error', 'empty', 'building'] as const)(
     'Find related falls back to exact when semantic search is %s', async (state) => {
       useSemanticIndex().status.state = state
       const meaning = vi.spyOn(api, 'semanticSearch').mockRejectedValue(new Error('must not call'))
@@ -143,10 +144,10 @@ describe('search request ownership and scopes', () => {
     expect(exact).not.toHaveBeenCalled()
   })
 
-  it.each(['stale', 'failed', 'unconfigured'] as const)(
+  it.each(['stale', 'error', 'unconfigured'] as const)(
     'shows exact-search results through /api/search with a %s semantic index', async (state) => {
       useSemanticIndex().status.state = state
-      useSemanticIndex().status.lastError = state === 'failed' ? 'Embedding provider unavailable' : null
+      useSemanticIndex().status.lastError = state === 'error' ? 'Embedding provider unavailable' : null
       const meaning = vi.spyOn(api, 'semanticSearch').mockRejectedValue(new Error('Semantic search must not run'))
       const index = vi.spyOn(api, 'semanticIndexStatus').mockRejectedValue(new Error('Index status unavailable'))
       const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ results: [hit('In the beginning')] })))
@@ -164,15 +165,18 @@ describe('search request ownership and scopes', () => {
     }
   )
 
-  it.each(['unconfigured', 'empty', 'stale', 'failed', 'building'] as const)(
+  it.each(['unconfigured', 'empty', 'stale', 'error', 'building'] as const)(
     'shows the %s state, last rebuild error, and a direct Settings link', async (state) => {
       const semantic = useSemanticIndex()
       semantic.status.state = state
-      semantic.status.lastError = 'Embedding request timed out or was cancelled <script>alert(1)</script>'
+      semantic.status.lastError = state === 'empty' ? null : 'Embedding request timed out or was cancelled <script>alert(1)</script>'
+      semantic.status.staleReason = state === 'stale' ? 'library changed' : null
+      semantic.status.job = state === 'building' ? { processed: 42, planned: 100, percent: 42, restarted: false, retries: 0, startedAt: 1 } : null
       await flushPromises()
       const status = wrapper.get('[role="status"]')
-      expect(status.text()).toContain(`Semantic index: ${state}`)
-      expect(status.text()).toContain(semantic.status.lastError)
+      const labels = { unconfigured: 'Not set up', empty: 'Not built yet', stale: 'Out of date: library changed', error: 'Error:', building: 'Building 42%. Meaning search unlocks when it finishes.' }
+      expect(status.text()).toContain(labels[state])
+      if (semantic.status.lastError) expect(status.text()).toContain(semantic.status.lastError)
       expect(status.find('script').exists()).toBe(false)
       expect(wrapper.findAll('button.mode')[1].attributes('disabled')).toBeDefined()
       await status.get('button').trigger('click')
@@ -182,9 +186,36 @@ describe('search request ownership and scopes', () => {
       semantic.status.lastError = null
       await flushPromises()
       expect(wrapper.get('[role="status"]').text()).toContain('Settings → Semantic search')
-      expect(wrapper.text()).not.toContain('Last rebuild error:')
+      expect(wrapper.text()).not.toContain('Last rebuild failed:')
     }
   )
+
+  it.each(semanticStatusCases)('shows exact Search status and accent for $name', async ({ status, text, accented }) => {
+    useSemanticIndex().status = status
+    await flushPromises()
+    const line = wrapper.get('.status[role="status"] > div:first-child')
+    expect(line.text()).toBe(text)
+    expect(line.classes().includes('error')).toBe(accented)
+    expect(wrapper.get('.semantic-live[aria-live="polite"]').text()).toBe(text)
+  })
+
+  it('C4 displays the building unlock sentence, takes the reader to Settings, and enables meaning only at ready', async () => {
+    const semantic = useSemanticIndex()
+    semantic.status = { ...semantic.status, state: 'building', job: { processed: 42, planned: 100, percent: 42, restarted: false, retries: 0, startedAt: 1 } }
+    await flushPromises()
+    const status = wrapper.get('[role="status"]')
+    expect(status.get('div').text()).toBe('Building 42%. Meaning search unlocks when it finishes.')
+    const meaning = wrapper.findAll('button.mode').find((button) => button.text() === 'By meaning')!
+    expect(meaning.attributes('disabled')).toBeDefined()
+    await status.get('button').trigger('click')
+    await flushPromises()
+    expect(useUi().screen).toBe('settings')
+    expect(useUi().settingsSection).toBe('semantic-search')
+    semantic.status = { ...semantic.status, state: 'ready', job: null }
+    await flushPromises()
+    expect(meaning.attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  })
 
   it('shows a status fetch failure and a Settings link even when the last known index was ready', async () => {
     useSemanticIndex().error = 'Could not load index status'
@@ -193,14 +224,14 @@ describe('search request ownership and scopes', () => {
     expect(wrapper.get('[role="status"] button').text()).toBe('Settings → Semantic search')
   })
 
-  it('keeps meaning search enabled after a failed rebuild and explains that it uses the old index', async () => {
+  it('keeps meaning search enabled after a failed rebuild and shows the Ready failure status', async () => {
     const semantic = useSemanticIndex()
     semantic.status.lastError = 'Embedding request failed after 3 attempts at batch size 1'
     const meaning = vi.spyOn(api, 'semanticSearch').mockResolvedValue([{ ...hit('Previous index result'), distance: 0 }])
     await flushPromises()
-    expect(wrapper.get('[role="status"]').text()).toContain('The last rebuild failed')
+    expect(wrapper.get('[role="status"]').text()).toContain('Ready · Last rebuild failed:')
     expect(wrapper.get('[role="status"]').text()).toContain(semantic.status.lastError)
-    expect(wrapper.get('[role="status"]').text()).toContain('still uses the old index')
+    expect(semantic.searchable).toBe(true)
     expect(wrapper.findAll('button.mode')[1].attributes('disabled')).toBeUndefined()
     await wrapper.findAll('button.mode')[1].trigger('click')
     await search('love')
@@ -215,11 +246,12 @@ describe('search request ownership and scopes', () => {
 
   it('does not advertise searching an old index when the failed rebuild has no usable index', async () => {
     const semantic = useSemanticIndex()
-    semantic.status.state = 'failed'
+    semantic.status.state = 'error'
     semantic.status.lastError = 'provider offline'
     await flushPromises()
-    expect(wrapper.get('[role="status"]').text()).toContain('Semantic index: failed')
-    expect(wrapper.get('[role="status"]').text()).not.toContain('still uses the old index')
+    expect(wrapper.get('[role="status"]').text()).toContain('Error: provider offline')
+    expect(wrapper.get('[role="status"]').text()).not.toContain('The previous index is still in use')
+    expect(wrapper.get('[role="status"]').text()).not.toMatch(/\bReady\b/)
     expect(wrapper.findAll('button.mode')[1].attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('provider offline')
   })
@@ -537,29 +569,21 @@ describe('search accessibility', () => {
     expect(wrapper.find('.hint').exists()).toBe(false)
   })
 
-  it('opens a named ancient-writing dialog from the keyboard and returns focus after close', async () => {
+  it('opens the correctly named ancient-writing result from the keyboard', async () => {
     const user = userEvent.setup()
+    const open = vi.spyOn(useUi(), 'openGeneralBook').mockImplementation(() => undefined)
     vi.spyOn(api, 'search').mockResolvedValue([
       { kind: 'general-book', module: 'Ancient', key: 'Entry', title: 'Entry <script>', content: '<script>unsafe</script>' }
     ])
     await search('entry')
     await flushPromises()
     const result = wrapper.get('button.result').element as HTMLElement
+    expect(result.getAttribute('aria-label')).toBe('Read Entry <script> in Ancient')
+    expect(document.getElementById(result.getAttribute('aria-describedby')!)?.textContent).toBe('<script>unsafe</script>')
+    expect(result.querySelector('script')).toBeNull()
     result.focus()
     await user.keyboard('{Enter}')
-    const dialog = document.querySelector('[role="dialog"]')!
-    expect(dialog.getAttribute('aria-modal')).toBe('true')
-    expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent).toBe('Entry <script>')
-    expect(dialog.querySelector('script')).toBeNull()
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Close')
-    await user.tab()
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Close')
-    await user.keyboard('{Escape}')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(document.activeElement).toBe(result)
-    await user.keyboard(' ')
-    await user.keyboard('{Enter}')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(open).toHaveBeenCalledExactlyOnceWith('Ancient', 'Entry')
     expect(document.activeElement).toBe(result)
   })
 })

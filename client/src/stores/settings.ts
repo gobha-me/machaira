@@ -1,5 +1,8 @@
 import { defineStore } from 'pinia'
-import { parseUserPreferences, parsePreferences, type ReaderPreferences, type UserPreferences } from '@machaira/scripture'
+import { toRaw } from 'vue'
+import {
+  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, type ReaderPreferences, type UserPreferences
+} from '@machaira/scripture'
 import { api } from '../services/api'
 import { AccountCache } from '../services/accountCache'
 import {
@@ -12,9 +15,62 @@ import {
 } from '../theme'
 
 const KEY = 'sword.settings.v1'
+export type SetupPreferences = Pick<Partial<ReaderPreferences>,
+  'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI'>
+
+type TypographyField = typeof READER_TYPOGRAPHY_FIELDS[number]
+type PendingTypography = Partial<Record<TypographyField, number>>
+type CachedPreferences = UserPreferences & {
+  preferences: UserPreferences['preferences'] & { pendingTypography?: PendingTypography }
+}
 
 const settingsKey = (userId: string) => `${KEY}:${encodeURIComponent(userId)}`
-const syncs = new WeakMap<object, AccountCache<UserPreferences>>()
+// Components and setup callbacks can hold different Vue proxies for the same store.
+const syncs = new WeakMap<object, AccountCache<CachedPreferences>>()
+
+function parseCachedPreferences(value: unknown): CachedPreferences | null {
+  const parsed = parseUserPreferences(value)
+  if (!parsed) return null
+  // Keep edit revisions alongside the local snapshot so pending edits survive a reload.
+  const stored = (value as CachedPreferences).preferences.pendingTypography
+  const pendingTypography: PendingTypography = {}
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
+    const revision = stored?.[field]
+    if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0 &&
+        revision <= parsed.updated_at && parsed.preferences[field] !== undefined) {
+      pendingTypography[field] = revision
+    }
+  }
+  if (Object.keys(pendingTypography).length === 0) return parsed
+  return { ...parsed, preferences: { ...parsed.preferences, pendingTypography } }
+}
+
+function savePreferences(value: CachedPreferences): Promise<UserPreferences> {
+  const { pendingTypography, ...preferences } = value.preferences
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
+    if (pendingTypography?.[field] === undefined) delete preferences[field]
+  }
+  return api.savePreferences({ preferences, updated_at: value.updated_at })
+}
+
+function acknowledgeTypography(
+  current: CachedPreferences, submitted: CachedPreferences, remote: UserPreferences
+): CachedPreferences {
+  const { pendingTypography, ...preferences } = current.preferences
+  if (!pendingTypography || !submitted.preferences.pendingTypography) return current
+  const remaining = { ...pendingTypography }
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
+    const revision = submitted.preferences.pendingTypography[field]
+    if (revision !== undefined && remaining[field] === revision &&
+        remote.preferences[field] === submitted.preferences[field]) {
+      delete remaining[field]
+    }
+  }
+  return {
+    ...current,
+    preferences: Object.keys(remaining).length ? { ...preferences, pendingTypography: remaining } : preferences
+  }
+}
 
 function defaults(): ReaderPreferences {
   return {
@@ -22,7 +78,11 @@ function defaults(): ReaderPreferences {
     accent: DEFAULT_ACCENT_LIGHT,
     textScale: 1,
     extraSpacing: false,
+    lineHeight: 1.85,
+    maxLineWidth: 620,
+    verseLayout: 'paragraph',
     followAlong: true,
+    browserVoiceURI: null,
     drawApocrypha: true,
     alwaysCite: true,
     showFootnotes: true,
@@ -48,9 +108,12 @@ export const useSettings = defineStore('settings', {
   },
   actions: {
     activateUser(userId: string | null) {
-      syncs.get(this)?.activate(null)
+      syncs.get(toRaw(this))?.activate(null)
       this.$reset()
-      if (!userId) return
+      if (!userId) {
+        syncs.delete(toRaw(this))
+        return
+      }
       try {
         const legacy = localStorage.getItem(KEY)
         if (legacy !== null) {
@@ -64,21 +127,57 @@ export const useSettings = defineStore('settings', {
       } catch {
         // Migration and cache access are best effort when storage is corrupt or unavailable.
       }
-      const sync = new AccountCache<UserPreferences>({
+      const sync = new AccountCache<CachedPreferences>({
         key: settingsKey,
-        parse: parseUserPreferences,
+        parse: parseCachedPreferences,
         get: () => api.preferences(),
-        put: (value) => api.savePreferences(value),
-        apply: (value) => this.$patch({ ...defaults(), ...value.preferences })
+        put: savePreferences,
+        apply: (value) => {
+          const { pendingTypography, ...preferences } = value.preferences
+          this.$patch({ ...defaults(), ...preferences })
+        },
+        reconcileSave: acknowledgeTypography
       })
-      syncs.set(this, sync)
+      syncs.set(toRaw(this), sync)
       sync.activate(userId)
     },
     async restore(): Promise<void> {
-      await syncs.get(this)?.restore()
+      await syncs.get(toRaw(this))?.restore()
     },
-    persist() {
-      syncs.get(this)?.update({ preferences: { ...this.$state } })
+    async saveSetupPreferences(choices: SetupPreferences): Promise<boolean> {
+      const sync = syncs.get(toRaw(this))
+      if (!sync) return false
+      if (Object.keys(choices).length === 0) return true
+      const remote = await api.preferences()
+      if (sync !== syncs.get(toRaw(this))) return false
+      const local = sync.current
+      const latest: CachedPreferences | null = local && local.updated_at > (remote?.updated_at ?? -1) ? local : remote
+      const { pendingTypography: _pending, ...preferences } = latest?.preferences ?? {}
+      const saved = await api.savePreferences({
+        preferences: { ...preferences, ...choices },
+        updated_at: Math.max(Date.now(), (latest?.updated_at ?? 0) + 1)
+      })
+      if (sync !== syncs.get(toRaw(this))) return false
+      for (const key of Object.keys(choices) as (keyof SetupPreferences)[]) {
+        if (saved.preferences[key] !== choices[key]) throw new Error('Your choices could not be saved. Try again.')
+      }
+      return true
+    },
+    persist(changedTypography?: TypographyField) {
+      const sync = syncs.get(toRaw(this))
+      if (!sync) return
+      const preferences: CachedPreferences['preferences'] = { ...this.$state }
+      if (preferences.browserVoiceURI === null) delete preferences.browserVoiceURI
+      // An absent typography field in the account snapshot only has a display default.
+      for (const field of READER_TYPOGRAPHY_FIELDS) {
+        if (field !== changedTypography && sync.current?.preferences[field] === undefined) {
+          delete preferences[field]
+        }
+      }
+      const pendingTypography = { ...sync.current?.preferences.pendingTypography }
+      if (changedTypography) pendingTypography[changedTypography] = (sync.current?.updated_at ?? 0) + 1
+      if (Object.keys(pendingTypography).length) preferences.pendingTypography = pendingTypography
+      sync.update({ preferences })
     },
     setTheme(theme: ThemeId) {
       this.theme = theme
@@ -107,6 +206,18 @@ export const useSettings = defineStore('settings', {
       )
       this.textScale = Math.round(next * 100) / 100
       this.persist()
+    },
+    setLineHeight(height: number) {
+      this.lineHeight = height
+      this.persist('lineHeight')
+    },
+    setMaxLineWidth(width: number) {
+      this.maxLineWidth = width
+      this.persist('maxLineWidth')
+    },
+    setVerseLayout(layout: ReaderPreferences['verseLayout']) {
+      this.verseLayout = layout
+      this.persist('verseLayout')
     },
     toggle(
       key:
