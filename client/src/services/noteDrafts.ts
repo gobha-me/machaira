@@ -53,13 +53,14 @@ export function readNoteDrafts(userId: string): Note[] {
   return [...drafts.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
 }
 
-export function writeNoteDraft(userId: string, note: Note, retry = false): void {
+export function writeNoteDraft(userId: string, note: Note, retry = false): boolean {
   const storageKey = draftKey(userId, note.id)
   if (retry) {
     const stored = readDraft(storageKey)
-    if (stored && stored.updatedAt >= note.updatedAt && !sameRevision(stored, note)) return
+    if (stored && stored.updatedAt >= note.updatedAt && !sameRevision(stored, note)) return false
   }
   localStorage.setItem(storageKey, JSON.stringify(note))
+  return true
 }
 
 function sameRevision(a: Note, b: Note): boolean {
@@ -68,17 +69,21 @@ function sameRevision(a: Note, b: Note): boolean {
     JSON.stringify(a.refs) === JSON.stringify(b.refs)
 }
 
-export function clearNoteDraft(userId: string, acknowledged: Note): void {
+export function clearNoteDraft(userId: string, acknowledged: Note, superseded?: Note): void {
   const storageKey = draftKey(userId, acknowledged.id)
   const stored = readDraft(storageKey)
+  const matchesAcknowledged = (note: Note) => sameRevision(note, acknowledged) ||
+    (superseded !== undefined && sameRevision(note, superseded))
   // Another tab may already have written a different revision of this note.
-  if (stored && !sameRevision(stored, acknowledged)) return
+  // A failed storage write can also leave our own prior revision in place; clear
+  // that exact superseded copy, not just anything with an earlier wall-clock time.
+  if (stored && !matchesAcknowledged(stored)) return
   const legacy = readLegacyDrafts(userId)
   const remaining = legacy.filter((note) => note.id !== acknowledged.id ||
-    !(sameRevision(note, acknowledged) || (stored !== null && note.updatedAt <= acknowledged.updatedAt)))
+    !(matchesAcknowledged(note) || (stored !== null && note.updatedAt <= acknowledged.updatedAt)))
   if (remaining.length !== legacy.length) {
     if (remaining.length) localStorage.setItem(key(userId), JSON.stringify(remaining))
     else localStorage.removeItem(key(userId))
   }
-  if (stored && sameRevision(stored, acknowledged)) localStorage.removeItem(storageKey)
+  if (stored) localStorage.removeItem(storageKey)
 }

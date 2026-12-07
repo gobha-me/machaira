@@ -25,6 +25,20 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function failingStorage(shouldFail: (value: string) => boolean) {
+  const storage = localStorage
+  vi.stubGlobal('localStorage', {
+    get length() { return storage.length },
+    key: (index: number) => storage.key(index),
+    getItem: (key: string) => storage.getItem(key),
+    removeItem: (key: string) => storage.removeItem(key),
+    setItem: (key: string, value: string) => {
+      if (shouldFail(value)) throw new Error('Quota exceeded')
+      storage.setItem(key, value)
+    }
+  })
+}
+
 describe('notes store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -328,6 +342,68 @@ describe('notes store', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(readNoteDrafts('reader')).toEqual([newer])
     expect(notes.dirty).toEqual({})
+  })
+
+  it('does not resurrect an older own draft after a newer failed storage write is acknowledged', async () => {
+    vi.useFakeTimers()
+    failingStorage(value => value.includes('Rev two'))
+    const update = vi.spyOn(api, 'updateNote').mockResolvedValue({ ...baseNote, body: 'Rev two', updatedAt: 999 })
+    const tab = useNotes()
+    tab.activateUser('reader')
+    tab.list = [baseNote]
+    tab.saveFor(baseNote.id, { body: 'Rev one' })
+    tab.saveFor(baseNote.id, { body: 'Rev two' })
+    expect(tab.draftError).toContain('Could not keep a local copy')
+    expect(readNoteDrafts('reader')).toEqual([expect.objectContaining({ body: 'Rev one' })])
+    await vi.advanceTimersByTimeAsync(400)
+    expect(tab.draftError).toBeNull()
+    tab.resetPersonalData()
+    const reopened = useNotes(createPinia())
+    reopened.activateUser('reader')
+    reopened.flushPending()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(update.mock.calls.map(call => call[1].body)).toEqual(['Rev two'])
+    expect(reopened.list).toEqual([])
+    reopened.resetPersonalData()
+  })
+
+  it('does not resurrect a deleted note whose latest draft write failed', async () => {
+    vi.useFakeTimers()
+    failingStorage(value => value.includes('Rev two'))
+    vi.spyOn(api, 'updateNote').mockRejectedValue(new Error('offline'))
+    vi.spyOn(api, 'deleteNote').mockResolvedValue(undefined)
+    const tab = useNotes()
+    tab.activateUser('reader')
+    tab.list = [baseNote]
+    tab.saveFor(baseNote.id, { body: 'Rev one' })
+    vi.advanceTimersByTime(10)
+    tab.saveFor(baseNote.id, { body: 'Rev two' })
+    expect(tab.draftError).toContain('Could not keep a local copy')
+    await tab.remove(baseNote.id)
+    tab.resetPersonalData()
+    const reopened = useNotes(createPinia())
+    reopened.activateUser('reader')
+    expect(reopened.list).toEqual([])
+    reopened.resetPersonalData()
+  })
+
+  it('preserves an independently changed same-timestamp draft after a failed storage write and acknowledgement', async () => {
+    vi.useFakeTimers()
+    failingStorage(value => value.includes('Rev two'))
+    const response = deferred<Note>()
+    vi.spyOn(api, 'updateNote').mockReturnValueOnce(response.promise)
+    const tab = useNotes()
+    tab.activateUser('reader')
+    tab.list = [baseNote]
+    tab.saveFor(baseNote.id, { body: 'Rev one' })
+    const original = readNoteDrafts('reader')[0]
+    tab.saveFor(baseNote.id, { body: 'Rev two' })
+    await vi.advanceTimersByTimeAsync(400)
+    const independent = { ...original, body: 'Other tab edit' }
+    writeNoteDraft('reader', independent)
+    response.resolve({ ...baseNote, body: 'Rev two' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readNoteDrafts('reader')).toEqual([independent])
   })
 
   it('recovers legacy array entries and clears only the revision acknowledged by the server', async () => {

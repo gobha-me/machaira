@@ -16,6 +16,7 @@ interface NotesState {
   userId: string | null
   draftError: string | null
   draftWriteFailures: Record<string, boolean>
+  storedDrafts: Record<string, Note>
   deleting: Record<string, boolean>
   deleted: Note[]
   restoring: Record<string, boolean>
@@ -60,6 +61,7 @@ export const useNotes = defineStore('notes', {
     userId: null,
     draftError: null,
     draftWriteFailures: {},
+    storedDrafts: {},
     deleting: {},
     deleted: [],
     restoring: {}
@@ -83,6 +85,7 @@ export const useNotes = defineStore('notes', {
       try {
         this.list = readNoteDrafts(userId)
         for (const note of this.list) {
+          this.storedDrafts[note.id] = note
           this.dirty[note.id] = true
           this.saveErrors[note.id] = 'Unsaved draft recovered. Retry to sync.'
         }
@@ -94,7 +97,7 @@ export const useNotes = defineStore('notes', {
     persistDraft(note: Note, retry = false): void {
       if (!this.userId) return
       try {
-        writeNoteDraft(this.userId, note, retry)
+        if (writeNoteDraft(this.userId, note, retry)) this.storedDrafts[note.id] = note
         delete this.draftWriteFailures[note.id]
         if (Object.keys(this.draftWriteFailures).length === 0) this.draftError = null
       } catch {
@@ -105,7 +108,8 @@ export const useNotes = defineStore('notes', {
     clearDraft(note: Note): void {
       if (!this.userId) return
       try {
-        clearNoteDraft(this.userId, note)
+        clearNoteDraft(this.userId, note, this.storedDrafts[note.id])
+        delete this.storedDrafts[note.id]
         delete this.draftWriteFailures[note.id]
         if (Object.keys(this.draftWriteFailures).length === 0) this.draftError = null
       } catch {
@@ -352,6 +356,7 @@ export const useNotes = defineStore('notes', {
       this.userId = null
       this.draftError = null
       this.draftWriteFailures = {}
+      this.storedDrafts = {}
       this.deleting = {}
       this.deleted = []
       this.restoring = {}
