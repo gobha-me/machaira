@@ -708,7 +708,7 @@ describe('read-aloud listening bar', () => {
     const books = vi.spyOn(api, 'books').mockReturnValue(pendingBooks)
     const chapter = vi.spyOn(api, 'chapter').mockResolvedValue(passageWithText('WEB', book, 1, 'New translation text'))
     const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio']))
-    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', installed: true })
+    useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', abbreviation: 'WEB', installed: true })
     await configureLocalAudio()
 
     const listen = wrapper.get<HTMLButtonElement>('button.listen')
@@ -720,7 +720,7 @@ describe('read-aloud listening bar', () => {
 
     expect(books).toHaveBeenCalledExactlyOnceWith('WEB')
     expect(chapter).not.toHaveBeenCalled()
-    expect(picker.attributes('aria-label')).toContain('(WEB)')
+    expect(picker.attributes('aria-label')).toContain('WEB,')
     expect(wrapper.get('.reading').text()).toBe('Loading…')
     expect(listen.element.disabled).toBe(true)
     await listen.trigger('click')
