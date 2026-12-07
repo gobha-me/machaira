@@ -78,6 +78,10 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     'GET /api/corpus/preferences': { preferences: {} },
     'GET /api/modules/WEB/books': { books: [{ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 }] },
     'GET /api/read/WEB/Gen/1': chapter,
+    'GET /api/general-books/Enoch/entries': { entries: [
+      { key: '1', title: 'Enoch chapter 1', content: 'A reflection on light and creation.', depth: 1 },
+      { key: '2', title: 'Enoch chapter 2', content: 'A second entry.', depth: 1 }
+    ] },
     'GET /api/notes': { notes: [{ id: 'note-1', title: 'Creation reflection', body: 'A reflection on creation.',
       tags: ['creation'], refs: ['Genesis 1:1'], createdAt: now, updatedAt: now }] },
     'GET /api/highlights': { highlights: [{ key: 'WEB/Gen/1/2', color: 'rgba(201,162,39,0.25)' }] },

@@ -144,7 +144,7 @@ function entryLabel(entry: GeneralBookEntry): string {
       ref="textEl"
       class="body"
     >
-      <main class="page">
+      <div class="page">
         <div
           v-if="!library.loaded && library.error"
           class="status"
@@ -241,7 +241,7 @@ function entryLabel(entry: GeneralBookEntry): string {
             This section has no text of its own. Continue to the next entry.
           </p>
         </article>
-      </main>
+      </div>
     </div>
 
     <nav
