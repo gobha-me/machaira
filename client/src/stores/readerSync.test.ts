@@ -235,6 +235,75 @@ describe('account reader sync', () => {
     expect(api.saveReadingCursor).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['success', 'failure'])('keeps explicit navigation ahead of a pending reconnect cursor (%s)', async (outcome) => {
+    const { reader } = await login('reader')
+    await vi.advanceTimersByTimeAsync(1000)
+    vi.mocked(api.saveReadingCursor).mockClear()
+    const remote = deferred<ReadingCursor>()
+    const pendingChapter = deferred<Awaited<ReturnType<typeof api.chapter>>>()
+    vi.mocked(api.readingCursor).mockReturnValueOnce(remote.promise)
+    const restoring = reader.restorePosition()
+    vi.mocked(api.chapter).mockClear()
+    vi.mocked(api.chapter).mockReturnValueOnce(pendingChapter.promise)
+    const navigating = reader.setChapter(3)
+
+    remote.resolve({ ...position, chapter: 2, updated_at: 1500 })
+    await restoring
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reader.chapter).toBe(3)
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 3)
+    expect(JSON.parse(localStorage.getItem(cursorKey('reader'))!).chapter).toBe(1)
+    expect(api.saveReadingCursor).not.toHaveBeenCalled()
+
+    if (outcome === 'success') {
+      pendingChapter.resolve({ module: 'WEB', book: 'Gen', bookName: 'Genesis', chapter: 3, verses: [] })
+    } else {
+      pendingChapter.reject(new Error('read failed'))
+    }
+    await navigating
+    await vi.advanceTimersByTimeAsync(1000)
+    if (outcome === 'success') {
+      expect(reader.data?.chapter).toBe(3)
+      expect(JSON.parse(localStorage.getItem(cursorKey('reader'))!).chapter).toBe(3)
+      expect(api.saveReadingCursor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chapter: 3 }))
+    } else {
+      expect(reader.error).toBe('read failed')
+      expect(JSON.parse(localStorage.getItem(cursorKey('reader'))!).chapter).toBe(1)
+      expect(api.saveReadingCursor).not.toHaveBeenCalled()
+    }
+  })
+
+  it('still restores a newer remote cursor while the reader is idle', async () => {
+    const { reader } = await login('reader')
+    await vi.advanceTimersByTimeAsync(1000)
+    vi.mocked(api.saveReadingCursor).mockClear()
+    const remote = { ...position, updated_at: 1500 }
+    vi.mocked(api.readingCursor).mockResolvedValueOnce(remote)
+    await reader.restorePosition()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(reader.data?.chapter).toBe(2)
+    expect(JSON.parse(localStorage.getItem(cursorKey('reader'))!)).toEqual(remote)
+    expect(api.saveReadingCursor).not.toHaveBeenCalled()
+  })
+
+  it('ignores a reconnect response from an account that is no longer active', async () => {
+    const { reader } = await login('reader')
+    await vi.advanceTimersByTimeAsync(1000)
+    const remote = deferred<ReadingCursor>()
+    vi.mocked(api.readingCursor).mockReturnValueOnce(remote.promise)
+    const restoring = reader.restorePosition()
+    await login('other')
+    const previousCursor = localStorage.getItem(cursorKey('reader'))
+    const currentCursor = localStorage.getItem(cursorKey('other'))
+    remote.resolve({ ...position, updated_at: 3000 })
+    await restoring
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reader.activeUserId).toBe('other')
+    expect(reader.data?.chapter).toBe(1)
+    expect(localStorage.getItem(cursorKey('reader'))).toBe(previousCursor)
+    expect(localStorage.getItem(cursorKey('other'))).toBe(currentCursor)
+  })
+
   it('migrates legacy global settings to only the first account and lets existing server preferences win', async () => {
     localStorage.setItem('sword.settings.v1', JSON.stringify({ theme: 'ink', defaultModuleName: 'KJV', unknown: 'drop' }))
     const { settings } = await login('first')

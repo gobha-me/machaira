@@ -32,12 +32,12 @@ export class AccountCache<T extends { updated_at: number }> {
     if (this.current) this.options.apply(this.current)
   }
 
-  async restore(): Promise<void> {
+  async restore(isCurrent: () => boolean = () => true): Promise<void> {
     if (!this.userId) return
     const generation = this.generation
     try {
       const remote = await this.options.get()
-      if (generation !== this.generation) return
+      if (generation !== this.generation || !isCurrent()) return
       if (remote && (!this.current || remote.updated_at >= this.current.updated_at)) {
         this.accept(remote)
       } else if (this.current) this.schedule()
