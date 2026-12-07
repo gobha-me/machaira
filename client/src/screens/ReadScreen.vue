@@ -50,6 +50,50 @@ const versesStyle = computed(() => ({
 
 const transOpen = ref(false)
 const bookOpen = ref(false)
+const textSizeOpen = ref(false)
+const textSizeControl = ref<HTMLElement | null>(null)
+const textSizeButton = ref<HTMLButtonElement | null>(null)
+const decreaseSizeButton = ref<HTMLButtonElement | null>(null)
+
+function closeTextSize(restoreFocus = true) {
+  textSizeOpen.value = false
+  if (restoreFocus) textSizeButton.value?.focus({ preventScroll: true })
+}
+
+async function toggleTextSize() {
+  if (textSizeOpen.value) {
+    closeTextSize()
+    return
+  }
+  bookOpen.value = false
+  transOpen.value = false
+  textSizeOpen.value = true
+  await nextTick()
+  if (textSizeOpen.value) decreaseSizeButton.value?.focus()
+}
+
+function onTextSizeOutside(event: MouseEvent) {
+  if (textSizeOpen.value && event.target instanceof Node && !textSizeControl.value?.contains(event.target)) {
+    closeTextSize(false)
+  }
+}
+
+function onTextSizeEscape(event: KeyboardEvent) {
+  if (textSizeOpen.value && event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    closeTextSize()
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', onTextSizeOutside, true)
+  document.addEventListener('keydown', onTextSizeEscape, true)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onTextSizeOutside, true)
+  document.removeEventListener('keydown', onTextSizeEscape, true)
+})
 const draftBook = ref<string | null>(null)
 const activeTranslation = computed(() =>
   library.installedBibles.find((module) => module.name === reader.moduleName)
@@ -746,6 +790,48 @@ function menuNote() {
       >
         Study this chapter
       </button>
+      <div
+        ref="textSizeControl"
+        class="text-size-control"
+      >
+        <button
+          ref="textSizeButton"
+          type="button"
+          class="text-size-button hover-ink"
+          aria-label="Text size"
+          :aria-expanded="textSizeOpen"
+          aria-controls="reader-text-size"
+          @click="toggleTextSize"
+        >
+          Aa
+        </button>
+        <div
+          v-if="textSizeOpen"
+          id="reader-text-size"
+          class="text-size-popover"
+          role="group"
+          aria-label="Scripture text size"
+        >
+          <button
+            ref="decreaseSizeButton"
+            type="button"
+            class="text-size-step hover-soft"
+            aria-label="Decrease scripture text size"
+            @click="settings.bumpTextScale(-0.05)"
+          >
+            –
+          </button>
+          <span aria-live="polite">{{ settings.textScalePct }}</span>
+          <button
+            type="button"
+            class="text-size-step hover-soft"
+            aria-label="Increase scripture text size"
+            @click="settings.bumpTextScale(0.05)"
+          >
+            +
+          </button>
+        </div>
+      </div>
       <button
         ref="toolsToggleEl"
         class="tools-toggle hover-line"
@@ -1411,6 +1497,51 @@ function menuNote() {
   font-weight: 600;
   color: var(--muted);
   padding: 8px 10px;
+}
+.text-size-control {
+  position: relative;
+  flex: 0 0 44px;
+  width: 44px;
+}
+.text-size-button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 500 18px 'Newsreader', Georgia, serif;
+  cursor: pointer;
+}
+.text-size-popover {
+  position: absolute;
+  z-index: 40;
+  top: 100%;
+  right: 0;
+  width: 168px;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 12px 32px rgba(30, 22, 10, 0.12);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.text-size-step {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: none;
+  color: var(--ink);
+  font-size: 18px;
+  cursor: pointer;
 }
 .listen {
   display: flex;
@@ -2153,7 +2284,7 @@ h1 {
     height: auto;
     min-height: 104px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) 44px auto auto;
     gap: 8px;
     padding: 10px 12px;
   }
@@ -2165,7 +2296,8 @@ h1 {
     width: 100%;
   }
   .trans-pick {
-    grid-column: 3;
+    grid-column: 3 / 5;
+    justify-self: end;
     width: max-content;
     max-width: min(220px, 45vw);
   }
@@ -2182,13 +2314,21 @@ h1 {
     padding: 8px 2px;
     text-align: left;
   }
+  .text-size-control {
+    grid-column: 2;
+  }
+  .text-size-popover {
+    right: auto;
+    left: 50%;
+    transform: translateX(-50%);
+  }
   .tools-toggle {
     display: block;
-    grid-column: 2;
+    grid-column: 3;
     min-height: 44px;
   }
   .listen {
-    grid-column: 3;
+    grid-column: 4;
     min-height: 44px;
     justify-content: center;
     padding: 8px 12px;
@@ -2331,24 +2471,33 @@ h1 {
 @media (min-width: 600px) and (max-width: 768px) {
   .topbar {
     min-height: 58px;
-    grid-template-columns: minmax(110px, auto) minmax(0, max-content) minmax(0, 1fr) auto auto auto;
+    grid-template-columns: minmax(110px, auto) minmax(0, max-content) minmax(0, 1fr) auto 44px auto auto;
   }
   .topbar > .pick:first-child {
     grid-column: 1;
   }
   .trans-pick {
     grid-column: 2;
+    justify-self: stretch;
     width: auto;
   }
   .ghost {
     grid-column: 4;
     text-align: center;
   }
-  .tools-toggle {
+  .text-size-control {
     grid-column: 5;
   }
-  .listen {
+  .text-size-popover {
+    right: 0;
+    left: auto;
+    transform: none;
+  }
+  .tools-toggle {
     grid-column: 6;
+  }
+  .listen {
+    grid-column: 7;
   }
   .panel {
     top: 66px;

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
-import { within } from '@testing-library/dom'
+import { within, getByRole, queryByRole, fireEvent } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import JournalScreen from './JournalScreen.vue'
 import ReadScreen from './ReadScreen.vue'
@@ -1581,5 +1581,86 @@ describe('inline verse notes', () => {
     expect(wrapper.get('.inline-note').attributes('data-note-id')).toBe('restored')
     expect(wrapper.get('.inline-note').element.previousElementSibling?.getAttribute('data-verse')).toBe('2')
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+})
+
+describe('reader header text size control', () => {
+  it('dismisses on an outside click without taking focus from the chosen control', async () => {
+    const header = wrapper.get<HTMLElement>('.topbar').element
+    const button = getByRole(header, 'button', { name: 'Text size' })
+    fireEvent.click(button)
+    await flushPromises()
+    expect(queryByRole(header, 'group', { name: 'Scripture text size' })).not.toBeNull()
+
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside control'
+    document.body.append(outside)
+    try {
+      outside.focus()
+      fireEvent.click(outside)
+      await flushPromises()
+      expect(queryByRole(header, 'group', { name: 'Scripture text size' })).toBeNull()
+      expect(button.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
+  })
+
+  it('opens Aa, changes and announces text scale within bounds, and restores focus on Escape', async () => {
+    const header = wrapper.get<HTMLElement>('.topbar').element
+    const button = getByRole(header, 'button', { name: 'Text size' })
+    const settings = useSettings()
+    const bump = vi.spyOn(settings, 'bumpTextScale')
+    expect(button.textContent?.trim()).toBe('Aa')
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(queryByRole(header, 'group', { name: 'Scripture text size' })).toBeNull()
+    fireEvent.click(button)
+    await flushPromises()
+    const popover = getByRole(header, 'group', { name: 'Scripture text size' })
+    const decrease = getByRole(popover, 'button', { name: 'Decrease scripture text size' })
+    const increase = getByRole(popover, 'button', { name: 'Increase scripture text size' })
+    const announcement = popover.querySelector('[aria-live="polite"]')
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(decrease)
+    expect(announcement?.textContent).toBe('100%')
+
+    fireEvent.click(increase)
+    await flushPromises()
+    expect(bump).toHaveBeenLastCalledWith(0.05)
+    expect(settings.textScale).toBe(1.05)
+    expect(announcement?.textContent).toBe('105%')
+    fireEvent.click(decrease)
+    await flushPromises()
+    expect(bump).toHaveBeenLastCalledWith(-0.05)
+    expect(settings.textScale).toBe(1)
+    expect(announcement?.textContent).toBe('100%')
+
+    // Drive the real store through the popover, including an extra click at each bound.
+    for (let i = 0; i < 8; i++) fireEvent.click(increase)
+    await flushPromises()
+    expect(settings.textScale).toBe(1.4)
+    expect(announcement?.textContent).toBe('140%')
+    fireEvent.click(increase)
+    await flushPromises()
+    expect(settings.textScale).toBe(1.4)
+    expect(announcement?.textContent).toBe('140%')
+    for (let i = 0; i < 10; i++) fireEvent.click(decrease)
+    await flushPromises()
+    expect(settings.textScale).toBe(0.9)
+    expect(announcement?.textContent).toBe('90%')
+    fireEvent.click(decrease)
+    await flushPromises()
+    expect(settings.textScale).toBe(0.9)
+    expect(announcement?.textContent).toBe('90%')
+    expect(bump.mock.calls.filter(([delta]) => delta === 0.05)).toHaveLength(10)
+    expect(bump.mock.calls.filter(([delta]) => delta === -0.05)).toHaveLength(12)
+
+    decrease.focus()
+    fireEvent.keyDown(decrease, { key: 'Escape' })
+    await flushPromises()
+    expect(queryByRole(header, 'group', { name: 'Scripture text size' })).toBeNull()
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(button)
   })
 })

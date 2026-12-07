@@ -1,13 +1,54 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import {
+  BookOpen, NotebookTabs, Search as SearchIcon, PenLine, Menu,
+  Settings as SettingsIcon, Library as LibraryIcon, Map as MapIcon, CalendarCheck
+} from '@lucide/vue'
 import { useUi, SCREENS } from '../stores/ui'
 import { useReadingPlan } from '../stores/readingPlan'
+import type { ScreenId } from '../stores/ui'
+import ModalDialog from './ui/ModalDialog.vue'
 
 const ui = useUi()
 const plan = useReadingPlan()
 
 // The Plan tab is opt-in — it only appears once the reading plan is turned on.
 const visibleScreens = computed(() => SCREENS.filter((s) => s.id !== 'plan' || plan.enabled))
+
+const phoneTabs = [
+  { id: 'read', label: 'Read', icon: BookOpen },
+  { id: 'study', label: 'Study', icon: NotebookTabs },
+  { id: 'search', label: 'Search', icon: SearchIcon },
+  { id: 'journal', label: 'Journal', icon: PenLine }
+] as const
+const moreItems = [
+  { id: 'settings', label: 'Settings', icon: SettingsIcon },
+  { id: 'library', label: 'Library', icon: LibraryIcon },
+  { id: 'map', label: 'Map', icon: MapIcon },
+  { id: 'plan', label: 'Plan', icon: CalendarCheck }
+] as const
+const visibleMoreItems = computed(() => moreItems.filter((s) => s.id !== 'plan' || plan.enabled))
+const moreActive = computed(() => visibleMoreItems.value.some((s) => s.id === ui.screen))
+const moreOpen = ref(false)
+const moreButton = ref<HTMLButtonElement | null>(null)
+const phone = window.matchMedia('(max-width: 768px)')
+
+function openMore() {
+  // Safari does not always focus a button on tap. Ensure ModalDialog captures the opener.
+  moreButton.value?.focus()
+  moreOpen.value = true
+}
+function closeMore() { moreOpen.value = false }
+function chooseMore(id: ScreenId) {
+  ui.go(id)
+  closeMore()
+}
+function resize() {
+  if (!phone.matches) closeMore()
+}
+
+onMounted(() => phone.addEventListener('change', resize))
+onUnmounted(() => phone.removeEventListener('change', resize))
 </script>
 
 <template>
@@ -45,7 +86,82 @@ const visibleScreens = computed(() => SCREENS.filter((s) => s.id !== 'plan' || p
     <div class="rail-foot">
       ⌘K<br>search
     </div>
+    <div class="tab-bar">
+      <button
+        v-for="tab in phoneTabs"
+        :key="tab.id"
+        type="button"
+        class="tab"
+        :class="{ active: ui.screen === tab.id }"
+        :aria-current="ui.screen === tab.id ? 'page' : undefined"
+        @click="ui.go(tab.id)"
+      >
+        <component
+          :is="tab.icon"
+          :size="24"
+          :stroke-width="1.75"
+          aria-hidden="true"
+          focusable="false"
+        />
+        <span class="tab-label">{{ tab.label }}</span>
+      </button>
+      <button
+        ref="moreButton"
+        type="button"
+        class="tab"
+        :class="{ active: moreActive }"
+        :aria-current="moreActive ? 'page' : undefined"
+        aria-haspopup="dialog"
+        :aria-expanded="moreOpen"
+        @click="openMore"
+      >
+        <Menu
+          :size="24"
+          :stroke-width="1.75"
+          aria-hidden="true"
+          focusable="false"
+        />
+        <span class="tab-label">More</span>
+      </button>
+    </div>
   </nav>
+  <ModalDialog
+    v-if="moreOpen"
+    labelledby="more-title"
+    placement="above-phone-bar"
+    @close="closeMore"
+  >
+    <div class="more-sheet">
+      <h2 id="more-title">
+        More
+      </h2>
+      <button
+        v-for="item in visibleMoreItems"
+        :key="item.id"
+        type="button"
+        class="more-row"
+        :class="{ active: ui.screen === item.id }"
+        :aria-current="ui.screen === item.id ? 'page' : undefined"
+        @click="chooseMore(item.id)"
+      >
+        <component
+          :is="item.icon"
+          :size="24"
+          :stroke-width="1.75"
+          aria-hidden="true"
+          focusable="false"
+        />
+        {{ item.label }}
+      </button>
+      <button
+        type="button"
+        class="more-close"
+        @click="closeMore"
+      >
+        Close
+      </button>
+    </div>
+  </ModalDialog>
 </template>
 
 <style scoped>
@@ -113,10 +229,62 @@ const visibleScreens = computed(() => SCREENS.filter((s) => s.id !== 'plan' || p
   line-height: 1.7;
 }
 
+.tab-bar {
+  display: none;
+}
+.more-sheet {
+  width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 12px max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px 16px 0 0;
+  color: var(--ink);
+}
+.more-sheet h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.more-row,
+.more-close {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms;
+}
+.more-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 56px;
+  gap: 16px;
+  padding: 8px 0;
+  font-size: calc(16px * min(var(--vs, 1), 1.3));
+  text-align: left;
+}
+.more-row svg,
+.tab svg {
+  flex-shrink: 0;
+}
+.more-row.active,
+.tab.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+.more-close {
+  width: 100%;
+  min-height: 44px;
+  font-size: 14px;
+  border-top: 1px solid var(--line);
+}
 @media (max-width: 768px) {
   .rail {
     width: 100%;
-    height: calc(58px + env(safe-area-inset-bottom));
+    height: calc(56px + env(safe-area-inset-bottom));
     flex-direction: row;
     align-items: stretch;
     padding: 0 0 env(safe-area-inset-bottom);
@@ -125,29 +293,56 @@ const visibleScreens = computed(() => SCREENS.filter((s) => s.id !== 'plan' || p
     background: var(--paper);
   }
   .brand,
+  .rail-items,
   .rail-foot {
     display: none;
   }
-  .rail-items {
-    flex: 1;
-    flex-direction: row;
-    gap: 0;
+  .tab-bar {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    width: 100%;
+  }
+  .tab {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
     min-width: 0;
-    overflow-x: auto;
+    padding: 6px 0 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 120ms;
   }
-  .rail-btn {
-    flex: 1 0 auto;
-    width: auto;
-    min-width: 44px;
-    min-height: 58px;
-    gap: 5px;
-    padding: 8px 10px 7px;
+  .tab:focus-visible {
+    outline-offset: -2px;
   }
-  .rail-label {
-    font-size: 12px;
-    letter-spacing: normal;
-    text-transform: none;
+  .tab.active::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 32px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+  .tab-label {
+    font-size: calc(12px * min(var(--vs, 1), 1.3));
+    line-height: 1.15;
     white-space: nowrap;
+  }
+}
+@media (prefers-reduced-motion: reduce), (update: slow), (update: none) {
+  .tab,
+  .more-row,
+  .more-close {
+    transition: none;
   }
 }
 </style>
