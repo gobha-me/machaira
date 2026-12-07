@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { toRaw } from 'vue'
 import { api, type Note } from '../services/api'
-import { readNoteDrafts, writeNoteDrafts } from '../services/noteDrafts'
+import { clearNoteDraft, readNoteDrafts, writeNoteDraft } from '../services/noteDrafts'
 
 interface NotesState {
   list: Note[]
@@ -15,6 +15,8 @@ interface NotesState {
   dirty: Record<string, boolean>
   userId: string | null
   draftError: string | null
+  draftWriteFailures: Record<string, boolean>
+  storedDrafts: Record<string, Note>
   deleting: Record<string, boolean>
   deleted: Note[]
   restoring: Record<string, boolean>
@@ -58,6 +60,8 @@ export const useNotes = defineStore('notes', {
     dirty: {},
     userId: null,
     draftError: null,
+    draftWriteFailures: {},
+    storedDrafts: {},
     deleting: {},
     deleted: [],
     restoring: {}
@@ -81,6 +85,7 @@ export const useNotes = defineStore('notes', {
       try {
         this.list = readNoteDrafts(userId)
         for (const note of this.list) {
+          this.storedDrafts[note.id] = note
           this.dirty[note.id] = true
           this.saveErrors[note.id] = 'Unsaved draft recovered. Retry to sync.'
         }
@@ -89,12 +94,26 @@ export const useNotes = defineStore('notes', {
         this.draftError = 'Could not read local drafts. Browser storage may be unavailable or damaged.'
       }
     },
-    persistDrafts(): void {
+    persistDraft(note: Note, retry = false): void {
       if (!this.userId) return
       try {
-        writeNoteDrafts(this.userId, this.list.filter((note) => this.dirty[note.id]))
-        this.draftError = null
+        if (writeNoteDraft(this.userId, note, retry)) this.storedDrafts[note.id] = note
+        delete this.draftWriteFailures[note.id]
+        if (Object.keys(this.draftWriteFailures).length === 0) this.draftError = null
       } catch {
+        this.draftWriteFailures[note.id] = true
+        this.draftError = 'Could not keep a local copy of your edits. Keep this page open until saving succeeds.'
+      }
+    },
+    clearDraft(note: Note): void {
+      if (!this.userId) return
+      try {
+        clearNoteDraft(this.userId, note, this.storedDrafts[note.id])
+        delete this.storedDrafts[note.id]
+        delete this.draftWriteFailures[note.id]
+        if (Object.keys(this.draftWriteFailures).length === 0) this.draftError = null
+      } catch {
+        this.draftWriteFailures[note.id] = true
         this.draftError = 'Could not keep a local copy of your edits. Keep this page open until saving succeeds.'
       }
     },
@@ -206,7 +225,7 @@ export const useNotes = defineStore('notes', {
       this.list = [updated, ...this.list.filter((item) => item.id !== updated.id)]
       this.dirty[updated.id] = true
       // Synchronous storage closes the debounce/unload window; only server acknowledgement clears it.
-      this.persistDrafts()
+      this.persistDraft(updated)
       this.scheduleSave(updated.id)
     },
     scheduleSave(id: string, delay = SAVE_DELAY_MS): void {
@@ -238,7 +257,7 @@ export const useNotes = defineStore('notes', {
           this.list = [saved, ...this.list.filter((item) => item.id !== id)]
           delete this.saveErrors[id]
           delete this.dirty[id]
-          this.persistDrafts()
+          this.clearDraft(note)
         }
       } catch (error) {
         if (activeGeneration === generation && pending.get(id) === state) {
@@ -264,9 +283,12 @@ export const useNotes = defineStore('notes', {
       if (this.dirty[id]) this.scheduleSave(id, 0)
     },
     flushPending(): void {
-      if (Object.keys(this.dirty).length) this.persistDrafts()
       for (const id of Object.keys(this.dirty)) {
         if (this.deleting[id]) continue
+        const note = this.list.find((item) => item.id === id)
+        // Input is already persisted synchronously. Only retry a failed storage write;
+        // rewriting a successfully saved recovery copy could replace another tab's edit.
+        if (this.draftWriteFailures[id] && note) this.persistDraft(note, true)
         if (!pending.has(id)) pending.set(id, { running: false, revision: 0 })
         this.saving = true
         // Browsers may end the request on pagehide; the local draft remains until acknowledgement.
@@ -286,14 +308,16 @@ export const useNotes = defineStore('notes', {
         await api.deleteNote(id)
         if (activeGeneration !== generation) return
         const note = this.list.find((item) => item.id === id)
-        if (note) this.deleted.push({ ...toRaw(note), tags: [...note.tags], refs: [...note.refs] })
+        if (note) {
+          this.deleted.push({ ...toRaw(note), tags: [...note.tags], refs: [...note.refs] })
+          this.clearDraft(note)
+        }
         clearTimeout(pending.get(id)?.timer)
         pending.delete(id)
         this.saving = pending.size > 0
         delete this.saveErrors[id]
         delete this.dirty[id]
         this.list = this.list.filter((n) => n.id !== id)
-        this.persistDrafts()
         if (this.currentId === id) this.currentId = this.list[0]?.id ?? null
       } catch (error) {
         if (activeGeneration !== generation) return
@@ -331,6 +355,8 @@ export const useNotes = defineStore('notes', {
       this.dirty = {}
       this.userId = null
       this.draftError = null
+      this.draftWriteFailures = {}
+      this.storedDrafts = {}
       this.deleting = {}
       this.deleted = []
       this.restoring = {}
