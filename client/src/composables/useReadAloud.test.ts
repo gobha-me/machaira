@@ -323,6 +323,45 @@ describe('read-aloud controller', () => {
     await vi.waitFor(() => expect(controller.completed.value).toBe(true))
   })
 
+  it('retains completed verse and chunk credit, but not discarded preparation on mid-verse fallback', async () => {
+    const { result, audios } = environment()
+    const pending: Array<(blob: Blob) => void> = []
+    result.fetchAudio = vi.fn((tier) => tier === 'local'
+      ? Promise.resolve(new Blob(['local']))
+      : new Promise<Blob>(resolve => { pending.push(resolve) }))
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'a'.repeat(500) + 'b'.repeat(500) + 'c'.repeat(100) }],
+      startVerse: () => null,
+      config: () => config(['local', 'cloud'])
+    }, result)
+    try {
+      controller.start()
+      await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledTimes(1))
+      audios[0].onended?.()
+      await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledTimes(2))
+      audios[0].onended?.()
+      await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledTimes(3))
+      await vi.waitFor(() => expect(controller.preparedCount.value).toBe(2))
+      // Verse one and the first chunk of verse two were played; the remaining local
+      // audio is no longer usable after the second chunk's decode failure.
+      audios[0].onerror?.()
+      await vi.waitFor(() => expect(pending).toHaveLength(1))
+      expect(controller.currentVerse.value).toBe(2)
+      expect(controller.preparationTarget.value).toBe(2)
+      expect(controller.preparedCount.value).toBe(1)
+      expect(controller.preparationProgress.value).toBe(50)
+      pending[0](new Blob(['cloud chunk two']))
+      await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledTimes(4))
+      expect(controller.preparedCount.value).toBe(1)
+      await vi.waitFor(() => expect(pending).toHaveLength(2))
+      pending[1](new Blob(['cloud chunk three']))
+      await vi.waitFor(() => expect(controller.preparedCount.value).toBe(2))
+      expect(controller.preparationProgress.value).toBe(100)
+    } finally {
+      controller.stop()
+    }
+  })
+
   it('falls back when browser speech stalls', async () => {
     vi.useFakeTimers()
     try {

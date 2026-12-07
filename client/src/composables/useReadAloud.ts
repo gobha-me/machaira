@@ -420,11 +420,13 @@ export function createReadAloudController(
   let verses: readonly SpokenVerse[] = []
   // Offset of each queued chunk within its verse's whitespace-normalized text.
   let chunkOffsets: number[] = []
-  // Count every successfully synthesized verse once, including audio already
-  // consumed and evicted from the bounded buffer.
+  // Count each verse once all its chunks are playable or already heard, including
+  // audio consumed and evicted from the bounded buffer. Provider changes discard
+  // preparation credit for unplayed audio, not actual playback progress.
   const preparedVerses = new Set<number>()
   const preparedChunks = new Set<number>()
   const pendingChunksByVerse = new Map<number, number>()
+  const playedChunks = new Set<number>()
   let buffer: RemoteAudioBuffer | null = null
   let bufferedTier: RemoteTier | null = null
   let sessionAudio: ReturnType<NonNullable<ReadAloudEnvironment['createAudio']>> | null = null
@@ -468,6 +470,28 @@ export function createReadAloudController(
   const preparationProgress = computed(() => preparationTarget.value
     ? Math.round((preparedCount.value / preparationTarget.value) * 100)
     : 0)
+
+  function markPrepared(index: number): void {
+    if (preparedChunks.has(index)) return
+    preparedChunks.add(index)
+    const verse = verses[index]!.n
+    const remaining = pendingChunksByVerse.get(verse)! - 1
+    pendingChunksByVerse.set(verse, remaining)
+    if (remaining === 0) preparedVerses.add(verse)
+    preparedCount.value = preparedVerses.size
+  }
+
+  function resetPreparation(): void {
+    preparedVerses.clear()
+    preparedChunks.clear()
+    pendingChunksByVerse.clear()
+    preparedCount.value = 0
+    for (const verse of verses) {
+      pendingChunksByVerse.set(verse.n, (pendingChunksByVerse.get(verse.n) ?? 0) + 1)
+    }
+    preparationTarget.value = pendingChunksByVerse.size
+    for (const index of playedChunks) markPrepared(index)
+  }
 
   function clearBrowserTimer(): void {
     if (browserWatchdog) clearTimeout(browserWatchdog)
@@ -516,6 +540,7 @@ export function createReadAloudController(
     preparedVerses.clear()
     preparedChunks.clear()
     pendingChunksByVerse.clear()
+    playedChunks.clear()
   }
 
   function playBrowser(text: string, token: number, verse: number, offset: number): Promise<void> {
@@ -731,6 +756,7 @@ export function createReadAloudController(
         } else {
           if (bufferedTier !== tier) {
             buffer?.clear()
+            resetPreparation()
             bufferedTier = tier
           }
           // Queue the playhead first; later syntheses must never gate its playback.
@@ -749,6 +775,7 @@ export function createReadAloudController(
         if (tier !== 'browser') {
           buffer?.clear()
           bufferedTier = null
+          resetPreparation()
         }
         const next = order.find((candidate) => {
           if (unavailable.has(candidate)) return false
@@ -768,6 +795,8 @@ export function createReadAloudController(
       for (let index = startIndex; index < verses.length; index += 1) {
         if (!isCurrentRun(token, playToken)) return
         await playVerse(verses[index]!, index, token, playToken)
+        if (!isCurrentRun(token, playToken)) return
+        playedChunks.add(index)
       }
       if (!isCurrentRun(token, playToken)) return
       playing.value = false
@@ -823,10 +852,7 @@ export function createReadAloudController(
     unavailable.clear()
     verses = queued
     chunkOffsets = offsets
-    for (const verse of verses) {
-      pendingChunksByVerse.set(verse.n, (pendingChunksByVerse.get(verse.n) ?? 0) + 1)
-    }
-    preparationTarget.value = pendingChunksByVerse.size
+    resetPreparation()
     config = copyConfig(options.config())
     if (config.order.some((tier) => tier !== 'browser' && config![tier]) && environment.createAudio) {
       // start() is called synchronously by Listen (also when browser speech is first).
@@ -837,15 +863,8 @@ export function createReadAloudController(
         // An unlock failure must not prevent synthesis or explicit tap recovery.
       }
     }
-    buffer = new RemoteAudioBuffer(verses, config.remoteAudioCacheSize, environment.fetchAudio, (index) => {
-      if (preparedChunks.has(index)) return
-      preparedChunks.add(index)
-      const verse = verses[index]!.n
-      const remaining = pendingChunksByVerse.get(verse)! - 1
-      pendingChunksByVerse.set(verse, remaining)
-      if (remaining === 0) preparedVerses.add(verse)
-      preparedCount.value = preparedVerses.size
-    }, chunked ? 1 : MAX_SYNTHESIS_CONCURRENCY)
+    buffer = new RemoteAudioBuffer(verses, config.remoteAudioCacheSize, environment.fetchAudio, markPrepared,
+      chunked ? 1 : MAX_SYNTHESIS_CONCURRENCY)
     active.value = true
     playing.value = false
     completed.value = false
