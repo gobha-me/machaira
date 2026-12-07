@@ -283,7 +283,7 @@ describe('first sign-in', () => {
       expect(useSettings().$state).toMatchObject(choices)
       expect(router.currentRoute.value.name).toBe('read')
       expect(app.findComponent(ReadScreen).exists()).toBe(true)
-      const nav = getByRole(region, 'navigation')
+      const nav = getByRole(region, 'navigation', { name: 'Main navigation' })
       expect(getByRole(nav, 'button', { name: 'Read' }).getAttribute('aria-current')).toBe('page')
 
       await navigate(app, 'Settings')
