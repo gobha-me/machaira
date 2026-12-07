@@ -4,6 +4,8 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
 import StudyScreen from './StudyScreen.vue'
+import { parseVerseMarkup } from '../../../server/src/text'
+import { lsvPoetryVerse } from '../../../server/test/fixtures/verse-markup'
 import { api, type BookEntry } from '../services/api'
 import { useReader } from '../stores/reader'
 import { useLibrary } from '../stores/library'
@@ -110,6 +112,25 @@ describe('passage navigation', () => {
 })
 
 describe('focused Study tools', () => {
+  it('preserves LSV Psalm 23 poetry lineation in the focused passage', async () => {
+    const reader = useReader()
+    reader.moduleName = 'LSV'
+    reader.book = 'Ps'
+    reader.chapter = 23
+    reader.data = {
+      module: 'LSV', book: 'Ps', bookName: 'Psalms', chapter: 23,
+      verses: [{ n: 2, ...parseVerseMarkup(lsvPoetryVerse.markup, 'LSV') }]
+    }
+    await flushPromises()
+    await pick('2')
+
+    const prose = wrapper.get('[data-verse="2"] [data-selection-text]').element.cloneNode(true) as HTMLElement
+    const breaks = prose.querySelectorAll('br')
+    expect(breaks).toHaveLength(1)
+    breaks[0]!.replaceWith('\n')
+    expect(prose.textContent).toBe(lsvPoetryVerse.lines.join('\n'))
+  })
+
   it('offers an install action without mistaking a tagged Bible, another dictionary, or catalog-only modules for installed Strong’s lexicons', async () => {
     const library = useLibrary()
     library.modules.push(

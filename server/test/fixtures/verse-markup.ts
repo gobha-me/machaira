@@ -1,4 +1,9 @@
 // OSIS-shaped excerpts/variants exercise the markup boundaries without installing modules.
+export const lsvPoetryVerse = {
+  markup: 'In pastures of tender grass He causes me to lie down, || By quiet waters He leads me.',
+  lines: ['In pastures of tender grass He causes me to lie down,', 'By quiet waters He leads me.']
+}
+
 export const spacingCases = [
   {
     name: 'LSV transChange inside literal added-word brackets',

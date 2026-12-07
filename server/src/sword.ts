@@ -482,7 +482,7 @@ export function readChapter(
     if (inBook.length === 0) return null
     return {
       verses: inBook.map((v) => {
-        const parsed = parseVerseMarkup(v.content)
+        const parsed = parseVerseMarkup(v.content, module)
         return {
           n: v.verseNr,
           text: parsed.text,
@@ -624,7 +624,7 @@ export function compareRange(
         const verses = (module === source ? sourceVerses : readVerses(module, book, chapter))
           .filter((v) => v.verseNr >= lo && v.verseNr <= hi)
           .sort((a, b) => a.verseNr - b.verseNr)
-          .map((v) => ({ n: v.verseNr, chapter, text: stripMarkup(v.content) as string | null }))
+          .map((v) => ({ n: v.verseNr, chapter, text: stripMarkup(v.content, module) as string | null }))
         return { ...base, status: 'same', verses }
       }
 
@@ -654,7 +654,7 @@ export function compareRange(
             const id = `${key}.${v.verseNr}`
             if (seen.has(id)) continue
             seen.add(id)
-            found.push({ book: t.book, chapter: t.chapter, n: v.verseNr, text: stripMarkup(v.content) })
+            found.push({ book: t.book, chapter: t.chapter, n: v.verseNr, text: stripMarkup(v.content, module) })
           }
           if (matched < t.verseEnd - t.verseStart + 1) partial = true
         }
@@ -780,7 +780,7 @@ export function readPlainChapterWithSummary(
         bookName: bookInfo(book).name,
         chapter,
         verse: verse.verseNr,
-        content: stripMarkup(verse.content).trim()
+        content: stripMarkup(verse.content, module).trim()
       }))
     const verses = plain.filter((verse) => verse.content.length > 0)
     return { verses, skippedEmptyCount: plain.length - verses.length }
@@ -830,7 +830,7 @@ export function searchModules(
           bookName: bookInfo(h.bibleBookShortTitle).name,
           chapter: h.chapter,
           verse: h.verseNr,
-          content: stripMarkup(h.content)
+          content: stripMarkup(h.content, module)
         })
       }
     }

@@ -18,7 +18,7 @@ import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
-import { segLead } from '../utils/text'
+import { isLineBreak, segLead } from '../utils/text'
 import { createSpokenWordPainter, spokenWordOffsets, spokenWordRange } from '../utils/spokenWordRange'
 import PassageActions from '../components/PassageActions.vue'
 import SpokenWordText from '../components/SpokenWordText.vue'
@@ -905,7 +905,9 @@ function menuNote() {
                     :title="seg.text"
                   >{{ seg.label }}</sup><template
                     v-else-if="seg.kind === 'note'"
-                  /><span
+                  /><br
+                    v-else-if="isLineBreak(seg)"
+                  ><span
                     v-else
                     :data-strongs="seg.kind === 'word' ? seg.strongs.join(' ') : undefined"
                   >{{ fallbackWordFragment(v.n, i) ? '' : segLead(v.segments, i) + seg.text }}<SpokenWordText

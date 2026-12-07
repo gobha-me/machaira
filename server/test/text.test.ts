@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { parseVerseMarkup, stripMarkup } from '../src/text.ts'
-import { ordinaryWordEntityCases, spacingCases } from './fixtures/verse-markup.ts'
+import { lsvPoetryVerse, ordinaryWordEntityCases, spacingCases } from './fixtures/verse-markup.ts'
 import { parseDisplayTargets, parseOsisTargets } from '../src/scripture-reference.ts'
 
 describe('SWORD verse markup', () => {
@@ -12,6 +12,44 @@ describe('SWORD verse markup', () => {
       assert.equal(parseVerseMarkup(markup).text, expected, 'reading text')
     })
   }
+
+  it('preserves LSV poetry lineation in segments and flattens it for plain text', () => {
+    const { markup, lines } = lsvPoetryVerse
+    const parsed = parseVerseMarkup(markup, 'LSV')
+
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: lines[0] },
+      { kind: 'text', text: '\n' },
+      { kind: 'text', text: lines[1] }
+    ])
+    assert.equal(parsed.text, lines.join(' '))
+    assert.equal(stripMarkup(markup, 'LSV'), lines.join(' '))
+  })
+
+  it('collapses repeated poetry markers and keeps a tagged word at the start of a new line', () => {
+    const { text, segments } = parseVerseMarkup('|| First line. || || <w lemma="strong:H4325">Water</w> ||', 'LSV')
+
+    assert.equal(text, 'First line. Water')
+    assert.deepEqual(segments, [
+      { kind: 'text', text: 'First line.' },
+      { kind: 'text', text: '\n' },
+      { kind: 'word', text: 'Water', strongs: ['H4325'] }
+    ])
+  })
+
+  it('preserves literal and encoded private-use text beside LSV line breaks and ignores pipes in other modules', () => {
+    const markup = 'A \uE002 &#xE002; || B <w lemma="strong:H4325">Water</w>'
+    const parsed = parseVerseMarkup(markup, 'LSV')
+    assert.equal(parsed.text, 'A \uE002 \uE002 B Water')
+    assert.deepEqual(parsed.segments, [
+      { kind: 'text', text: 'A \uE002 \uE002' },
+      { kind: 'text', text: '\n' },
+      { kind: 'text', text: 'B' },
+      { kind: 'word', text: 'Water', strongs: ['H4325'] }
+    ])
+    assert.equal(parseVerseMarkup(markup, 'KJV').text, 'A \uE002 \uE002 || B Water')
+    assert.equal(stripMarkup(markup, 'KJV'), 'A \uE002 \uE002 || B Water')
+  })
 
   it('detects actual rendered Strong’s attributes without treating all word wrappers as tagged', () => {
     // The native binding rewrites OSIS lemma= to class= (including KJV). Both carry

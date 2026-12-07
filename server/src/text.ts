@@ -56,8 +56,17 @@ function tighten(input: string, spaceBeforePunctuation = SPACE_BEFORE_PUNCTUATIO
   return input.replace(spaceBeforePunctuation, '$1').replace(/([([“‘])\s+/g, '$1')
 }
 
-function stripInline(input: string, spaceBeforePunctuation = SPACE_BEFORE_PUNCTUATION): string {
-  return tighten(decodeEntities(input.replace(TAG, ' ')).replace(/\s+/g, ' '), spaceBeforePunctuation).trim()
+// LSV encodes poetry line breaks as literal `||` in verse text.
+const POETRY_BREAK = /\s*\|{2,}\s*/g
+export const LINE_BREAK = '\n'
+
+function replacePoetryBreaks(text: string, module: string | undefined, replacement: string): string {
+  return module === 'LSV' ? text.replace(POETRY_BREAK, replacement) : text
+}
+
+function stripInline(input: string, module?: string, spaceBeforePunctuation = SPACE_BEFORE_PUNCTUATION): string {
+  const text = decodeEntities(input.replace(TAG, ' '))
+  return tighten(replacePoetryBreaks(text, module, ' ').replace(/\s+/g, ' '), spaceBeforePunctuation).trim()
 }
 
 // Skip entire quoted attribute values when looking for an actual attribute, so
@@ -90,17 +99,16 @@ const CROSS_REF_DIV = renderedDiv('sword-note', true)
 const CROSS_REF_OSIS =
   /<note\b(?=[^>]*\btype\s*=\s*["']crossReference["'])[^>]*>([\s\S]*?)<\/note>/gi
 
-export function stripMarkup(input: string): string {
-  return tighten(
-    decodeEntities(
-      input
-        .replace(NOTE_DIV, ' ')
-        .replace(TITLE_DIV, ' ')
-        .replace(GBF_NOTE, ' ')
-        .replace(OSIS_NOTE_BLOCKS, ' ')
-        .replace(TAG, ' ')
-    ).replace(/\s+/g, ' ')
-  ).trim()
+export function stripMarkup(input: string, module?: string): string {
+  const text = decodeEntities(
+    input
+      .replace(NOTE_DIV, ' ')
+      .replace(TITLE_DIV, ' ')
+      .replace(GBF_NOTE, ' ')
+      .replace(OSIS_NOTE_BLOCKS, ' ')
+      .replace(TAG, ' ')
+  )
+  return tighten(replacePoetryBreaks(text, module, ' ').replace(/\s+/g, ' ')).trim()
 }
 
 export interface VerseNote {
@@ -148,7 +156,7 @@ function noteLabel(i: number): string {
   return String.fromCharCode(97 + (i % 26))
 }
 
-export function parseVerseMarkup(raw: string): ParsedVerse {
+export function parseVerseMarkup(raw: string, module?: string): ParsedVerse {
   // Literal private-use characters are valid content too. Choose a prefix absent
   // from the raw input, and recognize tokens before decoding text.
   let prefix = '\uE000'
@@ -160,7 +168,7 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const crossReferences: string[] = []
   const crossReferenceTargets: ScriptureTarget[] = []
   const takeCrossReference = (markup: string, inner: string): string => {
-    const text = stripInline(inner, SPACE_BEFORE_REFERENCE_PUNCTUATION)
+    const text = stripInline(inner, module, SPACE_BEFORE_REFERENCE_PUNCTUATION)
     if (text) {
       crossReferences.push(tighten(text))
       crossReferenceTargets.push(...parseCrossReferenceTargets(markup, text))
@@ -171,7 +179,7 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const noteTexts: string[] = []
   const take = (inner: string): string => {
     const i = noteTexts.length
-    noteTexts.push(stripInline(inner))
+    noteTexts.push(stripInline(inner, module))
     return ` ${sent}${i}${sent} `
   }
 
@@ -180,7 +188,7 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
     const strongs = parseLemma(attrs)
     // Ordinary word markup stays encoded through the common decode pass.
     if (strongs.length === 0) return ` ${inner} `
-    const innerText = stripInline(inner)
+    const innerText = stripInline(inner, module)
     const j = wordTokens.length
     wordTokens.push({ text: innerText, strongs })
     return `${wsent}${j}${wsent}`
@@ -197,13 +205,22 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
   const segments: VerseSegment[] = []
   let text = ''
   const append = (t: string): string => (text ? `${text} ${t}` : t)
+  // Emit a line break only between visible fragments. Split decoded prose after
+  // identifying note/word tokens, so literal private-use characters cannot be
+  // confused for a break or any other internal parser marker.
+  let pendingBreak = false
+  const pushVisible = (segment: VerseSegment): void => {
+    if (pendingBreak) segments.push({ kind: 'text', text: LINE_BREAK })
+    pendingBreak = false
+    segments.push(segment)
+  }
   const parts = s.split(new RegExp(`(${sent}\\d+${sent}|${wsent}\\d+${wsent})`))
   for (const part of parts) {
     const wm = part.match(wordToken)
     if (wm) {
       const w = wordTokens[Number(wm[1])]
       if (w && w.text) {
-        segments.push({ kind: 'word', text: w.text, strongs: w.strongs })
+        pushVisible({ kind: 'word', text: w.text, strongs: w.strongs })
         text = append(w.text)
       }
       continue
@@ -214,10 +231,15 @@ export function parseVerseMarkup(raw: string): ParsedVerse {
       if (note) segments.push({ kind: 'note', label: note.label, text: note.text })
       continue
     }
-    const t = tighten(decodeEntities(part).replace(/\s+/g, ' ')).trim()
-    if (t) {
-      segments.push({ kind: 'text', text: t })
-      text = append(t)
+    const decoded = decodeEntities(part)
+    const lines = module === 'LSV' ? decoded.split(POETRY_BREAK) : [decoded]
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0 && text) pendingBreak = true
+      const t = tighten(lines[i].replace(/\s+/g, ' ')).trim()
+      if (t) {
+        pushVisible({ kind: 'text', text: t })
+        text = append(t)
+      }
     }
   }
 
