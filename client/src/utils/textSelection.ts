@@ -23,7 +23,7 @@ export function selectedScripture(root: HTMLElement, selection: Selection | null
     while ((node = walker.nextNode())) {
       const isBreak = node instanceof HTMLBRElement
       if (!isBreak && node.nodeType !== Node.TEXT_NODE) continue
-      const element = isBreak ? node : node.parentElement
+      const element = node instanceof HTMLBRElement ? node : node.parentElement
       if (element?.closest('[data-selection-ignore]') || !range.intersectsNode(node)) continue
       if (isBreak) {
         fragments.push(' ')

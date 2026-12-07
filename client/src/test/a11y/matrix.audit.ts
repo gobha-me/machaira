@@ -1,0 +1,194 @@
+import { test, expect } from '@playwright/test'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { audit, baselineCoverage, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
+import { themes, widths, mockApp } from './fixtures/app'
+import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
+
+const screens = [
+  'temporary password', 'setup 1', 'setup 2', 'setup 3', 'reader chapter',
+  'book picker', 'active chapter hover', 'translation picker', 'passage actions',
+  'connections', 'note composer', 'study partner', 'settings', 'library',
+  'library available details', 'library installed details', 'search exact',
+  'search meaning', 'search entry dialog', 'journal'
+]
+const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.url), 'utf8')) as BaselineEntry[]
+
+test('WCAG 2.2 AA policy constants', () => {
+  expect(FAILING_TAGS).toEqual(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+  expect(BEST_PRACTICE_TAG).toBe('best-practice')
+  expect(FAILING_BEST_PRACTICE_RULES).toEqual(['landmark-one-main', 'region', 'page-has-heading-one', 'heading-order', 'landmark-unique', 'skip-link'])
+  expect(AAA_TAG).toBe('wcag2aaa')
+})
+
+test('baseline schema uses approved issue URLs and matching components', () => {
+  validateBaseline(baseline)
+})
+
+test('negative fixture exposes new contrast violation; clean fixture exposes stale entry', async ({ page }, info) => {
+  const html = readFileSync(new URL('./fixtures/negative.html', import.meta.url), 'utf8')
+  const scope = { screen: 'negative fixture', theme: 'paper', viewport: 1280 }
+  await page.setContent(html)
+  const negative = await audit(page, scope, baseline)
+  await info.attach('negative fixture', { body: JSON.stringify(negative), contentType: 'application/json' })
+  expect(negative.findings, 'Known contrast break must be a new unbaselined failure').toEqual(
+    expect.arrayContaining([expect.objectContaining({ rule: 'color-contrast', disposition: 'new', target: ['#contrast-break'] })]))
+  await page.setContent('<!doctype html><html lang="en"><title>Clean fixture</title><body><main><h1>Clean fixture</h1></main></body></html>')
+  const synthetic = [{ rule: 'color-contrast', node: '#contrast-break', reason: 'Synthetic stale test',
+    issue: 'synthetic', screens: [scope.screen], themes: [scope.theme], viewports: [scope.viewport] }]
+  const clean = await audit(page, scope, synthetic)
+  expect(clean.findings.filter(f => f.disposition === 'new')).toEqual([])
+  expect(staleEntries(synthetic, [clean])).toEqual(synthetic)
+})
+
+test('incomplete scope coverage skips stale baseline checking', () => {
+  const audited = { screen: 'clean fixture', theme: 'paper', viewport: 1280, findings: [] }
+  const absent = { screen: 'missing fixture', theme: 'ink', viewport: 320, findings: [] }
+  const expected = [audited, absent].map(scopeKey)
+  const synthetic = [{ rule: 'color-contrast', node: '#contrast-break', reason: 'Synthetic stale test',
+    issue: 'synthetic', screens: [absent.screen], themes: [absent.theme], viewports: [absent.viewport] }]
+
+  expect(baselineCoverage(expected, [audited], synthetic)).toEqual({
+    missing: ['ink/320/missing fixture'], stale: null
+  })
+  expect(baselineCoverage(expected, [audited, absent], synthetic)).toEqual({
+    missing: [], stale: synthetic
+  })
+})
+
+test('screen matrix: new violations and stale baseline entries fail', async ({ browser }, info) => {
+  test.setTimeout(20 * 60_000)
+  const observations: Observation[] = []
+  const errors: string[] = []
+  const blocked = new Set<string>()
+  mkdirSync('a11y-report', { recursive: true })
+  const expectedScopes = themes.flatMap(theme => widths.flatMap(viewport =>
+    screens.map(screen => scopeKey({ screen, theme, viewport })))).sort()
+  const summary = () => {
+    const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
+    return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
+  }
+  try {
+    for (const theme of themes) for (const viewport of widths) {
+      await test.step(`${theme} / ${viewport}px`, async () => {
+        const context = await browser.newContext({ viewport: { width: viewport, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' })
+        const mock = await mockApp(context, theme, true)
+        const page = await context.newPage()
+        page.setDefaultTimeout(8_000)
+        page.on('pageerror', error => errors.push(`${theme}/${viewport}: ${error.message}`))
+        const capture = async (screen: string, ready: () => Promise<unknown>) => {
+          await test.step(screen, async () => {
+            await ready()
+            await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+            await expect(page.locator('.feature-error')).toHaveCount(0)
+            await page.evaluate(() => document.fonts.ready.then(() => undefined))
+            expect.soft(await page.evaluate(() => [...document.fonts]
+              .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
+            `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
+            observations.push(await audit(page, { screen, theme, viewport }, baseline))
+            writeFileSync('a11y-report/axe-summary.json', summary())
+            mock.assertMocked()
+          })
+        }
+        const go = async (path: string) => { await page.goto(`http://127.0.0.1:4178/#/${path}`) }
+        const button = (name: string) => page.getByRole('button', { name, exact: true })
+        const heading = (name: string) => expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+        const toolbar = page.getByRole('toolbar', { name: 'Passage actions' })
+        const openPassage = async () => {
+          await page.getByRole('button', { name: 'Select verse 1', exact: true }).press('Shift+F10')
+          await expect(toolbar).toBeVisible()
+        }
+        try {
+          await go('read/WEB/Gen/1')
+          await capture('temporary password', () => heading('Choose a new password'))
+          await page.getByLabel('Temporary password').fill('fixture temporary')
+          await page.getByLabel('New password', { exact: true }).fill('fixture new password')
+          await page.getByLabel('Confirm new password').fill('fixture new password')
+          await button('Save new password').click()
+          await capture('setup 1', () => expect(page.locator('#setup-translation')).toBeVisible())
+          await button('Next').click()
+          await capture('setup 2', () => heading('What text size is comfortable?'))
+          await button('Next').click()
+          await capture('setup 3', () => expect(page.locator('#setup-voice')).toBeVisible())
+          await button('Finish and read').click()
+          await capture('reader chapter', async () => {
+            await heading('Genesis 1')
+            await expect(page.locator('.verse')).toHaveCount(3)
+            await expect(page.locator('.noteref')).toHaveCount(2)
+            await expect(page.locator('.verse-note-marker')).toBeVisible()
+            await expect(page.locator('.verse[data-verse="2"]')).toHaveClass(/tinted/)
+          })
+          await page.locator('[aria-controls="reader-book-picker"]').click()
+          await capture('book picker', () => expect(page.locator('.chapter-cell.active')).toBeVisible())
+          await page.locator('.chapter-cell.active').hover()
+          await capture('active chapter hover', () => expect(page.locator('.chapter-cell.active:hover')).toBeVisible())
+          await page.keyboard.press('Escape')
+          await page.locator('[aria-controls="reader-translation-picker"]').click()
+          await capture('translation picker', () => expect(page.locator('.trans-item')).toBeVisible())
+          await page.keyboard.press('Escape')
+          await openPassage()
+          await capture('passage actions', () => expect(toolbar).toBeVisible())
+          await toolbar.getByRole('button', { name: 'Connections' }).click()
+          await capture('connections', () => expect(page.locator('.connections-panel')).toContainText('Genesis 1:3'))
+          await go('read/WEB/Gen/1')
+          await page.reload()
+          await heading('Genesis 1')
+          await openPassage()
+          await toolbar.getByRole('button', { name: 'Note', exact: true }).click()
+          await page.getByRole('textbox', { name: 'Note body' }).fill('A fixture note.')
+          await capture('note composer', () => expect(button('Save note')).toBeEnabled())
+          await page.reload()
+          await heading('Genesis 1')
+          await button('Study partner').click()
+          await capture('study partner', () => expect(page.locator('#study-partner-title')).toBeVisible())
+          await page.locator('#study-partner .close-partner').click()
+          await go('settings')
+          await capture('settings', () => expect(page.locator('button.toggle[role="switch"]').first()).toBeVisible())
+          await go('library')
+          await capture('library', () => expect(page.locator('.source-card')).toHaveCount(3))
+          await page.locator('.source-card').filter({ hasText: 'King James Version' }).getByRole('button', { name: 'Details' }).click()
+          await capture('library available details', () => expect(page.getByRole('dialog')).toContainText('King James Version'))
+          await button('Close details').click()
+          await page.locator('.source-card').filter({ hasText: 'Book of Enoch' }).getByRole('button', { name: 'Details' }).click()
+          await capture('library installed details', () => expect(page.getByRole('dialog')).toContainText('Book of Enoch'))
+          await button('Close details').click()
+          await go('search')
+          const query = page.getByRole('textbox', { name: 'Search words or phrases' })
+          await expect(button('By meaning')).toBeEnabled()
+          await query.fill('light')
+          await query.press('Enter')
+          await capture('search exact', () => expect(page.locator('.count')).toContainText('Showing 2 results'))
+          await button('By meaning').click()
+          await capture('search meaning', async () => {
+            await expect(page.locator('.count')).toContainText('top 50 corpus matches')
+            await expect(page.locator('.status[role="status"]')).toContainText('Ready · Last rebuild failed: Fixture rebuild failed.')
+            await expect(page.locator('.status[role="status"]')).toContainText('Exact-word search does not use the semantic index.')
+          })
+          await page.locator('.result').filter({ hasText: 'Enoch chapter 1' }).click()
+          await capture('search entry dialog', () => expect(page.getByRole('dialog')).toContainText('Enoch chapter 1'))
+          await button('Close').click()
+          await go('journal')
+          await page.locator('.item').filter({ hasText: 'Creation reflection' }).click()
+          await capture('journal', () => expect(page.locator('.title-input')).toHaveValue('Creation reflection'))
+        } catch (error) {
+          errors.push(`${theme}/${viewport}: ${String(error)}`)
+        } finally {
+          try { mock.assertMocked() } catch (error) { errors.push(String(error)) }
+          for (const host of mock.blocked) blocked.add(host)
+          await context.close()
+        }
+      })
+    }
+  } finally {
+    writeFileSync('a11y-report/axe-summary.json', summary())
+    await info.attach('axe-summary.json', { path: 'a11y-report/axe-summary.json', contentType: 'application/json' })
+  }
+  const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
+  const coverageMessage = 'All 20 states × 8 combinations must be audited exactly once'
+    + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
+  expect.soft(observations.map(scopeKey).sort(), coverageMessage).toEqual(expectedScopes)
+  expect.soft(errors, 'Screen setup and route mocks').toEqual([])
+  expect.soft([...blocked].sort(), 'Third-party hosts requested during the audit').toEqual([])
+  const newFailures = observations.flatMap(({ findings, ...scope }) => findings.filter(f => f.disposition === 'new').map(f => ({ ...scope, ...f })))
+  expect.soft(newFailures, 'New accessibility violations').toEqual([])
+  if (stale !== null) expect(stale, 'Stale baseline entries — prune resolved rows').toEqual([])
+})

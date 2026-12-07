@@ -8,14 +8,14 @@ describe('SWORD verse markup', () => {
 
   for (const { name, markup, expected } of spacingCases) {
     it(`preserves spacing: ${name}`, () => {
-      assert.equal(stripMarkup(markup), expected, 'plain text')
-      assert.equal(parseVerseMarkup(markup).text, expected, 'reading text')
+      assert.equal(stripMarkup(markup, 'LSV'), expected, 'plain text')
+      assert.equal(parseVerseMarkup(markup, 'LSV').text, expected, 'reading text')
     })
   }
 
   it('preserves LSV poetry lineation in segments and flattens it for plain text', () => {
     const { markup, lines } = lsvPoetryVerse
-    const parsed = parseVerseMarkup(markup)
+    const parsed = parseVerseMarkup(markup, 'LSV')
 
     assert.deepEqual(parsed.segments, [
       { kind: 'text', text: lines[0] },
@@ -23,11 +23,11 @@ describe('SWORD verse markup', () => {
       { kind: 'text', text: lines[1] }
     ])
     assert.equal(parsed.text, lines.join(' '))
-    assert.equal(stripMarkup(markup), lines.join(' '))
+    assert.equal(stripMarkup(markup, 'LSV'), lines.join(' '))
   })
 
   it('collapses repeated poetry markers and keeps a tagged word at the start of a new line', () => {
-    const { text, segments } = parseVerseMarkup('|| First line. || || <w lemma="strong:H4325">Water</w> ||')
+    const { text, segments } = parseVerseMarkup('|| First line. || || <w lemma="strong:H4325">Water</w> ||', 'LSV')
 
     assert.equal(text, 'First line. Water')
     assert.deepEqual(segments, [
@@ -78,6 +78,17 @@ describe('SWORD verse markup', () => {
     assert.deepEqual(parsed.crossReferences, ['Psalm 91:11-12 & 13'])
     assert.deepEqual(parsed.crossReferenceTargets, [{
       book: 'Ps', chapter: 91, verseStart: 11, verseEnd: 12
+    }])
+  })
+
+  it('keeps an unsupported range visible and links the following cross-reference correctly', () => {
+    const parsed = parseVerseMarkup(
+      'Text <note type="crossReference"><reference>John 3:1–4:2 John 1:1</reference></note> end.'
+    )
+
+    assert.deepEqual(parsed.crossReferences, ['John 3:1–4:2 John 1:1'])
+    assert.deepEqual(parsed.crossReferenceTargets, [{
+      book: 'John', chapter: 1, verseStart: 1, verseEnd: 1
     }])
   })
 

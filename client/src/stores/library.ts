@@ -44,6 +44,7 @@ export const useLibrary = defineStore('library', {
     preferences: {} as Record<string, boolean>,
     progress: {} as Record<string, number>,
     installing: new Set<string>(),
+    removing: new Set<string>(),
     loaded: false,
     loading: false,
     importing: false,
@@ -126,10 +127,16 @@ export const useLibrary = defineStore('library', {
       }
     },
     async uninstall(name: string): Promise<void> {
+      if (this.removing.has(name)) return
       const generation = this.generation
-      await api.uninstall(name)
-      if (generation !== this.generation) return
-      await this.load(true, false)
+      this.removing.add(name)
+      try {
+        await api.uninstall(name)
+        if (generation !== this.generation) return
+        await this.load(true, false)
+      } finally {
+        this.removing.delete(name)
+      }
     },
     async importSword(file: File): Promise<string[]> {
       const generation = this.generation
