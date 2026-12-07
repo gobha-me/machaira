@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, consumeSse, consumeSseEvents } from './api'
+import { api, consumeSse, consumeSseEvents, onPasswordChangeRequired } from './api'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -27,7 +27,7 @@ describe('API request content type', () => {
     { url: '/api/ai/conversations', method: 'POST', send: () => api.createChatConversation() },
     { url: '/api/auth/logout', method: 'POST', send: () => api.logout() },
     { url: '/api/catalog/refresh', method: 'POST', send: () => api.catalog(true) },
-    { url: '/api/semantic-index/rebuild', method: 'POST', send: () => api.rebuildSemanticIndex(vi.fn()) },
+    { url: '/api/semantic-index/rebuild', method: 'POST', send: () => api.rebuildSemanticIndex() },
     { url: '/api/sources/WEB', method: 'DELETE', send: () => api.uninstall('WEB') },
     { url: '/api/embeddings/provider', method: 'DELETE', send: () => api.removeEmbeddingProvider() },
     { url: '/api/ai/provider', method: 'DELETE', send: () => api.removeAiProvider() },
@@ -36,7 +36,7 @@ describe('API request content type', () => {
     { url: '/api/ai/conversations/chat-1', method: 'DELETE', send: () => api.deleteChatConversation('chat-1') }
   ])('omits JSON content-type on bodiless $method $url', async ({ url, method, send }) => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => url === '/api/semantic-index/rebuild'
-      ? fragmentedResponse(['event: done\ndata: {"state":"ready"}\n\n'])
+      ? new Response('{"index":{"state":"building"}}', { status: 202, headers: { 'content-type': 'application/json' } })
       : new Response('{}'))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -243,5 +243,43 @@ describe('reader state API', () => {
       ['/api/me/preferences?readerTypography=1', { credentials: 'same-origin', method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(preferences) }],
       ['/api/me/preferences?readerTypography=1', { credentials: 'same-origin' }]
     ])
+  })
+})
+
+describe('password change required handling', () => {
+  it('does not re-enter the handler when the status refresh returns the same 403', async () => {
+    const body = { error: 'Password change required' }
+    const gateResponse = () => new Response(JSON.stringify(body), { status: 403 })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(gateResponse())
+      .mockResolvedValueOnce(gateResponse())
+      .mockRejectedValue(new Error('Unexpected additional request'))
+    vi.stubGlobal('fetch', fetchMock)
+    const refresh = vi.fn(async () => {
+      await expect(api.authStatus()).rejects.toMatchObject({ status: 403, body })
+    })
+    onPasswordChangeRequired(refresh)
+    try {
+      await expect(api.notes()).rejects.toMatchObject({ status: 403, body })
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/notes', '/api/auth/status'])
+    } finally {
+      onPasswordChangeRequired(async () => {})
+    }
+  })
+})
+
+describe('durable rebuild transport', () => {
+  it('returns the accepted JSON status without waiting for completion and posts cancel', async () => {
+    const building = { state: 'building', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: { processed: 0, planned: 3, percent: 0, restarted: false, retries: 0, startedAt: 1 } }
+    const cancelled = { ...building, state: 'error', job: null, lastError: 'Cancelled. No index has been built yet.', lastErrorAt: 2 }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ index: building }), { status: 202, headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ index: cancelled }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(api.rebuildSemanticIndex()).resolves.toEqual(building)
+    await expect(api.cancelSemanticIndexRebuild()).resolves.toEqual(cancelled)
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/semantic-index/rebuild', expect.objectContaining({ method: 'POST', credentials: 'same-origin' }))
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/semantic-index/cancel', expect.objectContaining({ method: 'POST', credentials: 'same-origin' }))
   })
 })

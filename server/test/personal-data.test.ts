@@ -45,7 +45,14 @@ describe('personal data API', () => {
         url: '/api/auth/login',
         payload: { username: 'Reader', password: 'reader secure password' }
       })
-      const memberCookie = cookie(memberLogin)
+      const changed = await app.inject({
+        method: 'POST',
+        url: '/api/auth/password',
+        headers: { cookie: cookie(memberLogin) },
+        payload: { currentPassword: 'reader secure password', newPassword: 'reader permanent password' }
+      })
+      assert.equal(changed.statusCode, 204)
+      const memberCookie = cookie(changed)
 
       const created = await app.inject({
         method: 'POST',
@@ -252,7 +259,7 @@ describe('personal data storage migration', () => {
     try {
       const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations')
         .get() as { version: number }
-      assert.equal(version.version, 12)
+      assert.equal(version.version, 16)
       const data = new PersonalDataService(db)
       const note = data.createNote('user-1', { title: 'Persisted' })
       data.setHighlight('user-1', { key: 'WEB/John/1/1', color: 'gold' })

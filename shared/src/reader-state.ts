@@ -20,6 +20,7 @@ export interface ReaderPreferences {
   maxLineWidth: number
   verseLayout: 'paragraph' | 'verse-per-line'
   followAlong: boolean
+  browserVoiceURI?: string | null
   drawApocrypha: boolean
   alwaysCite: boolean
   showFootnotes: boolean
@@ -69,6 +70,8 @@ export function parsePreferences(value: unknown, includeTypography = true): Part
     maxLineWidth: (input) => typeof input === 'number' && READER_LINE_WIDTHS.includes(input),
     verseLayout: (input) => input === 'paragraph' || input === 'verse-per-line',
     followAlong: (input) => typeof input === 'boolean',
+    browserVoiceURI: (input) => input === null ||
+      (typeof input === 'string' && input.length > 0 && input.length <= 512 && input === input.trim()),
     drawApocrypha: (input) => typeof input === 'boolean',
     alwaysCite: (input) => typeof input === 'boolean',
     showFootnotes: (input) => typeof input === 'boolean',

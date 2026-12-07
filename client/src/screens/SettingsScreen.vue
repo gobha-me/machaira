@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localProviderEndpoint } from '@machaira/scripture'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences } from '@machaira/scripture'
 import { useSettings } from '../stores/settings'
@@ -21,6 +22,7 @@ import {
 } from '../services/db'
 import {
   api,
+  type AiProviderConfig,
   type AiProviderKind,
   type DiscoveredModel,
   type DiscoveryProvider,
@@ -254,6 +256,7 @@ const sttReadyToSave = computed(() => sttOrderValid.value
   && cloudSttKeyReady.value)
 
 onMounted(async () => {
+  if (auth.user) void semanticIndex.load().catch(() => undefined)
   if (ui.settingsSection === 'semantic-search') {
     semanticSection.value?.scrollIntoView?.({ block: 'start' })
     ui.settingsSection = null
@@ -549,6 +552,19 @@ function resetProviderEndpoint(): void {
   clearDiscovery('chat')
 }
 
+function providerKeyHint(saved: AiProviderConfig | null, kind: AiProviderKind, baseUrl: string): string {
+  if (kind === 'local') {
+    if (!saved?.hasApiKey) return 'Optional for a local endpoint'
+    const endpoint = localProviderEndpoint(baseUrl)
+    if (saved.kind !== kind || (endpoint !== null && endpoint !== localProviderEndpoint(saved.baseUrl))) {
+      return 'Saving this local endpoint with a blank API key will remove the saved key. Enter a replacement if needed.'
+    }
+  }
+  return saved?.hasApiKey && saved.kind === kind
+    ? 'Encrypted key stored. Leave blank to keep it.'
+    : 'Stored encrypted on the server'
+}
+
 async function saveProvider(): Promise<void> {
   providerMessage.value = ''
   try {
@@ -788,12 +804,17 @@ async function rebuildSemanticIndex(): Promise<void> {
   embeddingMessage.value = ''
   try {
     await semanticIndex.rebuild()
-    const batch = semanticIndex.effectiveBatchSize
-      ? ` · batches up to ${semanticIndex.effectiveBatchSize}`
-      : ''
-    embeddingMessage.value = `Indexed ${semanticIndex.status.chunkCount.toLocaleString()} verses${batch}`
+    embeddingMessage.value = 'Index rebuild started. You can leave this screen while it runs.'
   } catch (error) {
     embeddingMessage.value = `Rebuild failed: ${(error as Error).message}`
+  }
+}
+async function cancelSemanticIndex(): Promise<void> {
+  embeddingMessage.value = ''
+  try {
+    await semanticIndex.cancel()
+  } catch (error) {
+    embeddingMessage.value = (error as Error).message
   }
 }
 </script>
@@ -1936,16 +1957,11 @@ async function rebuildSemanticIndex(): Promise<void> {
               class="row-title"
               for="study-provider-api-key"
             >API key</label>
-            <div class="row-sub">
-              <template v-if="aiProvider.provider?.hasApiKey">
-                Encrypted key stored — leave blank to keep it
-              </template>
-              <template v-else-if="providerKind === 'local'">
-                Optional for a local endpoint
-              </template>
-              <template v-else>
-                Stored encrypted on the server
-              </template>
+            <div
+              id="study-provider-api-key-hint"
+              class="row-sub"
+            >
+              {{ providerKeyHint(aiProvider.provider, providerKind, providerBaseUrl) }}
             </div>
           </div>
           <div class="spacer" />
@@ -1953,6 +1969,7 @@ async function rebuildSemanticIndex(): Promise<void> {
             id="study-provider-api-key"
             v-model="providerApiKey"
             label="Study partner API key"
+            description-id="study-provider-api-key-hint"
             :placeholder="aiProvider.provider?.hasApiKey ? '••••••••' : 'API key'"
             @update:model-value="clearDiscovery('chat')"
           />
@@ -2019,7 +2036,10 @@ async function rebuildSemanticIndex(): Promise<void> {
         tabindex="-1"
       >
         Semantic search
-        <span class="soon">{{ semanticIndex.status.state }}</span>
+        <span
+          class="soon"
+          :class="{ failed: semanticIndex.statusLabelHasNotice }"
+        >{{ semanticIndex.statusLabel }}</span>
       </div>
       <div class="card">
         <div
@@ -2050,26 +2070,39 @@ async function rebuildSemanticIndex(): Promise<void> {
             Use provider
           </button>
         </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <div class="row-title">
-              Vector index
-            </div>
-            <div class="row-sub">
-              {{ semanticIndex.statusText }}
-              <template v-if="semanticIndex.status.model">
-                · {{ semanticIndex.status.model }}
-              </template>
-            </div>
+        <div class="row bordered semantic-job">
+          <div class="row-title">
+            Vector index
           </div>
-          <div class="spacer" />
-          <button
-            class="pill action hover-line"
-            :disabled="semanticIndex.building || !semanticIndex.provider"
-            @click="rebuildSemanticIndex"
+          <div class="semantic-job-actions">
+            <button
+              class="pill action hover-line"
+              type="button"
+              :disabled="semanticIndex.building || semanticIndex.pending || !semanticIndex.provider"
+              @click="rebuildSemanticIndex"
+            >
+              {{ semanticIndex.status.chunkCount ? 'Rebuild' : 'Build index' }}
+            </button>
+            <button
+              v-if="semanticIndex.building"
+              class="pill action"
+              type="button"
+              :disabled="semanticIndex.pending"
+              @click="cancelSemanticIndex"
+            >
+              Cancel
+            </button>
+          </div>
+          <div
+            class="row-sub semantic-job-status"
+            :class="{ failed: semanticIndex.statusHasNotice }"
           >
-            {{ semanticIndex.building ? 'Rebuilding…' : semanticIndex.status.chunkCount ? 'Rebuild' : 'Build index' }}
-          </button>
+            <span>{{ semanticIndex.statusText }}</span>
+            <span
+              class="semantic-live"
+              aria-live="polite"
+            >{{ semanticIndex.announcedStatus }}</span>
+          </div>
         </div>
         <div class="row bordered">
           <div class="row-text">
@@ -2184,16 +2217,11 @@ async function rebuildSemanticIndex(): Promise<void> {
               class="row-title"
               for="embedding-provider-api-key"
             >Embedding API key</label>
-            <div class="row-sub">
-              <template v-if="semanticIndex.provider?.hasApiKey">
-                Encrypted key stored — leave blank to keep it
-              </template>
-              <template v-else-if="embeddingKind === 'local'">
-                Optional for a local endpoint
-              </template>
-              <template v-else>
-                Stored encrypted on the server
-              </template>
+            <div
+              id="embedding-provider-api-key-hint"
+              class="row-sub"
+            >
+              {{ providerKeyHint(semanticIndex.provider, embeddingKind, embeddingBaseUrl) }}
             </div>
           </div>
           <div class="spacer" />
@@ -2201,6 +2229,7 @@ async function rebuildSemanticIndex(): Promise<void> {
             id="embedding-provider-api-key"
             v-model="embeddingApiKey"
             label="Embedding API key"
+            description-id="embedding-provider-api-key-hint"
             :placeholder="semanticIndex.provider?.hasApiKey ? '••••••••' : 'API key'"
             @update:model-value="clearDiscovery('embedding')"
           />
@@ -2299,6 +2328,38 @@ h1 {
   font-size: 34px;
   margin: 0 0 36px;
 }
+.semantic-job {
+  flex-wrap: wrap;
+}
+.semantic-job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+.semantic-job-actions button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.semantic-job-actions button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.semantic-job-status {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.semantic-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#semantic-search { overflow-wrap: anywhere; }
 .section-label {
   font-size: 11px;
   letter-spacing: 0.18em;
@@ -2487,7 +2548,7 @@ h1 {
 .provider-warning { color: var(--accent); font-size: 12px; }
 .provider-actions { gap: 8px; }
 .provider-message { font-size: 12px; color: var(--muted); }
-.provider-message.failed { color: var(--accent); }
+.provider-message.failed, .semantic-job-status.failed, .soon.failed { color: var(--accent); }
 .save-provider { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .danger { color: var(--accent); }
 .pill.disabled {

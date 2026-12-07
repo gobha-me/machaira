@@ -218,9 +218,11 @@ export interface AuthUser {
   id: string
   username: string
   role: UserRole
+  mustChangePassword: boolean
+  setupCompleted: boolean
 }
 
-export interface ManagedUser extends AuthUser {
+export interface ManagedUser extends Pick<AuthUser, 'id' | 'username' | 'role'> {
   disabled: boolean
   createdAt: number
 }
@@ -382,12 +384,30 @@ export interface ProviderDiscoveryInput {
 }
 
 export interface SemanticIndexStatus {
-  state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'failed'
+  state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'error'
   chunkCount: number
+  summary?: {
+    indexedSourceCount: number
+    skippedEmptyCount: number
+    skippedTooLongCount?: number | null
+    splitCount: number
+    truncatedCount: number
+  } | null
   modules: string[]
   model: string | null
   updatedAt: number | null
   lastError: string | null
+  lastErrorAt: number | null
+  staleReason: 'embedding provider changed' | 'library changed' | null
+  nextManualRebuildAt: number | null
+  job: {
+    processed: number
+    planned: number
+    percent: number
+    restarted: boolean
+    retries: number
+    startedAt: number
+  } | null
 }
 
 export type ChatMessageStatus = 'streaming' | 'completed' | 'interrupted' | 'failed'
@@ -433,6 +453,7 @@ export interface ConversationStreamHandlers {
 }
 
 let unauthorizedHandler: (() => void) | null = null
+let passwordChangeRequiredHandler: (() => Promise<void>) | null = null
 let accountGeneration = 0
 
 export function invalidateAccountRequests(): void {
@@ -443,15 +464,26 @@ export function onUnauthorized(handler: () => void): void {
   unauthorizedHandler = handler
 }
 
-async function request(url: string, init?: RequestInit, notifyUnauthorized = true): Promise<Response> {
+export function onPasswordChangeRequired(handler: () => Promise<void>): void {
+  passwordChangeRequiredHandler = handler
+}
+
+async function request(url: string, init?: RequestInit, notifyAuth = true): Promise<Response> {
   const generation = accountGeneration
   const res = await fetch(url, { credentials: 'same-origin', ...init })
-  if (res.status === 401 && notifyUnauthorized && generation === accountGeneration) unauthorizedHandler?.()
+  if (!notifyAuth || generation !== accountGeneration) return res
+  if (res.status === 401) unauthorizedHandler?.()
+  if (res.status === 403 && passwordChangeRequiredHandler) {
+    const body = (await res.clone().json().catch(() => null)) as ApiErrorBody | null
+    if (body?.error === 'Password change required' && generation === accountGeneration) {
+      await passwordChangeRequiredHandler()
+    }
+  }
   return res
 }
 
-async function requestJson<T>(url: string, init?: RequestInit, notifyUnauthorized = true): Promise<T> {
-  const res = await request(url, init, notifyUnauthorized)
+async function requestJson<T>(url: string, init?: RequestInit, notifyAuth = true): Promise<T> {
+  const res = await request(url, init, notifyAuth)
   if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))) as ApiErrorBody)
   return res.json() as Promise<T>
 }
@@ -550,6 +582,7 @@ export interface ApiErrorBody {
   error?: string
   message?: string
   code?: string
+  nextAllowedAt?: number
 }
 
 export class ApiError extends Error {
@@ -714,29 +747,12 @@ export const api = {
     return (await getJson<{ index: SemanticIndexStatus }>('/api/semantic-index')).index
   },
 
-  async rebuildSemanticIndex(
-    onProgress: (progress: { module: string; processed: number; batchSize: number }) => void,
-    signal?: AbortSignal
-  ): Promise<SemanticIndexStatus> {
-    const response = await request('/api/semantic-index/rebuild', { method: 'POST', signal })
-    if (!response.ok) {
-      throw new ApiError(response.status, (await response.json().catch(() => ({}))) as ApiErrorBody)
-    }
-    let status: SemanticIndexStatus | null = null
-    await consumeSseEvents(response, (event, data) => {
-      if (
-        event === 'progress'
-        && typeof data.module === 'string'
-        && typeof data.processed === 'number'
-        && typeof data.batchSize === 'number'
-      ) {
-        onProgress({ module: data.module, processed: data.processed, batchSize: data.batchSize })
-      } else if (event === 'done') {
-        status = data as unknown as SemanticIndexStatus
-      }
-    })
-    if (!status) throw new Error('Index rebuild ended without a final status')
-    return status
+  async rebuildSemanticIndex(): Promise<SemanticIndexStatus> {
+    return (await requestJson<{ index: SemanticIndexStatus }>('/api/semantic-index/rebuild', { method: 'POST' })).index
+  },
+
+  async cancelSemanticIndexRebuild(): Promise<SemanticIndexStatus> {
+    return (await requestJson<{ index: SemanticIndexStatus }>('/api/semantic-index/cancel', { method: 'POST' })).index
   },
 
   async notes(): Promise<Note[]> {
@@ -932,7 +948,7 @@ export const api = {
   },
 
   async authStatus(): Promise<AuthStatus> {
-    return requestJson<AuthStatus>('/api/auth/status', undefined, false)
+    return requestJson<AuthStatus>('/api/auth/status', { cache: 'no-store' }, false)
   },
 
   async bootstrap(username: string, password: string): Promise<AuthUser> {
@@ -957,6 +973,10 @@ export const api = {
 
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
     return requestVoid('/api/auth/password', json('POST', { currentPassword, newPassword }))
+  },
+
+  async completeSetup(): Promise<void> {
+    return requestVoid('/api/auth/setup-complete', json('POST'))
   },
 
   async users(): Promise<ManagedUser[]> {

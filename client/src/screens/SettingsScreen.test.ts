@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
 import SettingsScreen from './SettingsScreen.vue'
+import { semanticStatusCases } from '../test/fixtures/semanticStatus'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { useSttProvider } from '../stores/sttProvider'
 import { useUi } from '../stores/ui'
@@ -484,5 +485,96 @@ describe('Settings voice sample', () => {
     expect(audio.play).toHaveBeenCalledOnce()
     expect(createUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'audio/wav' }))
     expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:voice-unlock')
+  })
+})
+
+describe('durable semantic rebuild controls', () => {
+  it.each(semanticStatusCases)('shows exact Settings status and accent for $name', async ({ status, text, badge, accented, badgeAccented }) => {
+    vi.restoreAllMocks()
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const pinia = createPinia()
+    const semantic = useSemanticIndex(pinia)
+    semantic.status = status
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      const line = wrapper.get('.semantic-job-status')
+      const label = wrapper.get('#semantic-search .soon')
+      expect(line.get('span:first-child').text()).toBe(text)
+      expect(line.get('[aria-live="polite"]').text()).toBe(text)
+      expect(line.classes().includes('failed')).toBe(accented)
+      expect(label.text()).toBe(badge)
+      expect(label.classes().includes('failed')).toBe(badgeAccented)
+    } finally {
+      semantic.reset()
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('C3 shows textual status beneath Rebuild, disables it while building and cancels once; C5 throttles live announcements', async () => {
+    vi.restoreAllMocks()
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const pinia = createPinia()
+    const semantic = useSemanticIndex(pinia)
+    semantic.provider = { kind: 'local', baseUrl: 'http://localhost:1234/v1', model: 'tiny', batchSize: 32, hasApiKey: false }
+    const ready = { ...semantic.status, state: 'ready' as const, chunkCount: 100, modules: ['WEB'], model: 'tiny', updatedAt: 1 }
+    const running = (percent: number) => ({ ...ready, state: 'building' as const, job: { planned: 100, processed: percent, percent, restarted: false, retries: 0, startedAt: 2 } })
+    semantic.status = ready
+    const start = vi.spyOn(api, 'rebuildSemanticIndex').mockResolvedValue(running(41))
+    const poll = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(running(42))
+    const cancel = vi.spyOn(api, 'cancelSemanticIndexRebuild').mockResolvedValue({ ...ready, lastError: 'Cancelled. The previous index is still in use.', lastErrorAt: 3 })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      vi.useFakeTimers()
+      const button = (label: string) => wrapper.findAll('button').find((node) => node.text() === label)
+      const badge = () => wrapper.get('#semantic-search .soon').text()
+      const status = () => wrapper.get('.semantic-job-status')
+      const live = () => status().get('[aria-live="polite"]').text()
+      expect(badge()).toBe('Ready')
+      expect(button('Cancel')).toBeUndefined()
+      await button('Rebuild')!.trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(start).toHaveBeenCalledOnce()
+      expect(badge()).toBe('Building 41%')
+      expect(button('Rebuild')!.attributes('disabled')).toBeDefined()
+      expect(button('Cancel')!.element.tagName).toBe('BUTTON')
+      expect(status().text()).toContain('Building 41%')
+      expect(button('Rebuild')!.element.compareDocumentPosition(status().element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const initial = live()
+      expect(initial).toContain('Building')
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(poll).toHaveBeenCalledOnce()
+      expect(badge()).toBe('Building 42%')
+      expect(live()).toBe(initial)
+      poll.mockResolvedValue(running(43))
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(badge()).toBe('Building 43%')
+      expect(live()).toBe(initial)
+      poll.mockResolvedValue(running(50))
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(live()).toBe('Building 50%')
+      await button('Cancel')!.trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(button('Cancel')).toBeUndefined()
+      expect(live()).toBe('Ready · Cancelled. The previous index is still in use.')
+      expect(button('Rebuild')!.attributes('disabled')).toBeUndefined()
+      semantic.applyStatus(running(50))
+      poll.mockResolvedValue({ ...ready, state: 'error', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: 'Provider returned 500', lastErrorAt: 4 })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(live()).toBe('Error: Provider returned 500')
+      semantic.applyStatus(running(50))
+      poll.mockResolvedValue(ready)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(live()).toBe('Ready')
+    } finally {
+      semantic.reset()
+      wrapper.unmount()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 })

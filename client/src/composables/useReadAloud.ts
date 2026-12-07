@@ -58,7 +58,7 @@ class ReadAloudCancelledError extends Error {
 
 export interface ReadAloudEnvironment {
   synthesis: SpeechSynthesisLike | null
-  createUtterance: ((text: string) => SpeechSynthesisUtteranceLike) | null
+  createUtterance: ((text: string, voiceURI?: string | null) => SpeechSynthesisUtteranceLike) | null
   createAudio: (() => {
     audio: AudioLike
     unlock: () => void
@@ -72,6 +72,7 @@ export interface ReadAloudOptions {
   verses: () => readonly SpokenVerse[]
   startVerse: () => number | null
   config: () => TtsConfig
+  browserVoice?: () => string | null
   onComplete?: () => void
 }
 
@@ -272,6 +273,10 @@ class RemoteAudioBuffer {
   }
 }
 
+export function availableBrowserVoices(): SpeechSynthesisVoice[] {
+  return typeof window === 'undefined' ? [] : window.speechSynthesis?.getVoices?.() ?? []
+}
+
 function browserEnvironment(): ReadAloudEnvironment {
   const speechAvailable = typeof window !== 'undefined'
     && 'speechSynthesis' in window
@@ -290,7 +295,12 @@ function browserEnvironment(): ReadAloudEnvironment {
       resume: () => window.speechSynthesis.resume()
     } : null,
     createUtterance: speechAvailable
-      ? (text) => new SpeechSynthesisUtterance(text) as unknown as SpeechSynthesisUtteranceLike
+      ? (text, voiceURI) => {
+          const utterance = new SpeechSynthesisUtterance(text)
+          const voice = voiceURI && availableBrowserVoices().find((item) => item.voiceURI === voiceURI)
+          if (voice) utterance.voice = voice
+          return utterance as unknown as SpeechSynthesisUtteranceLike
+        }
       : null,
     createAudio: audioAvailable ? () => {
       const audio = new Audio()
@@ -513,7 +523,7 @@ export function createReadAloudController(
     const createUtterance = environment.createUtterance
     if (!synthesis || !createUtterance) return Promise.reject(new Error('Browser speech is unavailable'))
     return new Promise((resolve, reject) => {
-      const utterance = createUtterance(text)
+      const utterance = createUtterance(text, options.browserVoice?.())
       let settled = false
       const finish = (failure?: Error) => {
         if (settled) return
@@ -961,7 +971,14 @@ export function createReadAloudController(
 
 export function useReadAloud(options: Omit<ReadAloudOptions, 'config'>) {
   const tts = useTtsProvider()
-  const controller = createReadAloudController({ ...options, config: () => tts.config })
+  const controller = createReadAloudController({
+    ...options,
+    config: () => {
+      const voiceURI = options.browserVoice?.()
+      if (!voiceURI || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return tts.config
+      return { ...tts.config, order: ['browser', ...tts.config.order.filter((tier) => tier !== 'browser')] }
+    }
+  })
   watch(() => tts.config, controller.stop, { deep: true })
   onBeforeUnmount(controller.stop)
   return controller

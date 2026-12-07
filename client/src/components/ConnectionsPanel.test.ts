@@ -92,7 +92,7 @@ describe('verse connections', () => {
     ['empty', 'Build the meaning index', 'Open index settings'],
     ['unconfigured', 'Set up an embedding provider', 'Open index settings'],
     ['building', 'index is building', 'Open index settings'],
-    ['failed', 'index failed', 'Open index settings'],
+    ['error', 'index failed', 'Open index settings'],
     ['unavailable', 'could not be loaded', 'Open index settings']
   ] as const)('distinguishes %s from empty results and hides meaning links with an actionable CTA', async (state, notice, cta) => {
     const response = graph(state)
