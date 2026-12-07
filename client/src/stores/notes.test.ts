@@ -82,6 +82,22 @@ describe('notes store', () => {
     expect(notes.currentId).toBeNull()
   })
 
+  it('retains the successful startup list when a queued refresh fails', async () => {
+    const initial = deferred<Note[]>()
+    vi.spyOn(api, 'notes').mockReturnValueOnce(initial.promise).mockRejectedValueOnce(new Error('Refresh offline'))
+    const notes = useNotes()
+    const startup = notes.load()
+    const startupFailure = expect(startup).rejects.toThrow('Refresh offline')
+    const refresh = notes.load()
+    const refreshFailure = expect(refresh).rejects.toThrow('Refresh offline')
+    initial.resolve([baseNote])
+    await Promise.all([startupFailure, refreshFailure])
+    expect(notes.loaded).toBe(true)
+    expect(notes.loading).toBe(false)
+    expect(notes.list).toEqual([baseNote])
+    expect(notes.error).toBe('Refresh offline')
+  })
+
   it('coalesces edits and never lets an older response overwrite newer input', async () => {
     vi.useFakeTimers()
     const first = deferred<Note>()

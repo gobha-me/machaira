@@ -656,23 +656,40 @@ export interface PlainVerse {
   content: string
 }
 
+export interface PlainChapter {
+  verses: PlainVerse[]
+  skippedEmptyCount: number
+}
+
 /** Plain verse text for indexing. Markup stays disabled and single-chapter over-read is removed. */
-export function readPlainChapter(
+export async function readPlainChapter(
   module: string,
   book: string,
   chapter: number
 ): Promise<PlainVerse[]> {
-  return withSword(() => readChapterSync(module, book, chapter)
-    .filter((verse) => verse.bibleBookShortTitle === book)
-    .map((verse) => ({
-      module,
-      book,
-      bookName: bookInfo(book).name,
-      chapter,
-      verse: verse.verseNr,
-      content: stripMarkup(verse.content).trim()
-    }))
-    .filter((verse) => verse.content.length > 0))
+  return (await readPlainChapterWithSummary(module, book, chapter)).verses
+}
+
+/** Count empty verses at the point they are removed, without exposing them to readers. */
+export function readPlainChapterWithSummary(
+  module: string,
+  book: string,
+  chapter: number
+): Promise<PlainChapter> {
+  return withSword(() => {
+    const plain = readChapterSync(module, book, chapter)
+      .filter((verse) => verse.bibleBookShortTitle === book)
+      .map((verse) => ({
+        module,
+        book,
+        bookName: bookInfo(book).name,
+        chapter,
+        verse: verse.verseNr,
+        content: stripMarkup(verse.content).trim()
+      }))
+    const verses = plain.filter((verse) => verse.content.length > 0)
+    return { verses, skippedEmptyCount: plain.length - verses.length }
+  })
 }
 
 /** Real full-text search across one or more installed modules. */
