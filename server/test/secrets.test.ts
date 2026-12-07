@@ -8,8 +8,8 @@ function fixture(t: TestContext) {
   const db = openDatabase(':memory:')
   t.after(() => db.close())
   db.exec(`
-    INSERT INTO users VALUES ('owner', 'Owner', 'owner', 'unused-test-hash', 'admin', NULL, 1);
-    INSERT INTO users VALUES ('reader', 'Reader', 'reader', 'unused-test-hash', 'member', NULL, 1);
+    INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('owner', 'Owner', 'owner', 'unused-test-hash', 'admin', NULL, 1);
+    INSERT INTO users (id, username, username_normalized, password_hash, role, disabled_at, created_at) VALUES ('reader', 'Reader', 'reader', 'unused-test-hash', 'member', NULL, 1);
   `)
   const key = randomBytes(32)
   return { db, key, store: new SecretStore(db, key) }
