@@ -559,7 +559,17 @@ export const useReader = defineStore('reader', {
       }
     },
     async restorePosition(): Promise<void> {
-      await positionSyncs.get(toRaw(this))?.restore()
+      // Reconnect is background work. A chapter, module or preflight reference navigation
+      // begun while the cursor request is in flight owns the reader, even before it persists.
+      if (!this.ready || this.loadingChapter) return
+      const account = readerGeneration
+      const module = moduleLoadGeneration
+      const chapter = chapterLoadGeneration
+      const reference = referenceOpenGeneration
+      await positionSyncs.get(toRaw(this))?.restore(() =>
+        account === readerGeneration && module === moduleLoadGeneration &&
+        chapter === chapterLoadGeneration && reference === referenceOpenGeneration
+      )
     },
     persistPos(): void {
       if (!this.activeUserId || !this.moduleName || !this.book) return
