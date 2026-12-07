@@ -57,7 +57,7 @@ const connections: ConnectionsPayload = {
   semanticState: 'ready', warnings: []
 }
 
-export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false) {
+export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false } = {}) {
   const preferences = { preferences: { theme, accent: '#8A3B34', defaultModuleName: 'WEB' }, updated_at: now }
   const user = { id: 'audit', username: 'Audit reader', role: 'member', mustChangePassword: firstSignIn, setupCompleted: !firstSignIn }
   const unexpected: string[] = []
@@ -73,7 +73,7 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     'GET /api/auth/status': { state: 'authenticated', user },
     'GET /api/me/preferences': preferences,
     'GET /api/me/reading-cursor': null,
-    'GET /api/catalog': { modules, diagnostics: { refreshedAt: now, usedCachedCatalog: false,
+    'GET /api/catalog': { modules: compare ? modules.map(module => module.name === 'KJV' ? { ...module, installed: true } : module) : modules, diagnostics: { refreshedAt: now, usedCachedCatalog: false,
       repositories: [{ name: 'Fixture', status: 'healthy', moduleCount: modules.length }] } },
     'GET /api/corpus/preferences': { preferences: {} },
     'GET /api/modules/WEB/books': { books: [{ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 }] },
@@ -95,6 +95,17 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     'GET /api/search': { results: hits },
     'POST /api/semantic-search': { results: hits.map(hit => ({ ...hit, distance: 0.2 })) },
     'POST /api/connections': connections
+  }
+  if (compare) {
+    responses['GET /api/compare/Gen/1/1'] = {
+      bookName: 'Genesis',
+      translations: [
+        { module: 'WEB', hasStrongs: false, license: 'Public domain', status: 'same',
+          verses: [{ n: 1, chapter: 1, text: chapter.verses[0]!.text }] },
+        { module: 'KJV', hasStrongs: false, license: 'Public domain', status: 'same',
+          verses: [{ n: 1, chapter: 1, text: 'In the beginning God created the heaven and the earth.' }] }
+      ]
+    }
   }
   await context.route('**/*', async route => {
     const request = route.request()
