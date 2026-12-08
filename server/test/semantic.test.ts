@@ -1314,8 +1314,32 @@ describe('semantic provider error redaction (#349)', () => {
     assert.deepEqual(f.db.prepare("SELECT error, error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [
       { error: message, error_code: 'provider_http_422' }
     ])
+    assert.deepEqual(f.log, [{ code: 'provider_http_422', message }])
     assert.equal(JSON.stringify(f.log).includes(marker), false)
     assert.equal(status.json().index.state, 'ready', 'preserve the previous working index')
+  })
+
+  it('logs unexpected rebuild failures privately while persisting and returning a fixed diagnostic', async (t) => {
+    const failure = new Error('SQLITE_FULL: simulated disk exhaustion')
+    const f = await jobFixture(t, (inputs, response) => sendVectors(response, inputs), {
+      ...sources,
+      async chapter() { throw failure }
+    })
+    const index = f.service()
+    const app = await f.routes(index)
+    assert.equal((await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild' })).statusCode, 202)
+    await waitForTerminal(index)
+    const status = await app.inject('/api/semantic-index')
+    const message = 'Index rebuild failed. Try again.'
+    assert.equal(status.statusCode, 200)
+    assert.equal(status.json().index.state, 'error')
+    assert.equal(status.json().index.lastError, message)
+    assert.equal(status.body.includes(failure.message), false)
+    assert.deepEqual(f.db.prepare("SELECT error, error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [
+      { error: message, error_code: 'rebuild_failed' }
+    ])
+    assert.equal(f.log.length, 1)
+    assert.equal(f.log[0], failure)
   })
 
   it('redacts old provider diagnostics when upgrading the v16 run schema', async () => {

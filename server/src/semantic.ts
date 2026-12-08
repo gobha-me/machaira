@@ -1139,6 +1139,8 @@ export class SemanticIndexService {
     } catch (error) {
       // Shutdown leaves the durable row building; the next boot starts it afresh.
       if (this.stopping) return
+      // Keep operator diagnostics in the server log, never in the persisted/public status.
+      if (!signal.aborted) this.logError(error)
       const failure = signal.aborted
         ? fixedFailure(this.activeRun(userId) ? 'cancelled_previous' : 'cancelled_empty')
         : error instanceof EmbeddingProviderError ? storedFailure(error.code, error.message)
