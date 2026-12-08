@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch 
 import type { CrossReferenceMapPayload, CrossReferenceMapEdge, CrossReferenceMapNode } from '@machaira/scripture'
 import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
 
-const props = defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number }>()
+const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean }>(), { canOpen: true })
 const emit = defineEmits<{ preview: [edge: CrossReferenceMapEdge | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
 const viewport = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -133,7 +133,7 @@ function finish(event: PointerEvent) {
   move(event)
   const dragged = gesture.dragged
   releaseGesture()
-  if (!dragged && event.target === canvas.value) {
+  if (!dragged && props.canOpen && event.target === canvas.value) {
     const position = localPoint(event)
     const hit = hitMapArc(arcs, (position.x - view.value.x) / view.value.scale, (position.y - view.value.y) / view.value.scale, 6 / view.value.scale)
     if (hit) emit('open', hit.edge)
@@ -150,7 +150,7 @@ function cancel(event: PointerEvent) {
 }
 function leave() { clearHover(); schedule() }
 function select(node: CrossReferenceMapNode, event: MouseEvent) {
-  if (suppressClick && event.detail !== 0) return
+  if ((node.verse !== null && !props.canOpen) || (suppressClick && event.detail !== 0)) return
   emit('select', node)
 }
 function focusNode(node: CrossReferenceMapNode, event: FocusEvent) {
@@ -230,6 +230,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
       :data-node="item.node.id"
       :aria-label="`Explore ${item.node.label}`"
       :title="item.node.label"
+      :disabled="item.node.verse !== null && !canOpen"
       :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px`, '--node-color': item.color }"
       @click="select(item.node, $event)"
       @focus="focusNode(item.node, $event)"
@@ -245,7 +246,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
       :style="tooltipPosition"
     >
       <template v-if="selectedNode">
-        {{ selectedNode.label }} · Click to explore
+        {{ selectedNode.label }} · {{ selectedNode.verse !== null && !canOpen ? 'Passage opening unavailable' : 'Click to explore' }}
       </template>
       <template v-else-if="selected">
         <slot
