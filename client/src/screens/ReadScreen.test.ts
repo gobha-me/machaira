@@ -1304,6 +1304,44 @@ describe('read-aloud listening bar', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('shows only newly usable audio in the preparation count and progress bar during fallback', async () => {
+    const audios: ListeningAudio[] = []
+    class TrackingAudio extends ListeningAudio {
+      constructor() {
+        super()
+        audios.push(this)
+      }
+    }
+    const pending: Array<(blob: Blob) => void> = []
+    vi.spyOn(api, 'ttsSpeech').mockImplementation((tier) => tier === 'local'
+      ? Promise.resolve(new Blob(['local audio']))
+      : new Promise<Blob>(resolve => { pending.push(resolve) }))
+    await configureLocalAudio(TrackingAudio)
+    const provider = useTtsProvider()
+    provider.config = {
+      ...provider.config, order: ['local', 'cloud'],
+      cloud: { provider: 'venice', baseUrl: 'https://api.venice.ai/api/v1', model: 'tts-kokoro', voice: 'af_sky', hasApiKey: true }
+    }
+    await flushPromises()
+    await wrapper.get('button.listen').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('button.play').attributes('aria-label')).toBe('Pause read-aloud')
+    audios[0].onerror?.()
+    await flushPromises()
+    expect(pending).toHaveLength(2)
+    expect(wrapper.get('.listen-sub').text()).toBe('Preparing cloud audio — 0 of 2 verses ready')
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('0')
+
+    pending[1](new Blob(['second cloud audio']))
+    await flushPromises()
+    expect(wrapper.get('.listen-sub').text()).toBe('Preparing cloud audio — 1 of 2 verses ready')
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('50')
+    pending[0](new Blob(['first cloud audio']))
+    await flushPromises()
+    expect(wrapper.get('button.play').attributes('aria-label')).toBe('Pause read-aloud')
+    expect(wrapper.get('.listen-sub').text()).toContain('continuing with Cloud TTS')
+  })
+
   it.each([
     [new ApiError(503, {}), 'HTTP 503'],
     [new ApiError(502, {}), 'HTTP 502'],
