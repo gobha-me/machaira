@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
-import { audit, baselineCoverage, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
+import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
 
@@ -85,10 +85,10 @@ test('negative fixture exposes new contrast violation; clean fixture exposes sta
     expect.arrayContaining([expect.objectContaining({ rule: 'color-contrast', disposition: 'new', target: ['#contrast-break'] })]))
   await page.setContent('<!doctype html><html lang="en"><title>Clean fixture</title><body><main><h1>Clean fixture</h1></main></body></html>')
   const synthetic = [{ rule: 'color-contrast', node: '#contrast-break', reason: 'Synthetic stale test',
-    issue: 'synthetic', screens: [scope.screen], themes: [scope.theme], viewports: [scope.viewport] }]
+    issue: 'synthetic', scopes: [{ ...scope, maxNodes: 1 }] }]
   const clean = await audit(page, scope, synthetic)
   expect(clean.findings.filter(f => f.disposition === 'new')).toEqual([])
-  expect(staleEntries(synthetic, [clean])).toEqual(synthetic)
+  expect(staleEntries(synthetic, [clean])).toEqual([{ issue: 'synthetic', scope: scopeKey(scope) }])
 })
 
 for (const fixture of [
@@ -114,15 +114,90 @@ test('incomplete scope coverage skips stale baseline checking', () => {
   const absent = { screen: 'missing fixture', theme: 'ink', viewport: 320, findings: [] }
   const expected = [audited, absent].map(scopeKey)
   const synthetic = [{ rule: 'color-contrast', node: '#contrast-break', reason: 'Synthetic stale test',
-    issue: 'synthetic', screens: [absent.screen], themes: [absent.theme], viewports: [absent.viewport] }]
+    issue: 'synthetic', scopes: [{ screen: absent.screen, theme: absent.theme, viewport: absent.viewport, maxNodes: 1 }] }]
 
   expect(baselineCoverage(expected, [audited], synthetic)).toEqual({
     missing: ['ink/320/missing fixture'], stale: null
   })
   expect(baselineCoverage(expected, [audited, absent], synthetic)).toEqual({
-    missing: [], stale: synthetic
+    missing: [], stale: [{ issue: 'synthetic', scope: scopeKey(absent) }]
   })
 })
+
+const settingsBaseline: BaselineEntry = {
+  rule: 'button-name', node: 'button.toggle[role="switch"]',
+  reason: 'Historical Settings switch name defect',
+  issue: 'https://github.com/gobha-me/machaira/issues/316',
+  scopes: [
+    { screen: 'settings', theme: 'paper', viewport: 320, maxNodes: 1 },
+    { screen: 'settings', theme: 'paper', viewport: 1280, maxNodes: 1 }
+  ]
+}
+
+test('baseline counts must be positive integers and stay below reviewed scope ceilings', () => {
+  validateBaseline([settingsBaseline])
+  const first = settingsBaseline.scopes[0]!
+  for (const scopes of [
+    [], [first, first], [{ ...first, screen: 'journal' }],
+    [{ ...first, theme: 'unknown' }], [{ ...first, viewport: 390 }],
+    [{ ...first, readerFont: 'lexend' }],
+    [{ ...first, maxNodes: 8 }], [{ ...first, maxNodes: 0 }], [{ ...first, maxNodes: 1.5 }]
+  ]) {
+    expect(() => validateBaseline([{ ...settingsBaseline, scopes }])).toThrow(/baseline/i)
+  }
+  // Arbitrary tuple subsets can be pruned without granting new combinations.
+  validateBaseline([{ ...settingsBaseline, scopes: [first, { ...first, theme: 'ink', viewport: 1280 }] }])
+  const drawer: BaselineEntry = {
+    rule: 'color-contrast',
+    node: '.drawer :is(#library-details-title, p:not([class]), dd, .coverage > span)',
+    reason: 'Historical drawer contrast defect',
+    issue: 'https://github.com/gobha-me/machaira/issues/320',
+    scopes: [
+      { screen: 'library available details', theme: 'ink', viewport: 320, maxNodes: 9 },
+      { screen: 'library installed details', theme: 'ink', viewport: 1280, maxNodes: 8 }
+    ]
+  }
+  validateBaseline([drawer])
+  expect(() => validateBaseline([{ ...drawer, scopes: [{ ...drawer.scopes[1]!, maxNodes: 9 }] }])).toThrow(/baseline/i)
+})
+
+test('a broad selector cannot baseline a second matching node; partial stale scopes fail', async ({ page }) => {
+  const scope = { screen: 'settings', theme: 'paper', viewport: 320 }
+  const other = { ...scope, viewport: 1280 }
+  const expected = [scopeKey(scope), scopeKey(other)].sort()
+  await page.setContent(readFileSync(new URL('./fixtures/baseline-count.html', import.meta.url), 'utf8'))
+  const overflow = await audit(page, scope, [settingsBaseline])
+  expect(overflow.findings.filter(f => f.rule === 'button-name' && f.disposition === 'new'))
+    .toEqual(expect.arrayContaining([
+      expect.objectContaining({ target: ['#extra-switch'], baselineOverflow: { maximum: 1, observed: 2 } })
+    ]))
+  // A single matching node within the pinned count is still permitted.
+  await page.locator('#extra-switch').evaluate(el => el.remove())
+  const within = await audit(page, scope, [settingsBaseline])
+  expect(within.findings.filter(f => f.disposition === 'baselined')).toHaveLength(1)
+  await page.locator('#original-switch').evaluate(el => el.setAttribute('aria-label', 'Named switch'))
+  const clean = await audit(page, other, [settingsBaseline])
+  const report = matrixFailures(expected, [within, clean], [settingsBaseline])
+  expect(report.actualScopes).toEqual(expected)
+  expect(report.newFailures).toEqual([])
+  expect(report.stale).toEqual([{ issue: settingsBaseline.issue, scope: scopeKey(other) }])
+  expect(matrixFailures(expected, [overflow, clean], [settingsBaseline]).newFailures)
+    .toEqual(expect.arrayContaining([expect.objectContaining({ rule: 'button-name', target: ['#extra-switch'] })]))
+})
+
+for (const { file, rule } of [
+  { file: 'target-size.html', rule: 'target-size' },
+  { file: 'missing-heading.html', rule: 'page-has-heading-one' }
+]) {
+  test(`committed policy fixture fails matrix gate for ${rule}`, async ({ page }) => {
+    const scope = { screen: 'negative policy fixture', theme: 'paper', viewport: 320 }
+    await page.setContent(readFileSync(new URL(`./fixtures/${file}`, import.meta.url), 'utf8'))
+    const observation = await audit(page, scope, baseline)
+    const report = matrixFailures([scopeKey(scope)], [observation], baseline)
+    expect(report.actualScopes).toEqual([scopeKey(scope)])
+    expect(report.newFailures).toEqual(expect.arrayContaining([expect.objectContaining({ rule, disposition: 'new' })]))
+  })
+}
 
 test('screen matrix: new violations and stale baseline entries fail', async ({ browser }, info) => {
   test.setTimeout(20 * 60_000)
@@ -283,13 +358,12 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     writeFileSync('a11y-report/axe-summary.json', summary())
     await info.attach('axe-summary.json', { path: 'a11y-report/axe-summary.json', contentType: 'application/json' })
   }
-  const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
+  const { missing, stale, actualScopes, newFailures } = matrixFailures(expectedScopes, observations, baseline)
   const coverageMessage = `All ${screens.length} states × ${readerFonts.length * themes.length * widths.length} combinations must be audited exactly once`
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
-  expect.soft(observations.map(scopeKey).sort(), coverageMessage).toEqual(expectedScopes)
+  expect.soft(actualScopes, coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])
   expect.soft([...blocked].sort(), 'Third-party hosts requested during the audit').toEqual([])
-  const newFailures = observations.flatMap(({ findings, ...scope }) => findings.filter(f => f.disposition === 'new').map(f => ({ ...scope, ...f })))
   expect.soft(newFailures, 'New accessibility violations').toEqual([])
-  if (stale !== null) expect(stale, 'Stale baseline entries — prune resolved rows').toEqual([])
+  if (stale !== null) expect(stale, 'Stale baseline scopes — prune resolved tuples').toEqual([])
 })
