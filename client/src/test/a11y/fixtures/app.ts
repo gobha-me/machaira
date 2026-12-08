@@ -58,7 +58,7 @@ const connections: ConnectionsPayload = {
   semanticState: 'ready', warnings: []
 }
 
-export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false, readerFont }: { compare?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
+export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false, readerFont, startAnonymous = false }: { compare?: boolean; startAnonymous?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
   const preferences = { preferences: { theme, accent: '#8A3B34', defaultModuleName: 'WEB', ...(readerFont ? { readerFont } : {}) }, updated_at: now }
   let savedPreferences: UserPreferences = preferences
   const user = { id: 'audit', username: 'Audit reader', role: 'member', mustChangePassword: firstSignIn, setupCompleted: !firstSignIn }
@@ -72,7 +72,7 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     })
   }, { preferences })
   const responses: Record<string, unknown> = {
-    'GET /api/auth/status': { state: 'authenticated', user },
+    'GET /api/auth/status': startAnonymous ? { state: 'anonymous' } : { state: 'authenticated', user },
     'GET /api/me/preferences': preferences,
     'GET /api/me/reading-cursor': null,
     'GET /api/catalog': { modules: compare ? modules.map(module => module.name === 'KJV' ? { ...module, installed: true } : module) : modules, diagnostics: { refreshedAt: now, usedCachedCatalog: false,
@@ -96,16 +96,14 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     'GET /api/providers/deployment': { providers: {} },
     'GET /api/search': { results: hits },
     'POST /api/semantic-search': { results: hits.map(hit => ({ ...hit, distance: 0.2 })) },
-    'POST /api/connections': connections
-  }
-  if (compare) {
-    responses['GET /api/compare/Gen/1/1'] = {
+    'POST /api/connections': connections,
+    'GET /api/compare/Gen/1/1': {
       bookName: 'Genesis',
       translations: [
         { module: 'WEB', hasStrongs: false, license: 'Public domain', status: 'same',
           verses: [{ n: 1, chapter: 1, text: chapter.verses[0]!.text }] },
-        { module: 'KJV', hasStrongs: false, license: 'Public domain', status: 'same',
-          verses: [{ n: 1, chapter: 1, text: 'In the beginning God created the heaven and the earth.' }] }
+        ...(compare ? [{ module: 'KJV', hasStrongs: false, license: 'Public domain', status: 'same',
+          verses: [{ n: 1, chapter: 1, text: 'In the beginning God created the heaven and the earth.' }] }] : [])
       ]
     }
   }
@@ -119,7 +117,10 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     }
     if (!url.pathname.startsWith('/api/')) { await route.continue(); return }
     const key = `${request.method()} ${url.pathname}`
-    if (key === 'POST /api/auth/password') {
+    if (key === 'POST /api/auth/login' && startAnonymous) {
+      responses['GET /api/auth/status'] = { state: 'authenticated', user }
+      await route.fulfill({ json: { user } })
+    } else if (key === 'POST /api/auth/password') {
       user.mustChangePassword = false
       await route.fulfill({ status: 204 })
     } else if (key === 'POST /api/auth/setup-complete') {

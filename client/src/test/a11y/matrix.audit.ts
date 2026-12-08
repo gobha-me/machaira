@@ -1,18 +1,68 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { Window } from 'happy-dom'
+import { applyVars, type ThemeId } from '../../theme'
+import { applyReaderFont } from '../../readerFonts'
 import { audit, baselineCoverage, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
 
 const readerFonts = [undefined, 'atkinson', 'opendyslexic', 'lexend'] as const
 const screens = [
-  'temporary password', 'setup 1', 'setup 2', 'setup 3', 'reader chapter',
+  'sign-in', 'temporary password', 'setup 1', 'setup 2', 'setup 3', 'reader chapter',
   'book picker', 'active chapter hover', 'translation picker', 'passage actions',
   'connections', 'note composer', 'study partner', 'settings', 'library',
   'library available details', 'library installed details', 'search exact',
-  'search meaning', 'general book reader', 'journal'
+  'search meaning', 'general book reader', 'journal', 'plan', 'study'
 ]
 const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.url), 'utf8')) as BaselineEntry[]
+
+async function assertSignInReady(page: Page, timeout = 5_000) {
+  await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible({ timeout })
+  await expect(page.getByLabel('Username', { exact: true })).toBeVisible({ timeout })
+  await expect(page.getByLabel('Password', { exact: true })).toBeVisible({ timeout })
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled({ timeout })
+}
+
+// AuthScreen normally renders with the default signed-out appearance. Stress-test
+// its actual DOM under the same production tokens as the member matrix without
+// activating anybody's preferences or changing sign-in behavior.
+async function applySignInAppearance(page: Page, theme: ThemeId, readerFont: typeof readerFonts[number]) {
+  const fixtureWindow = new Window()
+  const fixtureRoot = fixtureWindow.document.documentElement as unknown as HTMLElement
+  applyVars(fixtureRoot, { theme, accent: '#8A3B34', textScale: 1 })
+  applyReaderFont(fixtureRoot, readerFont ?? null)
+  const css = fixtureRoot.style.cssText
+  await fixtureWindow.happyDOM.close()
+  const priorStyle = await page.evaluate(({ theme, readerFont, css }) => {
+    const root = document.documentElement
+    const prior = root.style.cssText
+    root.style.cssText = css
+    root.dataset.theme = theme
+    if (readerFont) root.dataset.readerFont = readerFont
+    return prior
+  }, { theme, readerFont, css })
+  return () => page.evaluate(prior => {
+    const root = document.documentElement
+    root.style.cssText = prior
+    root.dataset.theme = 'paper'
+    delete root.dataset.readerFont
+  }, priorStyle)
+}
+
+test('required audit scopes include sign-in, Plan and Study; missing sign-in fails coverage', () => {
+  expect(screens).toEqual(expect.arrayContaining(['sign-in', 'plan', 'study']))
+  const observations: Observation[] = screens.map(screen => ({
+    screen, theme: 'paper', viewport: 320, findings: []
+  }))
+  expect(baselineCoverage(observations.map(scopeKey),
+    observations.filter(scope => scope.screen !== 'sign-in'), baseline).missing).toEqual(['paper/320/sign-in'])
+})
+
+test('blank sign-in fixture is rejected by the real matrix readiness gate', async ({ page }) => {
+  await page.setContent('<!doctype html><html lang="en"><title>Sword</title><body><main></main></body></html>')
+  await expect(assertSignInReady(page, 200)).rejects.toThrow('Welcome back')
+})
 
 test('WCAG 2.2 AA policy constants', () => {
   expect(FAILING_TAGS).toEqual(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -90,7 +140,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     for (const readerFont of readerFonts) for (const theme of themes) for (const viewport of widths) {
       await test.step(`${readerFont ?? 'default'} / ${theme} / ${viewport}px`, async () => {
         const context = await browser.newContext({ viewport: { width: viewport, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' })
-        const mock = await mockApp(context, theme, true, { readerFont })
+        const mock = await mockApp(context, theme, true, { readerFont, startAnonymous: true })
         const page = await context.newPage()
         page.setDefaultTimeout(8_000)
         page.on('pageerror', error => errors.push(`${readerFont ?? 'default'}/${theme}/${viewport}: ${error.message}`))
@@ -120,6 +170,18 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
         }
         try {
           await go('read/WEB/Gen/1')
+          await assertSignInReady(page)
+          await expect(page.locator('html')).toHaveAttribute('data-theme', 'paper')
+          await expect(page.locator('html')).not.toHaveAttribute('data-reader-font', /.+/)
+          const restoreAppearance = await applySignInAppearance(page, theme, readerFont)
+          try {
+            await capture('sign-in', () => assertSignInReady(page))
+          } finally {
+            await restoreAppearance()
+          }
+          await page.getByLabel('Username', { exact: true }).fill('Audit reader')
+          await page.getByLabel('Password', { exact: true }).fill('fixture temporary')
+          await button('Sign in').click()
           await capture('temporary password', () => heading('Choose a new password'))
           await page.getByLabel('Temporary password').fill('fixture temporary')
           await page.getByLabel('New password', { exact: true }).fill('fixture new password')
@@ -193,6 +255,21 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           await go('journal')
           await page.locator('.item').filter({ hasText: 'Creation reflection' }).click()
           await capture('journal', () => expect(page.locator('.title-input')).toHaveValue('Creation reflection'))
+          await go('settings')
+          await page.getByRole('switch', { name: 'Bible in a year' }).click()
+          await go('plan')
+          await capture('plan', async () => {
+            await heading('Reading plan')
+            await expect(button('Open Genesis 1')).toBeEnabled()
+            await expect(page.locator('.cell')).toHaveCount(365)
+          })
+          await go('read/WEB/Gen/1')
+          await heading('Genesis 1')
+          await go('study')
+          await capture('study', async () => {
+            await heading('Genesis 1:1')
+            await expect(page.locator('.cp-list.page .cp-verse')).toContainText('In the beginning, God created the heavens and the earth.')
+          })
         } catch (error) {
           errors.push(`${readerFont ?? 'default'}/${theme}/${viewport}: ${String(error)}`)
         } finally {

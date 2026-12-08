@@ -455,7 +455,7 @@ h1 {
 /* year grid */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(24px, 1fr));
   gap: 4px;
   margin-bottom: 14px;
 }
