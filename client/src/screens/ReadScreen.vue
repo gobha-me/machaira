@@ -1495,6 +1495,8 @@ function menuNote() {
   color: var(--ink);
   cursor: pointer;
   max-width: 100%;
+  min-width: 44px;
+  min-height: 44px;
 }
 .chip-label {
   min-width: 0;
@@ -1505,12 +1507,10 @@ function menuNote() {
 .chip-accent {
   color: var(--accent);
 }
-.trans-pick .chip {
-  min-width: 44px;
-  min-height: 44px;
-}
 .chip-code {
   display: none;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
 }
 .caret {
   color: var(--muted);
