@@ -8,12 +8,13 @@ afterEach(() => { document.body.innerHTML = '' })
 
 describe('toggle keyboard boundaries', () => {
   it('accepts Space and Enter without submitting a form, and rejects activation when disabled', async () => {
-    const wrapper = mount(Toggle, { props: { modelValue: false }, attachTo: document.body })
+    const wrapper = mount(Toggle, { props: { modelValue: false, label: 'Fixture toggle' }, attachTo: document.body })
     const user = userEvent.setup()
     try {
       const control = wrapper.get('button')
       expect(control.attributes('type')).toBe('button')
       expect(control.attributes('role')).toBe('switch')
+      expect(control.attributes('aria-label')).toBe('Fixture toggle')
       expect(control.attributes('aria-checked')).toBe('false')
       await user.tab()
       expect(document.activeElement).toBe(control.element)

@@ -992,7 +992,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
-            aria-label="Extra letter and word spacing"
+            label="Extra letter and word spacing"
             :model-value="settings.extraSpacing"
             @update:model-value="settings.toggle('extraSpacing')"
           />
@@ -1099,6 +1099,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
+            label="Footnotes"
             :model-value="settings.showFootnotes"
             @update:model-value="settings.toggle('showFootnotes')"
           />
@@ -1114,6 +1115,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
+            label="Strong’s numbers"
             :model-value="settings.showStrongs"
             @update:model-value="settings.toggle('showStrongs')"
           />
@@ -1159,6 +1161,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
+            :label="`Compare ${m.label}`"
             :model-value="inCompare(m.name)"
             :disabled="m.name === reader.effectiveDefaultModule"
             @update:model-value="toggleCompare(m.name)"
@@ -1579,6 +1582,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
+            label="Follow along"
             :model-value="settings.followAlong"
             @update:model-value="settings.toggle('followAlong')"
           />
@@ -1899,6 +1903,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
+            label="Bible in a year"
             :model-value="readingPlan.enabled"
             @update:model-value="readingPlan.toggle()"
           />
@@ -2073,6 +2078,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
+            label="Draw on the apocrypha"
             :model-value="settings.drawApocrypha"
             @update:model-value="settings.toggle('drawApocrypha')"
           />
@@ -2088,6 +2094,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </div>
           <div class="spacer" />
           <Toggle
+            label="Always cite"
             :model-value="settings.alwaysCite"
             @update:model-value="settings.toggle('alwaysCite')"
           />
