@@ -196,15 +196,26 @@ function selectScope(next: Scope): void {
   if (searched.value) void run()
 }
 
-function highlight(text: string): string {
-  const query = q.value.trim()
-  if (!query) return escapeHtml(text)
-  const terms = query.split(/\s+/).filter(Boolean).map(escapeReg)
-  const re = new RegExp(`(${terms.join('|')})`, 'gi')
-  return escapeHtml(text).replace(re, '<mark>$1</mark>')
-}
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c] as string)
+const highlightPattern = computed(() => {
+  const terms = submittedQuery.value.split(/\s+/).filter(Boolean).map(escapeReg)
+  return terms.length ? new RegExp(terms.join('|'), 'gi') : null
+})
+
+// Match the original snippet, not its HTML representation. Render the segments
+// as text nodes with Vue interpolation, so punctuation and literal markup stay intact.
+function highlight(text: string, enabled = true): { text: string; marked: boolean }[] {
+  const pattern = enabled ? highlightPattern.value : null
+  if (!pattern) return [{ text, marked: false }]
+  const segments: { text: string; marked: boolean }[] = []
+  let cursor = 0
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index!
+    if (start > cursor) segments.push({ text: text.slice(cursor, start), marked: false })
+    segments.push({ text: match[0], marked: true })
+    cursor = start + match[0].length
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), marked: false })
+  return segments
 }
 function escapeReg(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -398,8 +409,15 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
               <span class="rref">{{ h.kind === 'scripture' ? `${h.bookName} ${h.chapter}:${h.verse}` : h.title }}</span>
               <span class="badge">{{ h.module }}</span>
             </span>
-            <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line -- highlight escapes content before adding mark tags; escapeHtml handles other results. Keep the tag on one line for a local suppression. -->
-            <span class="rtext serif" v-html="mode === 'exact' || relatedFallback ? highlight(h.content) : escapeHtml(h.content)" />
+            <span class="rtext serif">
+              <template
+                v-for="(part, index) in highlight(h.content, mode === 'exact' || !!relatedFallback)"
+                :key="index"
+              >
+                <mark v-if="part.marked">{{ part.text }}</mark>
+                <template v-else>{{ part.text }}</template>
+              </template>
+            </span>
           </button>
 
           <button
@@ -413,8 +431,15 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
               <span class="rref">{{ n.title }}</span>
               <span class="badge">Your journal</span>
             </span>
-            <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line -- highlight escapes note content before adding mark tags. Keep the tag on one line for a local suppression. -->
-            <span class="rtext-note" v-html="highlight(n.body.slice(0, 200))" />
+            <span class="rtext-note">
+              <template
+                v-for="(part, index) in highlight(n.body.slice(0, 200))"
+                :key="index"
+              >
+                <mark v-if="part.marked">{{ part.text }}</mark>
+                <template v-else>{{ part.text }}</template>
+              </template>
+            </span>
           </button>
 
           <div

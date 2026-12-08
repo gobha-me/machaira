@@ -58,6 +58,43 @@ async function scope(label: string) {
   await wrapper.findAll('button.scope').find((button) => button.text() === label)!.trigger('click')
 }
 
+describe('literal search highlights', () => {
+  function assertSnippet(selector: string, text: string, marked: string[]) {
+    const snippet = wrapper.get(selector)
+    expect(snippet.element.textContent).toBe(text)
+    expect(snippet.findAll('mark').map(mark => mark.text())).toEqual(marked)
+  }
+
+  it.each([
+    ['&', 'Love & mercy', ['&']],
+    ['amp', 'Love & mercy, AMP', ['AMP']],
+    ['<', 'Love <mercy> & peace', ['<']],
+    ['[a]', 'Love [a] & peace', ['[a]']],
+    ['word', 'The Word and WORD.', ['Word', 'WORD']]
+  ])('preserves visible corpus and journal text when highlighting %s', async (query, text, matches) => {
+    vi.spyOn(api, 'search').mockResolvedValue([hit(text)])
+    useNotes().list = [{ id: 'note', title: 'Reflection', body: text, refs: [], tags: [], createdAt: 1, updatedAt: 1 }]
+    await search(query)
+    await flushPromises()
+    assertSnippet('.rtext', text, matches)
+    assertSnippet('.rtext-note', text, matches)
+  })
+
+  it('uses literal highlighting for a related-search exact fallback but not semantic snippets', async () => {
+    vi.spyOn(api, 'semanticSearch').mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...hit('Love & mercy'), distance: 0 }])
+    vi.spyOn(api, 'search').mockResolvedValue([hit('Love & mercy')])
+    useUi().findRelated('&')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Showing exact-word matches')
+    assertSnippet('.rtext', 'Love & mercy', ['&'])
+    useUi().go('read')
+    await flushPromises()
+    useUi().findRelated('mercy')
+    await flushPromises()
+    assertSnippet('.rtext', 'Love & mercy', [])
+  })
+})
+
 describe('search request ownership and scopes', () => {
   it.each(['unconfigured', 'stale', 'error', 'empty', 'building'] as const)(
     'Find related falls back to exact when semantic search is %s', async (state) => {
