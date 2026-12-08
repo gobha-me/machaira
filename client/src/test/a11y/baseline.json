@@ -1,24 +1,5 @@
 [
   {
-    "rule": "page-has-heading-one",
-    "node": "html",
-    "reason": "Journal lacks a level-one heading.",
-    "issue": "https://github.com/gobha-me/machaira/issues/318",
-    "screens": [
-      "journal"
-    ],
-    "themes": [
-      "paper",
-      "ink",
-      "cream",
-      "softBlue"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
     "rule": "color-contrast",
     "node": "#study-partner :is(#study-partner-title, .dn-title)",
     "reason": "Mobile dialog headings inherit black on Ink.",

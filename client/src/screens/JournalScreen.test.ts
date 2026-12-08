@@ -4,6 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import JournalScreen from './JournalScreen.vue'
 import userEvent from '@testing-library/user-event'
+import { getByRole } from '@testing-library/dom'
 import { api, type Note } from '../services/api'
 import { useNotes } from '../stores/notes'
 import { useReader } from '../stores/reader'
@@ -25,6 +26,15 @@ afterEach(() => {
   wrapper.unmount()
   document.body.innerHTML = ''
   useNotes().resetPersonalData()
+})
+
+it('exposes Journal as the page heading with or without a selected note', async () => {
+  const heading = () => getByRole(document.body, 'heading', { name: 'Journal', level: 1 })
+  expect(heading().classList.contains('jtitle')).toBe(true)
+  useNotes().list = [note]
+  useNotes().currentId = note.id
+  await flushPromises()
+  expect(heading().textContent?.trim()).toBe('Journal')
 })
 
 describe('journal mutation feedback', () => {
