@@ -1,22 +1,6 @@
 [
   {
     "rule": "color-contrast",
-    "node": ".item .tagchip",
-    "reason": "Journal tag badge has insufficient Ink contrast.",
-    "issue": "https://github.com/gobha-me/machaira/issues/322",
-    "screens": [
-      "journal"
-    ],
-    "themes": [
-      "ink"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
-    "rule": "color-contrast",
     "node": ".source-card .installed",
     "reason": "Installed badge has insufficient Ink contrast.",
     "issue": "https://github.com/gobha-me/machaira/issues/323",
