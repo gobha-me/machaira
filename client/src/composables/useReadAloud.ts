@@ -73,7 +73,7 @@ export interface ReadAloudOptions {
   startVerse: () => number | null
   config: () => TtsConfig
   browserVoice?: () => string | null
-  onComplete?: () => void
+  onComplete?: (chapterComplete: boolean) => void
 }
 
 type RemoteTier = 'local' | 'cloud'
@@ -412,6 +412,7 @@ export function createReadAloudController(
   const currentWord = ref<SpokenWord | null>(null)
   const currentProvider = ref<TtsTier | null>(null)
   const completed = ref(false)
+  const chapterCompleted = ref(false)
   const error = ref<string | null>(null)
   const notice = ref<string | null>(null)
   let generation = 0
@@ -427,6 +428,7 @@ export function createReadAloudController(
   const preparedChunks = new Set<number>()
   const pendingChunksByVerse = new Map<number, number>()
   const playedChunks = new Set<number>()
+  let includesChapterStart = false
   let buffer: RemoteAudioBuffer | null = null
   let bufferedTier: RemoteTier | null = null
   let sessionAudio: ReturnType<NonNullable<ReadAloudEnvironment['createAudio']>> | null = null
@@ -800,9 +802,10 @@ export function createReadAloudController(
       }
       if (!isCurrentRun(token, playToken)) return
       playing.value = false
+      chapterCompleted.value = includesChapterStart && playedChunks.size === verses.length
       completed.value = true
       currentProvider.value = null
-      options.onComplete?.()
+      options.onComplete?.(chapterCompleted.value)
     } catch (failure) {
       if (!isCurrentRun(token, playToken) || failure instanceof ReadAloudCancelledError) return
       playing.value = false
@@ -818,6 +821,7 @@ export function createReadAloudController(
     playing.value = false
     preparing.value = false
     completed.value = false
+    chapterCompleted.value = false
     error.value = null
     notice.value = null
     void run(token, playToken, startIndex)
@@ -851,6 +855,9 @@ export function createReadAloudController(
     cancelSession()
     unavailable.clear()
     verses = queued
+    // Empty verses produce no speech. A selected tail cannot earn credit for
+    // earlier speakable text that was never part of its queue.
+    includesChapterStart = !chapterVerses.slice(0, Math.max(0, found)).some(verse => verse.text.trim())
     chunkOffsets = offsets
     resetPreparation()
     config = copyConfig(options.config())
@@ -868,6 +875,7 @@ export function createReadAloudController(
     active.value = true
     playing.value = false
     completed.value = false
+    chapterCompleted.value = false
     error.value = null
     notice.value = null
     currentVerse.value = null
@@ -957,6 +965,7 @@ export function createReadAloudController(
     currentWord.value = null
     currentProvider.value = null
     completed.value = false
+    chapterCompleted.value = false
     error.value = null
     notice.value = null
   }
@@ -974,6 +983,7 @@ export function createReadAloudController(
     currentWord,
     currentProvider,
     completed,
+    chapterCompleted,
     error,
     notice,
     progress,

@@ -1161,6 +1161,64 @@ describe('read-aloud listening bar', () => {
     expect(plan.chaptersRead).toBe(1)
   })
 
+  it.each(['selected tail', 'forward seek', 'whole chapter', 'seek and recover'] as const)(
+    'credits the scheduled chapter only when all its audio plays (%s)', async (mode) => {
+      const reader = useReader()
+      const book: BookEntry = { code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }
+      const passage = passageWithText('KJV', book, 1, 'Genesis first verse')
+      passage.verses.push({ ...passage.verses[0]!, n: 2, text: 'Genesis final verse', segments: [{ kind: 'text', text: 'Genesis final verse' }] })
+      reader.$patch({ books: [book], book: book.code, chapter: 1, data: passage })
+      const plan = useReadingPlan()
+      plan.enabled = true
+      const persist = vi.spyOn(plan, 'persist').mockImplementation(() => {})
+      const audios: ListeningAudio[] = []
+      const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio']))
+      await configureLocalAudio(class extends ListeningAudio {
+        constructor() { super(); audios.push(this) }
+      })
+      if (mode === 'selected tail') await wrapper.get('.verse[data-verse="2"] .vnum').trigger('click')
+      await wrapper.get('button.listen').trigger('click')
+      await flushPromises()
+      if (mode === 'selected tail') expect(speech.mock.calls.map(([, text]) => text)).toEqual(['Genesis final verse'])
+      if (mode === 'forward seek' || mode === 'seek and recover') {
+        await wrapper.get('[aria-label="Next verse"]').trigger('click')
+        await flushPromises()
+      }
+      if (mode === 'seek and recover') {
+        await wrapper.get('[aria-label="Previous verse"]').trigger('click')
+        await flushPromises()
+      }
+      const full = mode === 'whole chapter' || mode === 'seek and recover'
+      if (full) {
+        audios[0]!.onended?.()
+        await flushPromises()
+        expect(plan.chaptersRead).toBe(0)
+      }
+      audios[0]!.onended?.()
+      await flushPromises()
+      expect(wrapper.get('.listen-sub').text()).toBe(full ? 'Chapter complete' : 'Playback complete')
+      expect(wrapper.get('button.play').attributes('aria-label')).toBe(full ? 'Replay chapter' : 'Replay read-aloud')
+      expect(plan.chaptersRead).toBe(full ? 1 : 0)
+      expect(plan.firstUnreadToday).toEqual({ book: 'Gen', chapter: full ? 2 : 1 })
+      expect(persist).toHaveBeenCalledTimes(full ? 1 : 0)
+      if (full) {
+        await wrapper.get('button.play').trigger('click')
+        await flushPromises()
+        audios[1]!.onended?.()
+        await flushPromises()
+        audios[1]!.onended?.()
+        await flushPromises()
+        expect(plan.chaptersRead).toBe(1)
+        expect(persist).toHaveBeenCalledTimes(1)
+      } else {
+        if (!wrapper.find('button.plan-mark').exists()) await wrapper.get('[aria-controls="passage-tools"]').trigger('click')
+        await wrapper.get('button.plan-mark').trigger('click')
+        expect(plan.isChapterRead('Gen', 1)).toBe(true)
+        expect(plan.todayComplete).toBe(true)
+      }
+    }
+  )
+
   it('does not keep the scheduled loading presentation after a newer navigation', async () => {
     const reader = useReader()
     const book: BookEntry = { code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }

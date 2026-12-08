@@ -231,6 +231,7 @@ const {
   currentVerse: spokenVerse,
   currentWord: spokenWord,
   completed: listeningComplete,
+  chapterCompleted: listeningChapterComplete,
   error: listeningError,
   notice: listeningNotice,
   currentProvider: listeningProvider,
@@ -252,10 +253,10 @@ const {
   },
   startVerse: () => reader.selectedVerse,
   browserVoice: () => settings.browserVoiceURI ?? null,
-  onComplete: () => {
-    // Only a natural end marks the chapter read; cancellation and synthesis errors do not.
+  onComplete: (chapterComplete) => {
+    // A natural end may be only a chapter tail; credit requires full playback.
     const listened = listenedChapter
-    if (plan.enabled && listened) plan.markChapterRead(listened.book, listened.chapter)
+    if (chapterComplete && plan.enabled && listened) plan.markChapterRead(listened.book, listened.chapter)
   }
 })
 
@@ -263,7 +264,7 @@ const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start aud
   : preparingAudio.value ? 'Preparing audio'
     : listeningError.value ? 'Retry'
       : playing.value ? 'Pause read-aloud'
-        : listeningComplete.value ? 'Replay chapter' : 'Resume read-aloud')
+        : listeningComplete.value ? (listeningChapterComplete.value ? 'Replay chapter' : 'Replay read-aloud') : 'Resume read-aloud')
 
 // The verse being read aloud outranks both the highlight and the selection tint; everything
 // else is the shared selection presentation (usePassageMenu).
@@ -1423,7 +1424,7 @@ function menuNote() {
           {{ listeningError
             ? listeningError
             : listeningComplete
-              ? 'Chapter complete'
+              ? (listeningChapterComplete ? 'Chapter complete' : 'Playback complete')
               : preparingAudio
                 ? `Preparing ${listeningProvider} audio — ${preparedCount} of ${preparationTarget} verses ready`
                 : listeningNotice

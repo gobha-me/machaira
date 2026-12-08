@@ -119,6 +119,45 @@ describe('read-aloud controller', () => {
     await vi.waitFor(() => expect(controller.completed.value).toBe(true))
     expect(controller.progress.value).toBe(100)
     expect(complete).toHaveBeenCalledOnce()
+    expect(complete).toHaveBeenCalledWith(false)
+    expect(controller.chapterCompleted.value).toBe(false)
+  })
+
+  it('does not count an unfinished chunk when seeking past the rest of a long verse', async () => {
+    const complete = vi.fn()
+    const { result, utterances } = environment()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'a'.repeat(600) }, { n: 2, text: 'two' }],
+      startVerse: () => null,
+      config: () => config(['browser']),
+      onComplete: complete
+    }, result)
+    try {
+      controller.start()
+      utterances[0]!.onend?.()
+      await vi.waitFor(() => expect(utterances).toHaveLength(2))
+      utterances[1]!.onstart?.()
+      controller.next()
+      expect(utterances[2]!.text).toBe('two')
+      utterances[2]!.onend?.()
+      await vi.waitFor(() => expect(controller.completed.value).toBe(true))
+      expect(complete).toHaveBeenLastCalledWith(false)
+      expect(controller.chapterCompleted.value).toBe(false)
+
+      controller.start()
+      expect(controller.chapterCompleted.value).toBe(false)
+      for (const i of [3, 4, 5]) {
+        await vi.waitFor(() => expect(utterances).toHaveLength(i + 1))
+        utterances[i]!.onend?.()
+      }
+      await vi.waitFor(() => expect(controller.completed.value).toBe(true))
+      expect(complete).toHaveBeenLastCalledWith(true)
+      expect(controller.chapterCompleted.value).toBe(true)
+      controller.stop()
+      expect(controller.chapterCompleted.value).toBe(false)
+    } finally {
+      controller.stop()
+    }
   })
 
   it('reuses one audio element and releases each verse source', async () => {
