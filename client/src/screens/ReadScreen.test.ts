@@ -1161,6 +1161,30 @@ describe('read-aloud listening bar', () => {
     expect(plan.chaptersRead).toBe(1)
   })
 
+  it('does not keep the scheduled loading presentation after a newer navigation', async () => {
+    const reader = useReader()
+    const book: BookEntry = { code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }
+    reader.$patch({ books: [book], book: book.code, chapter: 2, data: passageWithText('KJV', book, 2, 'Genesis two text') })
+    const plan = useReadingPlan()
+    plan.enabled = true
+    let release!: (value: ChapterPayload) => void
+    const pending = new Promise<ChapterPayload>(resolve => { release = resolve })
+    vi.spyOn(api, 'chapter').mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(passageWithText('KJV', book, 3, 'Genesis three text'))
+    await flushPromises()
+    await wrapper.get('[aria-controls="passage-tools"]').trigger('click')
+    await wrapper.get('button.plan-open').trigger('click')
+    expect(wrapper.get('[aria-controls="reader-book-picker"]').text()).toContain('Genesis 1')
+    await reader.setChapter(3)
+    await flushPromises()
+    expect(wrapper.get('.reading [data-selection-text]').text()).toBe('Genesis three text')
+    expect(wrapper.get('[aria-controls="reader-book-picker"]').text()).toContain('Genesis 3')
+    release(passageWithText('KJV', book, 1, 'Obsolete Genesis one'))
+    await flushPromises()
+    expect(wrapper.get('.reading [data-selection-text]').text()).toBe('Genesis three text')
+    expect(wrapper.find('.scheduled-error').exists()).toBe(false)
+  })
+
   it('keeps Close usable while preparing and cancels pending audio', async () => {
     const signals: AbortSignal[] = []
     vi.spyOn(api, 'ttsSpeech').mockImplementation((_provider, _text, signal) => {

@@ -19,6 +19,7 @@ import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
 import { useReducedMotion } from '../composables/useReducedMotion'
+import { useScheduledReading } from '../composables/useScheduledReading'
 import { isLineBreak, segLead } from '../utils/text'
 import { createSpokenWordPainter, spokenWordOffsets, spokenWordRange } from '../utils/spokenWordRange'
 import PassageActions from '../components/PassageActions.vue'
@@ -35,10 +36,20 @@ const ui = useUi()
 const settings = useSettings()
 const reducedMotion = useReducedMotion()
 const plan = useReadingPlan()
+const { requested: scheduledReading, requestedLabel: scheduledLabel, error: scheduledError, open: openScheduled } = useScheduledReading()
 
-function openTodayReading() {
+async function openTodayReading() {
   const first = plan.firstUnreadToday
-  if (first && reader.moduleName) void reader.openRef(reader.moduleName, first.book, first.chapter)
+  if (first && reader.moduleName) {
+    stopListening()
+    await openScheduled(first)
+  }
+}
+
+async function chooseScheduledTranslation() {
+  await closeTools()
+  bookOpen.value = false
+  transOpen.value = true
 }
 
 const versesStyle = computed(() => ({
@@ -683,12 +694,12 @@ function menuNote() {
       <div class="pick">
         <button
           class="chip hover-line"
-          :title="`${reader.bookName} ${reader.chapter}`"
+          :title="scheduledLabel ?? `${reader.bookName} ${reader.chapter}`"
           aria-controls="reader-book-picker"
           :aria-expanded="bookOpen"
           @click="openBookPicker"
         >
-          <span class="chip-label">{{ reader.bookName }} {{ reader.chapter }}</span>
+          <span class="chip-label">{{ scheduledLabel ?? `${reader.bookName} ${reader.chapter}` }}</span>
           <span class="caret">▾</span>
         </button>
         <div
@@ -846,7 +857,7 @@ function menuNote() {
       <button
         class="listen"
         :class="{ disabled: !hasTTS }"
-        :disabled="!hasTTS || !reader.loadedPassage?.verses.length"
+        :disabled="!hasTTS || !!scheduledReading || !reader.loadedPassage?.verses.length"
         :aria-pressed="listening"
         :title="hasTTS ? 'Read aloud' : 'Configure a read-aloud provider in Settings'"
         @click="toggleListen"
@@ -896,7 +907,7 @@ function menuNote() {
             </button>
           </nav>
           <div
-            v-if="reader.loadingChapter"
+            v-if="reader.loadingChapter || scheduledReading"
             class="loading"
           >
             Loading…
@@ -1259,6 +1270,7 @@ function menuNote() {
               <div class="plan-actions">
                 <button
                   class="plan-open"
+                  :disabled="!!scheduledReading || reader.loadingChapter"
                   @click="openTodayReading"
                 >
                   Open today
@@ -1269,6 +1281,20 @@ function menuNote() {
                   @click="plan.markDayRead(plan.currentDayIndex)"
                 >
                   {{ plan.todayComplete ? 'Read ✓' : 'Mark read' }}
+                </button>
+              </div>
+              <div
+                v-if="scheduledError"
+                class="scheduled-error"
+              >
+                <p role="alert">
+                  {{ scheduledError }}
+                </p>
+                <button
+                  class="plan-open"
+                  @click="chooseScheduledTranslation"
+                >
+                  Choose translation
                 </button>
               </div>
             </div>
@@ -2107,6 +2133,15 @@ h1 {
   color: var(--gold);
   border-color: var(--gold);
 }
+.scheduled-error {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.scheduled-error p { margin: 0 0 8px; }
+.plan-open:disabled { opacity: 0.5; cursor: not-allowed; }
 .hint-text {
   font-size: 11.5px;
   color: var(--muted);
