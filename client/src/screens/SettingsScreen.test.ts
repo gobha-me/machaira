@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from '@vue/server-renderer'
-import { getByRole } from '@testing-library/dom'
+import { getAllByRole, getByRole } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
@@ -193,6 +193,37 @@ it('lets readers change typography alongside the existing text size and spacing 
     await user.click(increase)
     await user.click(spacing)
     expect(settings.$state).toMatchObject({ verseLayout: 'paragraph', textScale: 0.95, extraSpacing: false })
+  } finally {
+    wrapper.unmount()
+    deploymentProviders.mockRestore()
+  }
+})
+
+it('names all Settings switches, including the disabled primary comparison translation', async () => {
+  const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  useLibrary(pinia).modules = [
+    { ...pathologicalModule, id: 'web', name: 'WEB', abbreviation: 'WEB', installed: true },
+    { ...pathologicalModule, id: 'geneva', name: 'enggnv1599eb', abbreviation: '', description: '', installed: true }
+  ]
+  const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const names = ['Extra letter and word spacing', 'Footnotes', 'Strong’s numbers',
+      'Compare WEB', 'Compare Geneva 1599', 'Follow along', 'Bible in a year', 'Draw on the apocrypha', 'Always cite']
+    expect(getAllByRole(document.body, 'switch')).toHaveLength(names.length)
+    for (const name of names) expect(getByRole(document.body, 'switch', { name })).toBeDefined()
+    const primary = getByRole(document.body, 'switch', { name: 'Compare WEB' }) as HTMLButtonElement
+    const other = getByRole(document.body, 'switch', { name: 'Compare Geneva 1599' }) as HTMLButtonElement
+    expect(primary.disabled).toBe(true)
+    expect(primary.getAttribute('aria-checked')).toBe('true')
+    expect(other.disabled).toBe(false)
+    expect(other.getAttribute('aria-checked')).toBe('true')
+    await userEvent.click(other)
+    expect(other.getAttribute('aria-checked')).toBe('false')
+    expect(settings.compareModuleNames).toEqual(['WEB'])
+    expect(primary.getAttribute('aria-checked')).toBe('true')
   } finally {
     wrapper.unmount()
     deploymentProviders.mockRestore()

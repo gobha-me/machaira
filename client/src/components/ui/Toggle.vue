@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Keep the existing import path while giving the component a descriptive multiword name.
 defineOptions({ name: 'ToggleSwitch' })
-const props = defineProps<{ modelValue: boolean; disabled?: boolean }>()
+const props = defineProps<{ modelValue: boolean; label: string; disabled?: boolean }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
 
 function toggle() {
@@ -15,6 +15,7 @@ function toggle() {
     class="toggle"
     :class="{ on: modelValue, disabled }"
     role="switch"
+    :aria-label="label"
     :aria-checked="modelValue"
     :disabled="disabled"
     @click="toggle"

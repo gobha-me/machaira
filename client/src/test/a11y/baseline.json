@@ -1,24 +1,5 @@
 [
   {
-    "rule": "button-name",
-    "node": "button.toggle[role=\"switch\"]",
-    "reason": "Settings switches lack accessible names.",
-    "issue": "https://github.com/gobha-me/machaira/issues/316",
-    "screens": [
-      "settings"
-    ],
-    "themes": [
-      "paper",
-      "ink",
-      "cream",
-      "softBlue"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
     "rule": "landmark-unique",
     "node": ".app-main",
     "reason": "Library main duplicates the shell main.",
