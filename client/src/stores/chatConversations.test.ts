@@ -379,6 +379,100 @@ describe('chat conversations store', () => {
     expect(chats.current.messages[2]).toMatchObject({ status: 'completed', content: 'A complete answer' })
   })
 
+  describe('Stop before stream acceptance', () => {
+    function setup(errorName = 'AbortError') {
+      const chats = useChatConversations()
+      const prior = { ...userMessage('prior-question') }
+      chats.current = { ...conversation, messages: [prior] }
+      chats.activeId = conversation.id
+      chats.draft = '  What does this mean?  '
+      const stream = vi.spyOn(api, 'streamConversationMessage').mockImplementation(async (_id, _input, _handlers, signal) => {
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            const error = new Error('Stopped'); error.name = errorName; reject(error)
+          }, { once: true })
+        })
+      })
+      return { chats, prior, stream }
+    }
+
+    it.each(['AbortError', 'TypeError'])('restores the unaccepted question after Stop (%s), without mistaking an earlier identical question for the new turn', async errorName => {
+      const { chats, prior, stream } = setup(errorName)
+      const read = vi.spyOn(api, 'chatConversation').mockResolvedValue({ ...conversation, messages: [prior] })
+      const sending = chats.send(passage, preferences)
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+      expect(chats.draft).toBe('')
+      chats.stop()
+      await sending
+      expect(read).toHaveBeenCalledExactlyOnceWith(conversation.id)
+      expect(chats.draft).toBe('  What does this mean?  ')
+      expect(chats.current?.messages).toEqual([prior])
+      expect(chats.sending).toBe(false)
+      expect(chats.error).toBeNull()
+      expect(stream).toHaveBeenCalledOnce()
+    })
+
+    it.each(['streaming', 'interrupted', 'completed'] as const)('reconciles a persisted but unobserved turn (%s) instead of restoring a duplicate draft', async status => {
+      const { chats, prior, stream } = setup()
+      const persisted = userMessage('new-question')
+      const answer = { ...assistantMessage(status, 'Partial answer', 'new-answer'), replyToMessageId: persisted.id }
+      const read = vi.spyOn(api, 'chatConversation').mockResolvedValue({ ...conversation, updatedAt: 200, messages: [prior, persisted, answer] })
+      const sending = chats.send({ ...passage, reference: ` ${passage.reference} `, module: ` ${passage.module} ` }, preferences)
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+      chats.stop()
+      await sending
+      expect(read).toHaveBeenCalledExactlyOnceWith(conversation.id)
+      expect(chats.current?.messages.map(message => message.id)).toEqual(['prior-question', 'new-question', 'new-answer'])
+      expect(chats.current?.messages[2]).toMatchObject({ content: 'Partial answer', status: status === 'streaming' ? 'interrupted' : status })
+      expect(chats.list[0]?.updatedAt).toBe(200)
+      expect(chats.draft).toBe('')
+      expect(chats.sending).toBe(false)
+      expect(stream).toHaveBeenCalledOnce()
+    })
+
+    it('retains the draft with an honest warning if persistence cannot be verified offline', async () => {
+      const { chats, stream } = setup()
+      vi.spyOn(api, 'chatConversation').mockRejectedValue(new Error('offline'))
+      const sending = chats.send(passage, preferences)
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+      chats.stop()
+      await sending
+      expect(chats.draft).toBe('  What does this mean?  ')
+      expect(chats.error).toContain('Could not verify whether the question was saved')
+      expect(chats.sending).toBe(false)
+      expect(stream).toHaveBeenCalledOnce()
+    })
+
+    it('does not overwrite a newer composer edit while reconciling a cancelled question', async () => {
+      const { chats, prior, stream } = setup()
+      vi.spyOn(api, 'chatConversation').mockResolvedValue({ ...conversation, messages: [prior] })
+      const sending = chats.send(passage, preferences)
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+      chats.draft = 'New draft'
+      chats.stop()
+      await sending
+      expect(chats.draft).toBe('New draft')
+    })
+
+    it('invalidates a delayed cancellation reconciliation on account reset', async () => {
+      const { chats, prior, stream } = setup()
+      const pending = deferred<ChatConversation>()
+      const read = vi.spyOn(api, 'chatConversation').mockReturnValue(pending.promise)
+      const sending = chats.send(passage, preferences)
+      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+      chats.stop()
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+      chats.reset()
+      chats.draft = 'Other account draft'
+      pending.resolve({ ...conversation, messages: [prior, userMessage('new-question'), assistantMessage()] })
+      await sending
+      expect(chats.current).toBeNull()
+      expect(chats.list).toEqual([])
+      expect(chats.draft).toBe('Other account draft')
+      expect(chats.sending).toBe(false)
+    })
+  })
+
   it('retains streamed partial text when the response is stopped', async () => {
     vi.spyOn(api, 'createChatConversation').mockResolvedValue({ ...conversation, messages: [] })
     vi.spyOn(api, 'streamConversationMessage').mockImplementation(async (
@@ -416,6 +510,7 @@ describe('chat conversations store', () => {
       content: 'Partial answer',
       status: 'interrupted'
     })
+    expect(chats.draft).toBe('')
     expect(chats.sending).toBe(false)
   })
 
