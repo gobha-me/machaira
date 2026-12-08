@@ -16,6 +16,7 @@ import { useSttProvider } from '../stores/sttProvider'
 import { useUi } from '../stores/ui'
 import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
+import { useReadingPlan } from '../stores/readingPlan'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 
 vi.mock('../services/db', () => ({
@@ -136,6 +137,40 @@ async function selectOpenOption(wrapper: VueWrapper, inputId: string, query: str
   expect(option, `expected a discovery option matching ${query}`).toBeDefined()
   await option!.trigger('mousedown')
 }
+
+it('places translation, reading plan and library controls before the advanced provider group without restricting preferences', async () => {
+  vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  const plan = useReadingPlan(pinia)
+  plan.loaded = true
+  useLibrary(pinia).modules = [{ ...pathologicalModule, name: 'KJV', installed: true }]
+  const setModule = vi.spyOn(settings, 'setDefaultModule')
+  const toggle = vi.spyOn(plan, 'toggle').mockImplementation(() => {})
+  const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const heading = getByRole(wrapper.element, 'heading', { name: 'Advanced providers' })
+    const translation = wrapper.get('[aria-label="Default translation"]')
+    const enabled = getByRole(wrapper.element, 'switch', { name: 'Bible in a year' })
+    const library = wrapper.findAll('.section-label').find(label => label.text() === 'Library & data')!.element
+    for (const element of [translation.element, enabled, library]) {
+      expect(element.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    for (const id of ['#tts-local-model', '#stt-local-model', '#study-provider-model', '#embedding-provider-model']) {
+      expect(heading.compareDocumentPosition(wrapper.get(id).element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    await translation.setValue('KJV')
+    expect(setModule).toHaveBeenCalledWith('KJV')
+    expect(settings.defaultModuleName).toBe('KJV')
+    await userEvent.setup().click(enabled)
+    expect(toggle).toHaveBeenCalledOnce()
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  }
+})
 
 describe('Settings theme controls', () => {
   it('updates the pressed state of both theme buttons after choosing Ink', async () => {

@@ -20,7 +20,7 @@ export const useUi = defineStore('ui', () => {
   const screen = computed<ScreenId>(() =>
     SCREENS.find((entry) => entry.id === router?.currentRoute.value.name)?.id ?? 'read'
   )
-  const settingsSection = ref<'semantic-search' | null>(null)
+  const settingsSection = ref<'semantic-search' | 'study-partner' | null>(null)
   function go(next: ScreenId): void {
     // The general-book reader is outside the rail and reports 'read' as its screen,
     // but the Read tab must still leave it.
@@ -47,9 +47,13 @@ export const useUi = defineStore('ui', () => {
     settingsSection.value = 'semantic-search'
     go('settings')
   }
+  function openStudyPartnerSettings(): void {
+    settingsSection.value = 'study-partner'
+    go('settings')
+  }
   function findRelated(phrase: string): void {
     const query = phrase.trim()
     if (router && query) void router.push({ name: 'search', query: { related: query } })
   }
-  return { screen, settingsSection, go, openGeneralBook, closeGeneralBook, openSemanticSettings, findRelated }
+  return { screen, settingsSection, go, openGeneralBook, closeGeneralBook, openSemanticSettings, openStudyPartnerSettings, findRelated }
 })

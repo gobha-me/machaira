@@ -23,6 +23,12 @@ const settings = useSettings()
 const reducedMotion = useReducedMotion()
 const reader = useReader()
 const ui = useUi()
+function openProviderSettings() {
+  // On phones the drawer is modal; dismiss it so the target Settings field is
+  // reachable, then navigate to the specific section rather than the page top.
+  if (props.closable) emit('close')
+  ui.openStudyPartnerSettings()
+}
 const bodyEl = ref<HTMLElement | null>(null)
 const historyOpen = ref(false)
 const renamingId = ref<string | null>(null)
@@ -304,7 +310,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
         </p>
         <button
           class="dn-btn"
-          @click="ui.go('settings')"
+          @click="openProviderSettings"
         >
           Open Settings →
         </button>
