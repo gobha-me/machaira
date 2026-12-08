@@ -74,7 +74,8 @@ const {
   recoverAudio: recoverVoiceTest
 } = useReadAloud({
   verses: () => [{ n: 1, text: 'In the beginning God created the heaven and the earth.' }],
-  startVerse: () => null
+  startVerse: () => null,
+  browserVoice: () => settings.browserVoiceURI ?? null
 })
 const exporting = ref(false)
 const importing = ref(false)
