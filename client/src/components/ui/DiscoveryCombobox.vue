@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   filterDiscoveryChoices,
   isStaleDiscoveryChoice,
@@ -32,6 +32,7 @@ const activeIndex = ref(-1)
 const query = ref('')
 const editing = ref(false)
 const input = ref<HTMLInputElement | null>(null)
+const listbox = ref<HTMLElement | null>(null)
 const listboxId = `discovery-${Math.random().toString(36).slice(2)}`
 
 const filtered = computed(() => {
@@ -129,10 +130,26 @@ function onFocus(): void {
   open.value = true
 }
 
-function closeSoon(): void {
+function onBlur(): void {
+  // Options select on mousedown.prevent, so pointer selection doesn't blur the
+  // input. A real blur can close immediately without a stale deferred close.
   commitManual()
-  window.setTimeout(() => { open.value = false }, 100)
+  open.value = false
+  activeIndex.value = -1
 }
+
+// Keep scroll ownership inside the listbox rather than scrolling Settings.
+// Post-flush makes the active option's geometry reflect the rendered results.
+watch([open, activeIndex, filtered], () => {
+  const list = listbox.value
+  const option = list?.querySelector<HTMLElement>('.option.active')
+  if (!list || !option) return
+  const bounds = option.getBoundingClientRect()
+  const top = list.getBoundingClientRect().top + list.clientTop
+  const bottom = top + list.clientHeight
+  if (bounds.top < top || bounds.height > list.clientHeight) list.scrollTop += bounds.top - top
+  else if (bounds.bottom > bottom) list.scrollTop += bounds.bottom - bottom
+}, { flush: 'post' })
 </script>
 
 <template>
@@ -159,7 +176,7 @@ function closeSoon(): void {
         :aria-activedescendant="open && activeIndex >= 0 ? `${listboxId}-${activeIndex}` : undefined"
         @input="update(($event.target as HTMLInputElement).value)"
         @focus="onFocus"
-        @blur="closeSoon"
+        @blur="onBlur"
         @keydown="onKeydown"
       >
       <button
@@ -176,8 +193,10 @@ function closeSoon(): void {
     <div
       v-if="open"
       :id="listboxId"
+      ref="listbox"
       class="options"
       role="listbox"
+      tabindex="-1"
     >
       <template v-if="filtered.length">
         <div
@@ -194,6 +213,7 @@ function closeSoon(): void {
           class="option"
           :class="{ active: filtered.indexOf(choice) === activeIndex }"
           role="option"
+          tabindex="-1"
           :aria-selected="choice.id === modelValue"
           @mousedown.prevent="select(choice)"
         >
@@ -218,6 +238,7 @@ function closeSoon(): void {
           class="option"
           :class="{ active: filtered.indexOf(choice) === activeIndex }"
           role="option"
+          tabindex="-1"
           :aria-selected="choice.id === modelValue"
           @mousedown.prevent="select(choice)"
         >
