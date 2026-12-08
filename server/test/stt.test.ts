@@ -515,7 +515,7 @@ describe('STT schema migration', () => {
     const db = openDatabase(filename)
     try {
       const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }
-      assert.equal(version.version, 16)
+      assert.equal(version.version, 17)
       db.prepare(`
         INSERT INTO stt_configs (user_id, provider_order_json, updated_at)
         VALUES ('user-1', '["browser"]', 1)

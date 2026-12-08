@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
-import { EmbeddingProviderService, requestEmbeddings } from '../src/semantic.ts'
+import { EmbeddingProviderError, EmbeddingProviderService, requestEmbeddings } from '../src/semantic.ts'
 import { TtsService } from '../src/tts.ts'
 import { SttService } from '../src/stt.ts'
 import { type DeploymentProviderConfigMap } from '../src/deployment-providers.ts'
@@ -120,7 +120,13 @@ describe('effective deployment defaults', () => {
       assert.equal(await stt.transcribe('owner', 'local', Buffer.from('recording')), 'Love one another.')
       assert.deepEqual(paths, ['/v1/embeddings', '/v1/audio/speech', '/v1/audio/transcriptions'])
       failing = true
-      await assert.rejects(requestEmbeddings(embeddings.credentials('owner'), ['Love']), /provider unavailable/)
+      await assert.rejects(requestEmbeddings(embeddings.credentials('owner'), ['Love']), (error: unknown) => {
+        assert.ok(error instanceof EmbeddingProviderError)
+        assert.equal(error.code, 'provider_http_400')
+        assert.equal(error.message, 'Embedding provider rejected the request. Check the provider settings and try again.')
+        assert.equal(JSON.stringify(error).includes('provider unavailable'), false)
+        return true
+      })
       await assert.rejects(tts.speech('owner', { provider: 'local', text: 'Love' }), /HTTP 400/)
       await assert.rejects(stt.transcribe('owner', 'local', Buffer.from('recording')), /provider unavailable/)
       tts.save('owner', { order: ['browser'] })

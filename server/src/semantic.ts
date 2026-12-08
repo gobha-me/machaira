@@ -6,6 +6,7 @@ import type { SecretStore } from './secrets.js'
 import { parseDeploymentProvider, type DeploymentProviderConfig } from './deployment-providers.js'
 import { bookCode, bookReferenceNames, isDeuterocanonicalBook, localProviderEndpoint } from '@machaira/scripture'
 import { parseSearchScope, scopeIncludesKind } from './search-scope.js'
+import { fixedFailure, knownFailure, providerHttpFailure, storedFailure, SEMANTIC_FAILURE_MESSAGES, type SemanticFailure } from './semantic-errors.js'
 import {
   getModuleBooks,
   getGeneralBookEntries,
@@ -119,6 +120,7 @@ interface RunRow {
   created_at: number
   completed_at: number | null
   error: string | null
+  error_code: string | null
   planned: number
   restarted: number
   retries: number
@@ -142,9 +144,9 @@ const DEFAULT_SOURCES: SemanticSources = {
 }
 
 const API_KEY_SECRET = 'embedding-provider-api-key'
-const PROVIDER_REQUIRED = 'Configure an embedding provider in Settings first'
-const NOTHING_INDEXED = 'Nothing could be indexed. Your previous index is still in use.'
-const PROVIDER_REMOVED = 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.'
+const PROVIDER_REQUIRED = SEMANTIC_FAILURE_MESSAGES.provider_required
+const NOTHING_INDEXED = SEMANTIC_FAILURE_MESSAGES.nothing_indexed
+const PROVIDER_REMOVED = SEMANTIC_FAILURE_MESSAGES.provider_removed
 const DEFAULT_URLS: Record<EmbeddingProviderKind, string> = {
   'openai-compatible': 'https://api.openai.com/v1',
   local: 'http://127.0.0.1:11434/v1'
@@ -174,17 +176,25 @@ export class SemanticRebuildLimitError extends Error {
   }
 }
 export class EmbeddingProviderError extends Error {
+  readonly code: string
+  // Body is only used for in-flight adaptive length/batch classification.
+  // A private field prevents normal Error serialization/logging from including it.
+  readonly #responseBody?: string
   constructor(
-    message: string,
+    failure: SemanticFailure,
     readonly status?: number,
-    readonly responseBody?: string,
+    responseBody?: string,
     readonly timedOut = false,
     readonly retryAfterMs?: number,
     readonly networkError = false
   ) {
-    super(message)
+    super(failure.message)
+    this.code = failure.code
+    this.#responseBody = responseBody
     this.name = 'EmbeddingProviderError'
   }
+
+  get responseBody(): string | undefined { return this.#responseBody }
 }
 
 function stringField(value: unknown, name: string, max: number): string {
@@ -325,7 +335,7 @@ function stageChunk(chunk: CorpusChunk, pending: StagedChunk[], summary: Rebuild
 
 function vectorTable(dimension: number): string {
   if (!Number.isSafeInteger(dimension) || dimension < 1 || dimension > MAX_DIMENSION) {
-    throw new EmbeddingProviderError(`Provider returned an unsupported embedding dimension (${dimension})`)
+    throw new EmbeddingProviderError(fixedFailure('response_unsupported_dimension'))
   }
   return `semantic_vectors_d${dimension}`
 }
@@ -358,7 +368,7 @@ async function limitedBody(response: Response, max = 8 * 1024 * 1024): Promise<s
     if (result.length > max) await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
-  if (result.length > max) throw new EmbeddingProviderError('Provider returned an oversized response')
+  if (result.length > max) throw new EmbeddingProviderError(fixedFailure('response_oversized'))
   return result
 }
 
@@ -497,16 +507,16 @@ export async function requestEmbeddings(
     // Reading a streamed response can time out after fetch has received its headers.
     raw = await limitedBody(response)
   } catch (error) {
-    if (signal?.aborted) throw new EmbeddingProviderError('Embedding request was cancelled')
-    if (timeout.aborted) throw new EmbeddingProviderError('Embedding request timed out', undefined, undefined, true)
+    if (signal?.aborted) throw new EmbeddingProviderError(fixedFailure('request_cancelled'))
+    if (timeout.aborted) throw new EmbeddingProviderError(fixedFailure('request_timeout'), undefined, undefined, true)
     if (error instanceof EmbeddingProviderError) throw error
-    throw new EmbeddingProviderError(`Could not reach embedding provider: ${(error as Error).message}`, undefined, undefined, false, undefined, true)
+    throw new EmbeddingProviderError(fixedFailure('provider_network'), undefined, undefined, false, undefined, true)
   }
 
   if (!response.ok) {
     const detail = raw.slice(0, 2000)
     throw new EmbeddingProviderError(
-      `Embedding provider rejected the request (${response.status}): ${detail || response.statusText}`,
+      providerHttpFailure(response.status),
       response.status,
       detail,
       false,
@@ -517,24 +527,24 @@ export async function requestEmbeddings(
   try {
     payload = JSON.parse(raw)
   } catch {
-    throw new EmbeddingProviderError('Embedding provider returned invalid JSON')
+    throw new EmbeddingProviderError(fixedFailure('response_invalid_json'))
   }
   const data = (payload as { data?: unknown })?.data
   if (!Array.isArray(data) || data.length !== inputs.length) {
-    throw new EmbeddingProviderError('Embedding provider returned the wrong number of vectors')
+    throw new EmbeddingProviderError(fixedFailure('response_vector_count'))
   }
   const ordered = data.map((entry, fallbackIndex) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new EmbeddingProviderError('Embedding provider returned an invalid vector')
+      throw new EmbeddingProviderError(fixedFailure('response_invalid_vector'))
     }
     const item = entry as { index?: unknown; embedding?: unknown }
     const index = typeof item.index === 'number' ? item.index : fallbackIndex
     if (!Array.isArray(item.embedding) || item.embedding.length < 1 || item.embedding.length > MAX_DIMENSION) {
-      throw new EmbeddingProviderError('Embedding provider returned an invalid vector')
+      throw new EmbeddingProviderError(fixedFailure('response_invalid_vector'))
     }
     const embedding = item.embedding.map((value) => {
       if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw new EmbeddingProviderError('Embedding provider returned a non-numeric vector')
+        throw new EmbeddingProviderError(fixedFailure('response_non_numeric'))
       }
       return value
     })
@@ -542,11 +552,11 @@ export async function requestEmbeddings(
   }).sort((left, right) => left.index - right.index)
 
   if (ordered.some((entry, index) => entry.index !== index)) {
-    throw new EmbeddingProviderError('Embedding provider returned invalid vector indexes')
+    throw new EmbeddingProviderError(fixedFailure('response_vector_indexes'))
   }
   const dimension = ordered[0].embedding.length
   if (ordered.some((entry) => entry.embedding.length !== dimension)) {
-    throw new EmbeddingProviderError('Embedding provider returned inconsistent vector dimensions')
+    throw new EmbeddingProviderError(fixedFailure('response_dimensions'))
   }
   return ordered.map((entry) => entry.embedding)
 }
@@ -667,7 +677,7 @@ function halveChunk(chunk: StagedChunk, summary: RebuildSummary): StagedChunk[] 
 
 function appendEmbedded(target: EmbeddedChunk[], incoming: EmbeddedChunk[]): void {
   if (target.length && incoming.length && target[0].vector.length !== incoming[0].vector.length) {
-    throw new EmbeddingProviderError('Embedding dimension changed within a retried batch')
+    throw new EmbeddingProviderError(fixedFailure('batch_dimension_changed'))
   }
   target.push(...incoming)
 }
@@ -801,8 +811,10 @@ export class SemanticIndexService {
 
   private logError(error: unknown): void {
     try {
-      if (this.options.logError) this.options.logError(error)
-      else console.error('Semantic index background job:', error)
+      const diagnostic = error instanceof EmbeddingProviderError
+        ? storedFailure(error.code, error.message) : error
+      if (this.options.logError) this.options.logError(diagnostic)
+      else console.error('Semantic index background job:', diagnostic)
     } catch {
       // Logging must never cause a detached job to reject.
     }
@@ -858,9 +870,9 @@ export class SemanticIndexService {
       this.cleanupVectors(run.id, run.dimension)
       this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(run.id)
       this.db.prepare(`
-        UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?
+        UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?
         WHERE id = ?
-      `).run(Date.now(), 'Index rebuild stopped unexpectedly', run.id)
+      `).run(Date.now(), SEMANTIC_FAILURE_MESSAGES.orphaned, 'orphaned', run.id)
     })()
   }
 
@@ -878,6 +890,7 @@ export class SemanticIndexService {
     const running = this.buildingRun(userId)
     const latest = this.latestFinishedRun(userId)
     const failure = latest?.status === 'failed' ? latest : null
+    const failureMessage = failure ? storedFailure(failure.error_code, failure.error).message : null
     const staleReason = active && provider
       ? active.provider_signature !== providerSignature(provider)
         ? 'embedding provider changed'
@@ -898,7 +911,7 @@ export class SemanticIndexService {
       modules: provider && active ? this.runModules(active.id) : [],
       model: provider && active ? provider.model : null,
       updatedAt: provider ? active?.completed_at ?? null : null,
-      lastError: !provider && failure?.error === PROVIDER_REQUIRED ? PROVIDER_REMOVED : failure?.error ?? null,
+      lastError: !provider && failureMessage === PROVIDER_REQUIRED ? PROVIDER_REMOVED : failureMessage,
       lastErrorAt: failure?.completed_at ?? null,
       staleReason,
       nextManualRebuildAt: this.nextManualRebuildAt(userId),
@@ -1069,7 +1082,7 @@ export class SemanticIndexService {
               ensureVectorTable(this.db, dimension)
               this.db.prepare('UPDATE semantic_index_runs SET dimension = ? WHERE id = ?').run(dimension, runId)
             } else if (batchDimension !== dimension) {
-              throw new EmbeddingProviderError('Embedding dimension changed during rebuild')
+              throw new EmbeddingProviderError(fixedFailure('rebuild_dimension_changed'))
             }
             const table = ensureVectorTable(this.db, dimension)
             const insertChunk = this.db.prepare(`
@@ -1113,7 +1126,7 @@ export class SemanticIndexService {
       previous = this.activeRun(userId)
       this.db.transaction(() => {
         this.db.prepare(`
-          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL,
+          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL, error_code = NULL,
             indexed_source_count = ?, skipped_empty_count = ?, skipped_too_long_count = ?, split_count = ?, truncated_count = ?
           WHERE id = ?
         `).run(processed, Date.now(), summary.indexedSourceCount, summary.skippedEmptyCount,
@@ -1126,18 +1139,17 @@ export class SemanticIndexService {
     } catch (error) {
       // Shutdown leaves the durable row building; the next boot starts it afresh.
       if (this.stopping) return
-      const message = signal.aborted
-        ? this.activeRun(userId)
-          ? 'Cancelled. The previous index is still in use.'
-          : 'Cancelled. No index has been built yet.'
-        : (error as Error).message
+      const failure = signal.aborted
+        ? fixedFailure(this.activeRun(userId) ? 'cancelled_previous' : 'cancelled_empty')
+        : error instanceof EmbeddingProviderError ? storedFailure(error.code, error.message)
+          : error instanceof SemanticStateError ? knownFailure(error.message) : fixedFailure('rebuild_failed')
       this.db.transaction(() => {
         this.cleanupVectors(runId, dimension)
         this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(runId)
         this.db.prepare(`
-          UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?
+          UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?
           WHERE id = ?
-        `).run(Date.now(), message.slice(0, 2000), runId)
+        `).run(Date.now(), failure.message, failure.code, runId)
       })()
       return
     }
