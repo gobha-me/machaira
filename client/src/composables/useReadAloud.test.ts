@@ -339,6 +339,29 @@ describe('read-aloud controller', () => {
     } finally { controller.stop() }
   })
 
+  it('resumes the browser queue if an utterance ends while paused', async () => {
+    const { result, utterances, synthesis } = environment()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+      startVerse: () => null, config: () => config(['browser'])
+    }, result)
+    try {
+      controller.start()
+      utterances[0].onstart?.()
+      controller.togglePlayback()
+      utterances[0].onend?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(utterances).toHaveLength(1)
+      controller.togglePlayback()
+      await vi.waitFor(() => expect(utterances).toHaveLength(2))
+      expect(synthesis.paused).toBe(false)
+      utterances[1].onstart?.()
+      expect(controller.currentVerse.value).toBe(2)
+      expect(controller.playing.value).toBe(true)
+    } finally { controller.stop() }
+  })
+
   it('resumes before browser speech starts without reporting it as playing early', () => {
     const { result, utterances, synthesis } = environment()
     const controller = createReadAloudController({

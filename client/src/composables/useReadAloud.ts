@@ -962,6 +962,11 @@ export function createReadAloudController(
       return
     }
     paused.value = false
+    // A browser utterance can finish while paused; resume its global queue
+    // even if that utterance has already released its resume callback.
+    if (currentProvider.value === 'browser' && !resumeBrowser && environment.synthesis?.paused) {
+      environment.synthesis.resume()
+    }
     if (releasePause) {
       const release = releasePause
       releasePause = null
