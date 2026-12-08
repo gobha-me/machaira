@@ -479,7 +479,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 </template>
 
 <style scoped>
-.partner { width: clamp(320px, 40vw, 430px); min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; background: var(--card); }
+.partner { width: clamp(320px, 40vw, 430px); min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; background: var(--card); color: var(--ink); }
 .partner button, .partner input { min-width: 44px; min-height: 44px; }
 .partner-topbar { height: 58px; flex-shrink: 0; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 16px; position: relative; }
 .mark { width: 8px; height: 8px; background: var(--accent); transform: rotate(45deg); flex-shrink: 0; }
