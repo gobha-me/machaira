@@ -86,7 +86,7 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
 
 <template>
   <div class="scroll">
-    <main class="wrap">
+    <div class="wrap">
       <header class="header">
         <div>
           <p class="eyebrow">
@@ -269,7 +269,7 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
           No sources match these filters.
         </div>
       </template>
-    </main>
+    </div>
 
     <ModalDialog
       v-if="selected"

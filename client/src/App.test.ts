@@ -593,6 +593,15 @@ describe('global Study partner', () => {
   })
 })
 
+it('keeps the Library inside the single app-shell main landmark', async () => {
+  const app = await startApp('/library')
+  const view = within(app.element)
+  const main = view.getByRole('main')
+  expect(main.classList.contains('app-main')).toBe(true)
+  expect(within(main).getByRole('heading', { level: 1, name: 'Build your study corpus' })).toBeDefined()
+  expect(within(main).getAllByRole('article')).not.toHaveLength(0)
+})
+
 describe('general-book reader navigation', () => {
   const enochEntries: GeneralBookEntry[] = [
     { key: '/Enoch/Chapter I', title: 'Chapter I', content: 'First Enoch entry', depth: 1 },
