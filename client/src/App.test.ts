@@ -11,6 +11,7 @@ import readScreenSource from './screens/ReadScreen.vue?raw'
 import firstSignInLayoutSource from './components/FirstSignInLayout.vue?raw'
 import { api, ApiError, type ChapterPayload, type GeneralBookEntry, type Highlight, type ModuleInfo, type Note } from './services/api'
 import { readingPlanDb } from './services/db'
+import { readNoteDrafts } from './services/noteDrafts'
 import * as db from './services/db'
 import { useAuth } from './stores/auth'
 import { useNotes } from './stores/notes'
@@ -1599,7 +1600,7 @@ describe('startup failure isolation', () => {
     expect(cursor).toHaveBeenCalledTimes(2)
     expect(useSettings().extraSpacing).toBe(true)
     expect(notes.current?.body).toBe('Keep my unsynced edit')
-    expect(localStorage.getItem(`machaira:note-drafts:${user.id}`)).toContain('Keep my unsynced edit')
+    expect(readNoteDrafts(user.id)).toContainEqual(expect.objectContaining({ id: note.id, body: 'Keep my unsynced edit' }))
     expectRead(app)
 
     app.unmount()
