@@ -7,6 +7,8 @@ export const FAILING_BEST_PRACTICE_RULES = [
   'page-has-heading-one',
   'heading-order',
   'landmark-unique',
-  'skip-link'
+  'skip-link',
+  'landmark-no-duplicate-main',
+  'landmark-main-is-top-level'
 ]
 export const AAA_TAG = 'wcag2aaa'

@@ -16,7 +16,7 @@ const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.
 test('WCAG 2.2 AA policy constants', () => {
   expect(FAILING_TAGS).toEqual(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
   expect(BEST_PRACTICE_TAG).toBe('best-practice')
-  expect(FAILING_BEST_PRACTICE_RULES).toEqual(['landmark-one-main', 'region', 'page-has-heading-one', 'heading-order', 'landmark-unique', 'skip-link'])
+  expect(FAILING_BEST_PRACTICE_RULES).toEqual(['landmark-one-main', 'region', 'page-has-heading-one', 'heading-order', 'landmark-unique', 'skip-link', 'landmark-no-duplicate-main', 'landmark-main-is-top-level'])
   expect(AAA_TAG).toBe('wcag2aaa')
 })
 
@@ -39,6 +39,24 @@ test('negative fixture exposes new contrast violation; clean fixture exposes sta
   expect(clean.findings.filter(f => f.disposition === 'new')).toEqual([])
   expect(staleEntries(synthetic, [clean])).toEqual(synthetic)
 })
+
+for (const fixture of [
+  { rule: 'landmark-no-duplicate-main', body: '<main aria-label="Library"><h1>Library</h1></main><main aria-label="Details"><h2>Details</h2></main>' },
+  { rule: 'landmark-main-is-top-level', body: '<section aria-label="Nested section"><main><h1>Library</h1></main></section>' }
+]) {
+  test(`negative landmark fixture enforces ${fixture.rule}`, async ({ page }) => {
+    const scope = { screen: 'negative landmark fixture', theme: 'paper', viewport: 1280 }
+    await page.setContent(`<!doctype html><html lang="en"><title>Library fixture</title><body>${fixture.body}</body></html>`)
+    const result = await audit(page, scope, baseline)
+    expect(result.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: fixture.rule, disposition: 'new' })
+    ]))
+
+    await page.setContent('<!doctype html><html lang="en"><title>Library fixture</title><body><main><h1>Library</h1></main></body></html>')
+    const clean = await audit(page, scope, baseline)
+    expect(clean.findings.filter(finding => finding.rule === fixture.rule)).toEqual([])
+  })
+}
 
 test('incomplete scope coverage skips stale baseline checking', () => {
   const audited = { screen: 'clean fixture', theme: 'paper', viewport: 1280, findings: [] }
