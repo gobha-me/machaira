@@ -300,6 +300,8 @@ describe('chapter navigation', () => {
     chapterTouch('touchstart', 220, 100, number.element)
     await vi.advanceTimersByTimeAsync(600)
     expect(document.querySelector('.passage-actions')).not.toBeNull()
+    const landmark = within(document.body).getByRole('region', { name: 'Passage tools' })
+    expect(within(landmark).getByRole('toolbar', { name: 'Passage actions' })).toBe(document.querySelector('.passage-actions'))
     expect(useReader().selectedVerses).toEqual([1])
 
     await number.trigger('pointermove', { ...pointer, clientX: 100, clientY: 110 })

@@ -1,24 +1,5 @@
 [
   {
-    "rule": "region",
-    "node": ".passage-actions",
-    "reason": "Teleported passage toolbar is outside landmarks.",
-    "issue": "https://github.com/gobha-me/machaira/issues/315",
-    "screens": [
-      "passage actions"
-    ],
-    "themes": [
-      "paper",
-      "ink",
-      "cream",
-      "softBlue"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
     "rule": "button-name",
     "node": "button.toggle[role=\"switch\"]",
     "reason": "Settings switches lack accessible names.",
