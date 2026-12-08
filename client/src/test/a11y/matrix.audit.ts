@@ -4,6 +4,7 @@ import { audit, baselineCoverage, scopeKey, staleEntries, validateBaseline, type
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
 
+const readerFonts = [undefined, 'atkinson', 'opendyslexic', 'lexend'] as const
 const screens = [
   'temporary password', 'setup 1', 'setup 2', 'setup 3', 'reader chapter',
   'book picker', 'active chapter hover', 'translation picker', 'passage actions',
@@ -79,30 +80,32 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   const errors: string[] = []
   const blocked = new Set<string>()
   mkdirSync('a11y-report', { recursive: true })
-  const expectedScopes = themes.flatMap(theme => widths.flatMap(viewport =>
-    screens.map(screen => scopeKey({ screen, theme, viewport })))).sort()
+  const expectedScopes = readerFonts.flatMap(readerFont => themes.flatMap(theme => widths.flatMap(viewport =>
+    screens.map(screen => scopeKey({ screen, theme, viewport, readerFont }))))).sort()
   const summary = () => {
     const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
     return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
   }
   try {
-    for (const theme of themes) for (const viewport of widths) {
-      await test.step(`${theme} / ${viewport}px`, async () => {
+    for (const readerFont of readerFonts) for (const theme of themes) for (const viewport of widths) {
+      await test.step(`${readerFont ?? 'default'} / ${theme} / ${viewport}px`, async () => {
         const context = await browser.newContext({ viewport: { width: viewport, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' })
-        const mock = await mockApp(context, theme, true)
+        const mock = await mockApp(context, theme, true, { readerFont })
         const page = await context.newPage()
         page.setDefaultTimeout(8_000)
-        page.on('pageerror', error => errors.push(`${theme}/${viewport}: ${error.message}`))
+        page.on('pageerror', error => errors.push(`${readerFont ?? 'default'}/${theme}/${viewport}: ${error.message}`))
         const capture = async (screen: string, ready: () => Promise<unknown>) => {
           await test.step(screen, async () => {
             await ready()
             await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+            if (readerFont) await expect(page.locator('html')).toHaveAttribute('data-reader-font', readerFont)
+            else await expect(page.locator('html')).not.toHaveAttribute('data-reader-font', /.+/)
             await expect(page.locator('.feature-error')).toHaveCount(0)
             await page.evaluate(() => document.fonts.ready.then(() => undefined))
             expect.soft(await page.evaluate(() => [...document.fonts]
               .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
             `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
-            observations.push(await audit(page, { screen, theme, viewport }, baseline))
+            observations.push(await audit(page, { screen, theme, viewport, readerFont }, readerFont ? [] : baseline))
             writeFileSync('a11y-report/axe-summary.json', summary())
             mock.assertMocked()
           })
@@ -124,7 +127,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           await button('Save new password').click()
           await capture('setup 1', () => expect(page.locator('#setup-translation')).toBeVisible())
           await button('Next').click()
-          await capture('setup 2', () => heading('What text size is comfortable?'))
+          await capture('setup 2', () => heading('Text size and font'))
           await button('Next').click()
           await capture('setup 3', () => expect(page.locator('#setup-voice')).toBeVisible())
           await button('Finish and read').click()
@@ -191,7 +194,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           await page.locator('.item').filter({ hasText: 'Creation reflection' }).click()
           await capture('journal', () => expect(page.locator('.title-input')).toHaveValue('Creation reflection'))
         } catch (error) {
-          errors.push(`${theme}/${viewport}: ${String(error)}`)
+          errors.push(`${readerFont ?? 'default'}/${theme}/${viewport}: ${String(error)}`)
         } finally {
           try { mock.assertMocked() } catch (error) { errors.push(String(error)) }
           for (const host of mock.blocked) blocked.add(host)
@@ -204,7 +207,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     await info.attach('axe-summary.json', { path: 'a11y-report/axe-summary.json', contentType: 'application/json' })
   }
   const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
-  const coverageMessage = 'All 20 states × 8 combinations must be audited exactly once'
+  const coverageMessage = `All ${screens.length} states × ${readerFonts.length * themes.length * widths.length} combinations must be audited exactly once`
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
   expect.soft(observations.map(scopeKey).sort(), coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])

@@ -147,7 +147,7 @@ defineEmits<{ (e: 'close'): void; (e: 'open-reference', target: ScriptureTarget)
   font-size: 11px;
   font-weight: 700;
   color: var(--accent);
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
 }
 .xref-text {
   font-size: 14px;

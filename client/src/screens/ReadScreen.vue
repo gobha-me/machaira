@@ -1549,7 +1549,7 @@ function menuNote() {
   border: 0;
   background: none;
   color: var(--muted);
-  font: 500 18px 'Newsreader', Georgia, serif;
+  font: 500 18px var(--font-scripture);
   cursor: pointer;
 }
 .text-size-popover {
@@ -1858,7 +1858,7 @@ h1 {
   color: var(--accent);
   font-weight: 600;
   margin-right: 4px;
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
 }
 /* Small inline reader controls keep their visual size but get a centred 44x44 hit
    area that overflows the element without affecting line height or wrapping. */
@@ -1911,7 +1911,7 @@ h1 {
   font-weight: 700;
   padding-left: 1px;
   cursor: help;
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
 }
 /* Keep small verse controls and footnote marks legible through the existing
    70% opacity on unselected verses, without changing their hue or prose dimming. */
@@ -1943,7 +1943,7 @@ h1 {
   margin-top: 40px;
   padding-top: 20px;
   border-top: 1px solid var(--line);
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
 }
 .notes-label {
   font-size: 11px;
@@ -2050,9 +2050,9 @@ h1 {
     min-height: 44px;
   }
 }
-.verse-note-marker { position: relative; border: 0; background: transparent; color: var(--muted); font: 13px sans-serif; cursor: pointer; padding: 3px 5px; vertical-align: super; }
+.verse-note-marker { position: relative; border: 0; background: transparent; color: var(--muted); font: 13px var(--member-font, sans-serif); cursor: pointer; padding: 3px 5px; vertical-align: super; }
 .verse-note-marker:focus-visible { outline: 2px solid var(--accent); }
-.inline-confirmation, .inline-undo { font: 13px/1.5 'Instrument Sans', sans-serif; color: var(--muted); }
+.inline-confirmation, .inline-undo { font: 13px/1.5 var(--font-ui); color: var(--muted); }
 .inline-confirmation a, .inline-undo button { color: var(--accent); }
 .hint-card {
   background: var(--card);

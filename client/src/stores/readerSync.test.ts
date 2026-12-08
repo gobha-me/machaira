@@ -84,6 +84,35 @@ describe('account reader sync', () => {
     expect(settings.theme).toBe('softBlue')
   })
 
+  it('syncs each member’s selected face, restores it offline, and clears the choice explicitly', async () => {
+    const { settings } = await login('first')
+    expect(settings.readerFont ?? null).toBeNull()
+    settings.setReaderFont('atkinson')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ readerFont: 'atkinson' })
+    }))
+    await login('second')
+    expect(settings.readerFont ?? null).toBeNull()
+    settings.setReaderFont('opendyslexic')
+    await vi.advanceTimersByTimeAsync(1000)
+    settings.activateUser(null)
+    expect(settings.readerFont ?? null).toBeNull()
+    await login('first')
+    expect(settings.readerFont).toBe('atkinson')
+    await login('second')
+    expect(settings.readerFont).toBe('opendyslexic')
+    settings.setReaderFont(null)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ readerFont: null })
+    }))
+    await login('first')
+    expect(settings.readerFont).toBe('atkinson')
+    await login('second')
+    expect(settings.readerFont).toBeNull()
+  })
+
   it('restores the newest server translation, chapter and settings in a second browser', async () => {
     let remoteCursor: ReadingCursor | null = null
     let remotePreferences: UserPreferences | null = null

@@ -719,7 +719,7 @@ function menuNote() {
   color: var(--accent);
   font-weight: 600;
   margin-right: 3px;
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
 }
 .empty,
 .loading {

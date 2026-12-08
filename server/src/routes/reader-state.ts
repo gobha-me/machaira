@@ -31,7 +31,7 @@ export async function registerReaderState(app: FastifyInstance, db: MachairaData
     preferences_json = json_patch(excluded.preferences_json, (
       SELECT json_group_object(key, value)
       FROM json_each(user_preferences.preferences_json)
-      WHERE key IN ('lineHeight', 'maxLineWidth', 'verseLayout', 'browserVoiceURI')
+      WHERE key IN ('lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont', 'browserVoiceURI')
         AND json_type(excluded.preferences_json, '$.' || key) IS NULL
     )),
     updated_at = excluded.updated_at

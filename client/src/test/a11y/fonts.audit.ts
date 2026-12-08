@@ -116,3 +116,97 @@ test('platform-font probe detects fallbacks when all local fonts are unavailable
     await context.close()
   }
 })
+
+test('member font choice loads real faces in Reader, Settings and teleported controls, with default on sign-out', async ({ browser }, info) => {
+  const context = await browser.newContext({ serviceWorkers: 'block', reducedMotion: 'reduce', viewport: { width: 1280, height: 900 } })
+  try {
+    const mock = await mockApp(context, 'paper')
+    const page = await context.newPage()
+    const requests: string[] = []
+    page.on('request', request => requests.push(request.url()))
+    let active: string | null = null
+    const saved = new Map<string, { preferences: Record<string, unknown>; updated_at: number }>()
+    function user(id: string) { return { id, username: id, role: 'member', mustChangePassword: false, setupCompleted: true } }
+    await page.route('**/api/auth/status', route => route.fulfill({ json: active ? { state: 'authenticated', user: user(active) } : { state: 'anonymous' } }))
+    await page.route('**/api/auth/login', async route => {
+      active = (route.request().postDataJSON() as { username: string }).username
+      await route.fulfill({ json: { user: user(active) } })
+    })
+    await page.route('**/api/auth/logout', async route => { active = null; await route.fulfill({ status: 204 }) })
+    await page.route('**/api/me/preferences**', async route => {
+      if (!active) { await route.fulfill({ status: 401 }); return }
+      if (route.request().method() === 'PUT') {
+        const input = route.request().postDataJSON() as { preferences: Record<string, unknown>; updated_at: number }
+        saved.set(active, { ...input, preferences: { ...saved.get(active)?.preferences, ...input.preferences } })
+      }
+      await route.fulfill({ json: saved.get(active) ?? null })
+    })
+
+    async function signIn(id: string) {
+      await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+      await expect(page.locator('html')).not.toHaveAttribute('data-reader-font', /.+/)
+      const family = await page.getByLabel('Username').evaluate(element => getComputedStyle(element).fontFamily)
+      expect(family).toContain('Instrument Sans')
+      await page.getByLabel('Username').fill(id)
+      await page.getByLabel('Password', { exact: true }).fill('fixture permanent password')
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await expect(page.locator('.verse')).toHaveCount(3)
+    }
+    async function settings() {
+      await page.goto(`${origin}/#/settings`)
+      await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
+    }
+    async function renderedFamily(selector: string, family: string) {
+      const element = page.locator(selector)
+      await expect(element).toBeVisible()
+      await page.evaluate(() => document.fonts.ready.then(() => undefined))
+      expect(await element.evaluate(el => getComputedStyle(el).fontFamily)).toContain(family)
+      const fonts = await platformFonts(page, selector)
+      expect(fonts.some(font => font.isCustomFont && font.glyphCount > 0 && font.familyName.includes(family)), JSON.stringify(fonts)).toBe(true)
+    }
+    await page.goto(`${origin}/#/read/WEB/Gen/1`)
+    await signIn('font-a')
+    await renderedFamily(prose, 'Newsreader')
+    for (const [id, label] of [['atkinson', 'Atkinson Hyperlegible'], ['opendyslexic', 'OpenDyslexic'], ['lexend', 'Lexend']] as const) {
+      await settings()
+      const option = page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: label, exact: true })
+      await option.click()
+      await expect(option).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('html')).toHaveAttribute('data-reader-font', id)
+      await expect.poll(() => saved.get('font-a')?.preferences.readerFont).toBe(id)
+      await renderedFamily('.font-sample', label)
+      expect(await page.locator('#tts-local-model').evaluate(element => getComputedStyle(element).fontFamily)).toContain(label)
+      await info.attach(`settings-${id}`, { body: await page.screenshot(), contentType: 'image/png' })
+      await loadReader(page)
+      await renderedFamily(prose, label)
+      await renderedFamily(uiLabel, label)
+      await info.attach(`reader-${id}`, { body: await page.screenshot(), contentType: 'image/png' })
+      await page.getByRole('button', { name: 'Select verse 1' }).press('Shift+F10')
+      await expect(page.getByRole('toolbar', { name: 'Passage actions' })).toBeVisible()
+      const menuButton = page.locator('.passage-actions button').filter({ hasText: 'Note' })
+      await expect(menuButton).toBeVisible()
+      expect(await menuButton.evaluate(el => getComputedStyle(el).fontFamily)).toContain(label)
+      await page.keyboard.press('Escape')
+    }
+
+    await settings()
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await signIn('font-b')
+    await renderedFamily(prose, 'Newsreader')
+    await settings()
+    await page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: 'OpenDyslexic' }).click()
+    await expect.poll(() => saved.get('font-b')?.preferences.readerFont).toBe('opendyslexic')
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await signIn('font-a')
+    await renderedFamily(prose, 'Lexend')
+    await settings()
+    await page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: 'Default', exact: true }).click()
+    await expect.poll(() => saved.get('font-a')?.preferences.readerFont).toBeNull()
+    await loadReader(page)
+    await renderedFamily(prose, 'Newsreader')
+    await renderedFamily(uiLabel, 'Instrument Sans')
+    expect(requests.filter(url => new URL(url).origin !== origin)).toEqual([])
+    expect([...mock.blocked]).toEqual([])
+    mock.assertMocked()
+  } finally { await context.close() }
+})

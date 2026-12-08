@@ -199,3 +199,14 @@ it('accepts an optional device voice URI and rejects malformed values', () => {
     assert.equal(parsePreferences({ theme: 'paper', browserVoiceURI }), null)
   }
 })
+
+it('round-trips each reader font and explicit default while rejecting arbitrary CSS values', () => {
+  for (const readerFont of [null, 'atkinson', 'opendyslexic', 'lexend']) {
+    const value = { preferences: { readerFont }, updated_at: 42 }
+    assert.deepEqual(parseUserPreferences(value), value)
+  }
+  for (const readerFont of ['', 'unknown', 'url(https://example.invalid/font)', 400, {}, []]) {
+    assert.equal(parsePreferences({ readerFont }), null)
+  }
+  assert.deepEqual(parsePreferences({ theme: 'paper' }), { theme: 'paper' })
+})

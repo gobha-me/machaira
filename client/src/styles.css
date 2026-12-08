@@ -1,8 +1,8 @@
-:root { --font-scripture: 'Newsreader', Georgia, serif; }
+:root { --font-scripture: 'Newsreader', Georgia, serif; --font-ui: 'Instrument Sans', sans-serif; }
 
 html, body { margin: 0; padding: 0; height: 100%; }
 body {
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
   background: #F6F2EA;
 }
 #app { height: 100%; }
@@ -31,8 +31,9 @@ a:hover { filter: brightness(0.85); }
   outline: 2px solid var(--accent, #8A3B34);
   outline-offset: 3px;
 }
-button { font-family: 'Instrument Sans', sans-serif; }
-input, textarea { font-family: 'Instrument Sans', sans-serif; }
+button { font-family: var(--font-ui); }
+input, textarea { font-family: var(--font-ui); }
+:root[data-reader-font] select { font-family: var(--font-ui); }
 
 /* Hover/focus interactions transcribed from the prototype's style-hover / style-focus. */
 .hover-line:hover { border-color: var(--muted) !important; }
