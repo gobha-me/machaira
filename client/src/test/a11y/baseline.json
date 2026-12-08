@@ -1,17 +1,1 @@
-[
-  {
-    "rule": "color-contrast",
-    "node": ".source-card .installed",
-    "reason": "Installed badge has insufficient Ink contrast.",
-    "issue": "https://github.com/gobha-me/machaira/issues/323",
-    "screens": [
-      "library"
-    ],
-    "themes": [
-      "ink"
-    ],
-    "viewports": [
-      1280
-    ]
-  }
-]
+[]
