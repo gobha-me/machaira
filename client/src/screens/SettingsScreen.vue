@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { localProviderEndpoint } from '@machaira/scripture'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences } from '@machaira/scripture'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
@@ -53,6 +53,7 @@ import {
 
 const ui = useUi()
 const semanticSection = ref<HTMLElement | null>(null)
+const studyPartnerSection = ref<HTMLElement | null>(null)
 const settings = useSettings()
 const readingPlan = useReadingPlan()
 const reader = useReader()
@@ -256,12 +257,23 @@ const sttReadyToSave = computed(() => sttOrderValid.value
   && (cloudSttPriority.value === 0 || cloudSttComplete.value)
   && cloudSttKeyReady.value)
 
+async function revealSettingsSection() {
+  const requested = ui.settingsSection
+  if (!requested) return
+  await nextTick()
+  // This may also be requested while Settings is already mounted.
+  if (ui.settingsSection !== requested) return
+  const target = requested === 'semantic-search' ? semanticSection.value : studyPartnerSection.value
+  if (!target) return
+  target.scrollIntoView?.({ block: 'start' })
+  if (requested === 'study-partner') target.focus({ preventScroll: true })
+  ui.settingsSection = null
+}
+watch(() => ui.settingsSection, () => { void revealSettingsSection() }, { flush: 'post' })
+
 onMounted(async () => {
   if (auth.user) void semanticIndex.load().catch(() => undefined)
-  if (ui.settingsSection === 'semantic-search') {
-    semanticSection.value?.scrollIntoView?.({ block: 'start' })
-    ui.settingsSection = null
-  }
+  void revealSettingsSection()
   try {
     deploymentProviders.value = await api.deploymentProviders()
     prefillDeploymentProviders()
@@ -1170,6 +1182,142 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
       </div>
 
+      <!-- Reading plan -->
+      <div class="section-label">
+        Reading plan
+      </div>
+      <div class="card">
+        <div
+          class="row"
+          :class="{ bordered: readingPlan.enabled }"
+        >
+          <div class="row-text">
+            <div class="row-title">
+              Bible in a year
+            </div>
+            <div class="row-sub">
+              Read Genesis to Revelation over 365 days — adds a Plan tab and a card in Read
+            </div>
+            <div
+              v-if="!readingPlan.loaded"
+              class="row-sub"
+              role="status"
+            >
+              {{ readingPlan.loading || !readingPlan.loadError ? 'Restoring reading plan…' : 'Reading plan unavailable. Retry using the warning above.' }}
+            </div>
+          </div>
+          <div class="spacer" />
+          <Toggle
+            label="Bible in a year"
+            :model-value="readingPlan.enabled"
+            :disabled="!readingPlan.loaded"
+            @update:model-value="readingPlan.toggle()"
+          />
+        </div>
+        <div
+          v-if="readingPlan.loaded && readingPlan.enabled"
+          class="row"
+        >
+          <div class="row-text">
+            <div class="row-title">
+              Progress
+            </div>
+            <div class="row-sub">
+              Day {{ readingPlan.currentDay }} of 365 · {{ readingPlan.chaptersRead }} of
+              {{ readingPlan.totalChapters }} chapters read
+            </div>
+          </div>
+          <div class="spacer" />
+          <button
+            class="pill action hover-line"
+            @click="resetPlan"
+          >
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <!-- Library & data -->
+      <div class="section-label">
+        Library &amp; data
+      </div>
+      <div class="card">
+        <div
+          v-if="legacyNotes.length || legacyHighlights.length"
+          class="row bordered"
+        >
+          <div class="row-text">
+            <div class="row-title">
+              Legacy browser data
+            </div>
+            <div class="row-sub">
+              {{ legacyNotes.length }} notes and {{ legacyHighlights.length }} highlights found in this browser.
+              <template v-if="importMessage">
+                {{ importMessage }}.
+              </template>
+              <template v-else-if="importDone">
+                Already imported for {{ auth.user?.username }}.
+              </template>
+            </div>
+          </div>
+          <div class="spacer" />
+          <button
+            class="pill action hover-line"
+            :disabled="importing || importDone"
+            @click="importLegacyData"
+          >
+            {{ importing ? 'Importing…' : importDone ? 'Imported' : `Import into ${auth.user?.username}` }}
+          </button>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">
+              Export everything
+            </div>
+            <div class="row-sub">
+              Notes and highlights as Markdown + JSON — yours, portable
+            </div>
+            <div
+              v-if="exportLoadFailed"
+              class="row-sub"
+              role="alert"
+            >
+              {{ exportLoadMessage }}
+            </div>
+            <div
+              v-else-if="!exportReady"
+              class="row-sub"
+              role="status"
+            >
+              Loading your notes and highlights…
+            </div>
+          </div>
+          <div class="spacer" />
+          <button
+            v-if="exportLoadFailed"
+            class="pill action hover-line"
+            @click="retryExportData"
+          >
+            Retry loading
+          </button>
+          <button
+            v-else
+            class="pill action hover-line"
+            :disabled="exporting || !exportReady"
+            @click="doExport"
+          >
+            {{ exporting ? 'Exporting…' : exportReady ? 'Export' : 'Loading…' }}
+          </button>
+        </div>
+      </div>
+
+      <h2 class="provider-group-heading serif">
+        Advanced providers
+      </h2>
+      <p class="provider-group-description">
+        Configure the engines for listening, voice input, study partner and semantic search.
+      </p>
+
       <!-- Listening -->
       <div class="section-label">
         Listening
@@ -1885,63 +2033,13 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
       </div>
 
-      <!-- Reading plan -->
-      <div class="section-label">
-        Reading plan
-      </div>
-      <div class="card">
-        <div
-          class="row"
-          :class="{ bordered: readingPlan.enabled }"
-        >
-          <div class="row-text">
-            <div class="row-title">
-              Bible in a year
-            </div>
-            <div class="row-sub">
-              Read Genesis to Revelation over 365 days — adds a Plan tab and a card in Read
-            </div>
-            <div
-              v-if="!readingPlan.loaded"
-              class="row-sub"
-              role="status"
-            >
-              {{ readingPlan.loading || !readingPlan.loadError ? 'Restoring reading plan…' : 'Reading plan unavailable. Retry using the warning above.' }}
-            </div>
-          </div>
-          <div class="spacer" />
-          <Toggle
-            label="Bible in a year"
-            :model-value="readingPlan.enabled"
-            :disabled="!readingPlan.loaded"
-            @update:model-value="readingPlan.toggle()"
-          />
-        </div>
-        <div
-          v-if="readingPlan.loaded && readingPlan.enabled"
-          class="row"
-        >
-          <div class="row-text">
-            <div class="row-title">
-              Progress
-            </div>
-            <div class="row-sub">
-              Day {{ readingPlan.currentDay }} of 365 · {{ readingPlan.chaptersRead }} of
-              {{ readingPlan.totalChapters }} chapters read
-            </div>
-          </div>
-          <div class="spacer" />
-          <button
-            class="pill action hover-line"
-            @click="resetPlan"
-          >
-            Reset
-          </button>
-        </div>
-      </div>
-
       <!-- Study partner -->
-      <div class="section-label">
+      <div
+        id="study-partner-settings"
+        ref="studyPartnerSection"
+        class="section-label"
+        tabindex="-1"
+      >
         Study partner
         <span class="soon">{{ aiProvider.provider ? 'connected' : 'not connected' }}</span>
       </div>
@@ -2339,80 +2437,6 @@ async function cancelSemanticIndex(): Promise<void> {
           </button>
         </div>
       </div>
-
-      <!-- Library & data -->
-      <div class="section-label">
-        Library &amp; data
-      </div>
-      <div class="card">
-        <div
-          v-if="legacyNotes.length || legacyHighlights.length"
-          class="row bordered"
-        >
-          <div class="row-text">
-            <div class="row-title">
-              Legacy browser data
-            </div>
-            <div class="row-sub">
-              {{ legacyNotes.length }} notes and {{ legacyHighlights.length }} highlights found in this browser.
-              <template v-if="importMessage">
-                {{ importMessage }}.
-              </template>
-              <template v-else-if="importDone">
-                Already imported for {{ auth.user?.username }}.
-              </template>
-            </div>
-          </div>
-          <div class="spacer" />
-          <button
-            class="pill action hover-line"
-            :disabled="importing || importDone"
-            @click="importLegacyData"
-          >
-            {{ importing ? 'Importing…' : importDone ? 'Imported' : `Import into ${auth.user?.username}` }}
-          </button>
-        </div>
-        <div class="row">
-          <div class="row-text">
-            <div class="row-title">
-              Export everything
-            </div>
-            <div class="row-sub">
-              Notes and highlights as Markdown + JSON — yours, portable
-            </div>
-            <div
-              v-if="exportLoadFailed"
-              class="row-sub"
-              role="alert"
-            >
-              {{ exportLoadMessage }}
-            </div>
-            <div
-              v-else-if="!exportReady"
-              class="row-sub"
-              role="status"
-            >
-              Loading your notes and highlights…
-            </div>
-          </div>
-          <div class="spacer" />
-          <button
-            v-if="exportLoadFailed"
-            class="pill action hover-line"
-            @click="retryExportData"
-          >
-            Retry loading
-          </button>
-          <button
-            v-else
-            class="pill action hover-line"
-            :disabled="exporting || !exportReady"
-            @click="doExport"
-          >
-            {{ exporting ? 'Exporting…' : exportReady ? 'Export' : 'Loading…' }}
-          </button>
-        </div>
-      </div>
     </div>
   </div>
 </template>
@@ -2464,6 +2488,17 @@ h1 {
   white-space: nowrap;
 }
 #semantic-search { overflow-wrap: anywhere; }
+.provider-group-heading {
+  margin: 36px 0 8px;
+  font-size: 24px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.provider-group-description {
+  margin: 0 0 24px;
+  color: var(--ink);
+  font-size: 13px;
+}
 .section-label {
   font-size: 11px;
   letter-spacing: 0.18em;
