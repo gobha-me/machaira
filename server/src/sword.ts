@@ -389,11 +389,15 @@ export function installModule(
   })
 }
 
-export function uninstallModule(moduleName: string): Promise<void> {
+export function uninstallModule(moduleName: string): Promise<boolean> {
   return withSword(async () => {
+    // Check presence under the same native lock as removal, so concurrent
+    // uninstall requests cannot both observe the module as installed.
+    if (!installedModulesSync().has(moduleName)) return false
     const nsi = sword()
     await nsi.uninstallModule(moduleName)
     nsi.refreshLocalModules()
+    return true
   })
 }
 

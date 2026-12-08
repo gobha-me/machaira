@@ -84,6 +84,26 @@ describe('library removal permissions', () => {
     expect(within(dialog).getByRole('alert').textContent?.trim()).toBe('Only an administrator can remove translations.')
   })
 
+  it.each([
+    [404, 'This translation is no longer installed.'],
+    [500, 'Could not remove this translation. Please try again.']
+  ] as const)('announces an uninstall error in plain words (%s)', async (status, message) => {
+    const uninstall = vi.spyOn(api, 'uninstall').mockRejectedValue(new ApiError(status, { error: 'Fixture error' }))
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Details' }))
+    const dialog = page.getByRole('dialog', { name: pathologicalModule.description })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
+    expect(within(dialog).getByRole('alert').textContent?.trim()).toBe(message)
+    expect(page.getByRole('dialog')).toBe(dialog)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close details' }))
+    await userEvent.click(page.getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    expect(page.getByRole('alert').textContent?.trim()).toBe(message)
+  })
+
   it('closes the details drawer and offers Install after a successful uninstall', async () => {
     const uninstall = vi.spyOn(api, 'uninstall').mockResolvedValueOnce(undefined)
     vi.spyOn(api, 'catalog').mockResolvedValueOnce({

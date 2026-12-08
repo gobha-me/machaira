@@ -15,7 +15,7 @@ import { storedZip } from './fixtures/stored-zip.js'
 const swordUrl = new URL('../src/sword.ts', import.meta.url).href
 const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   import { mock } from 'node:test'
-  export const uninstallModule = mock.fn(async () => {})
+  export const uninstallModule = mock.fn(async (moduleName) => moduleName !== 'NotInstalledFixture')
   const unexpectedCall = () => { throw new Error('Unexpected SWORD call') }
   export let SWORD_DATA_DIR = ''
   export function setSwordDataDir(path) { SWORD_DATA_DIR = path }
@@ -52,7 +52,7 @@ describe('DELETE /api/sources/:module', () => {
   const unknownRequest = { method: 'DELETE', url: `/api/sources/${unknownModule}` } as const
   let app: FastifyInstance
   let address: URL
-  let uninstallModule: Mock<(moduleName: string) => Promise<void>>
+  let uninstallModule: Mock<(moduleName: string) => Promise<boolean>>
   let setSwordDataDir: (path: string) => void
   let swordImport: typeof import('../src/sword-import.js')
   let adminCookies: Record<string, string>
@@ -228,24 +228,20 @@ describe('DELETE /api/sources/:module', () => {
     assert.equal(uninstallModule.mock.callCount(), 0)
   })
 
-  it('returns success when SWORD resolves an administrator uninstall of an unknown module', async () => {
+  it('returns not found when SWORD reports an absent module', async () => {
     const response = await app.inject({ ...unknownRequest, cookies: adminCookies })
-    assert.equal(response.statusCode, 200)
-    assert.deepEqual(response.json(), { ok: true })
+    assert.equal(response.statusCode, 404)
+    assert.deepEqual(response.json(), { error: 'Module is not installed' })
     assert.deepEqual(uninstallModule.mock.calls.map((call) => call.arguments), [[unknownModule]])
   })
 
-  it('returns the Fastify error when SWORD rejects an administrator uninstall of an unknown module', async () => {
-    const failure = new Error(`Failed to remove /fixture/sword/${unknownModule}`)
+  it('returns a generic server error when SWORD rejects an installed module uninstall', async () => {
+    const failure = new Error('Failed to remove /fixture/sword/WEB')
     uninstallModule.mock.mockImplementationOnce(async () => { throw failure })
 
-    const response = await app.inject({ ...unknownRequest, cookies: adminCookies })
+    const response = await app.inject({ ...request, cookies: adminCookies })
     assert.equal(response.statusCode, 500)
-    assert.deepEqual(response.json(), {
-      statusCode: 500,
-      error: 'Internal Server Error',
-      message: failure.message
-    })
-    assert.deepEqual(uninstallModule.mock.calls.map((call) => call.arguments), [[unknownModule]])
+    assert.deepEqual(response.json(), { error: 'Could not remove module' })
+    assert.deepEqual(uninstallModule.mock.calls.map((call) => call.arguments), [['WEB']])
   })
 })
