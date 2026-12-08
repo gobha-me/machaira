@@ -18,6 +18,10 @@ function byUpdated(items: ChatConversationSummary[]): ChatConversationSummary[] 
 export const useChatConversations = defineStore('chatConversations', {
   state: () => ({
     selectionGeneration: 0,
+    pendingSelectionId: null as string | null,
+    // Successful deletions are final for the active account. Old list/read
+    // responses may still be in flight, so remember them until reset.
+    deletedIds: new Set<string>(),
     list: [] as ChatConversationSummary[],
     current: null as ChatConversation | null,
     activeId: null as string | null,
@@ -32,18 +36,20 @@ export const useChatConversations = defineStore('chatConversations', {
       if (this.sending) return
       const activeGeneration = generation
       const selectionGeneration = ++this.selectionGeneration
+      this.pendingSelectionId = null
       this.loading = true
       this.error = null
       try {
         const conversations = await api.chatConversations()
         if (activeGeneration !== generation || selectionGeneration !== this.selectionGeneration) return
-        const sorted = byUpdated(conversations)
-        const id = this.activeId && conversations.some((item) => item.id === this.activeId)
+        const sorted = byUpdated(conversations.filter(item => !this.deletedIds.has(item.id)))
+        const id = this.activeId && sorted.some((item) => item.id === this.activeId)
           ? this.activeId
           : sorted[0]?.id ?? null
+        this.pendingSelectionId = id
         const current = id ? await api.chatConversation(id) : null
         if (activeGeneration !== generation || selectionGeneration !== this.selectionGeneration) return
-        this.list = sorted
+        this.list = sorted.filter(item => !this.deletedIds.has(item.id))
         this.activeId = id
         this.current = current
         this.loaded = true
@@ -52,19 +58,24 @@ export const useChatConversations = defineStore('chatConversations', {
         this.error = (error as Error).message
         throw error
       } finally {
-        if (activeGeneration === generation && selectionGeneration === this.selectionGeneration) this.loading = false
+        if (activeGeneration === generation && selectionGeneration === this.selectionGeneration) {
+          this.pendingSelectionId = null
+          this.loading = false
+        }
       }
     },
 
     async select(id: string): Promise<void> {
-      if (this.sending) return
+      if (this.sending || this.deletedIds.has(id)) return
       const activeGeneration = generation
       const selectionGeneration = ++this.selectionGeneration
+      this.pendingSelectionId = null
       if (id === this.activeId) {
         this.loading = false
         this.error = null
         return
       }
+      this.pendingSelectionId = id
       this.loading = true
       this.error = null
       try {
@@ -78,13 +89,17 @@ export const useChatConversations = defineStore('chatConversations', {
         this.error = (error as Error).message
         throw error
       } finally {
-        if (activeGeneration === generation && selectionGeneration === this.selectionGeneration) this.loading = false
+        if (activeGeneration === generation && selectionGeneration === this.selectionGeneration) {
+          this.pendingSelectionId = null
+          this.loading = false
+        }
       }
     },
 
     newChat(): void {
       if (this.sending) return
       this.selectionGeneration += 1
+      this.pendingSelectionId = null
       this.loading = false
       this.activeId = null
       this.current = null
@@ -112,12 +127,20 @@ export const useChatConversations = defineStore('chatConversations', {
       try {
         await api.deleteChatConversation(id)
         if (activeGeneration !== generation) return
+        this.deletedIds.add(id)
         this.list = this.list.filter((item) => item.id !== id)
+        if (this.pendingSelectionId === id) {
+          // Invalidate only the deleted transcript read. A different pending
+          // choice or a newly entered draft belongs to the reader, not this delete.
+          this.selectionGeneration += 1
+          this.pendingSelectionId = null
+          this.loading = false
+        }
         if (this.activeId === id) {
           const next = this.list[0]?.id
           this.activeId = null
           this.current = null
-          if (next) await this.select(next)
+          if (next && !this.loading) await this.select(next)
         }
       } catch (error) {
         if (activeGeneration === generation) this.error = (error as Error).message
@@ -189,6 +212,8 @@ export const useChatConversations = defineStore('chatConversations', {
     reset(): void {
       generation += 1
       this.selectionGeneration += 1
+      this.pendingSelectionId = null
+      this.deletedIds.clear()
       activeAbort?.abort()
       activeAbort = null
       this.list = []

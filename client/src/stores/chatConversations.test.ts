@@ -183,6 +183,146 @@ describe('chat conversations store', () => {
     expect(chats.draft).toBe('Current draft')
   })
 
+  describe('history selection and deletion races', () => {
+    const first = { ...conversation, id: 'first', title: 'First', messages: [userMessage('first-message')] }
+    const second = { ...conversation, id: 'second', title: 'Second', messages: [userMessage('second-message')] }
+    const third = { ...conversation, id: 'third', title: 'Third', messages: [userMessage('third-message')] }
+
+    function seed() {
+      const chats = useChatConversations()
+      chats.current = first
+      chats.activeId = first.id
+      chats.list = [first, second, third]
+      chats.loaded = true
+      return chats
+    }
+
+    it.each(['success', 'failure'])('does not reopen a deleted history selection on a delayed %s', async outcome => {
+      const chats = seed()
+      const held = deferred<ChatConversation>()
+      const read = vi.spyOn(api, 'chatConversation').mockReturnValue(held.promise)
+      vi.spyOn(api, 'deleteChatConversation').mockResolvedValue()
+      const selecting = chats.select(second.id)
+      expect(chats.loading).toBe(true)
+      await chats.remove(second.id)
+      expect(chats.loading).toBe(false)
+      expect(chats.activeId).toBe(first.id)
+      expect(chats.list.map(item => item.id)).toEqual([first.id, third.id])
+      chats.draft = 'A newer draft'
+      if (outcome === 'success') held.resolve(second)
+      else held.reject(new Error('obsolete response'))
+      await selecting
+      expect(chats.current).toEqual(first)
+      expect(chats.activeId).toBe(first.id)
+      expect(chats.draft).toBe('A newer draft')
+      expect(chats.loading).toBe(false)
+      expect(chats.error).toBeNull()
+      await chats.select(second.id) // a stale history click must not start another read
+      expect(read).toHaveBeenCalledExactlyOnceWith(second.id)
+    })
+
+    it('preserves a pending selection of another conversation when a non-active one is deleted', async () => {
+      const chats = seed()
+      const held = deferred<ChatConversation>()
+      vi.spyOn(api, 'chatConversation').mockReturnValue(held.promise)
+      vi.spyOn(api, 'deleteChatConversation').mockResolvedValue()
+      const selecting = chats.select(third.id)
+      await chats.remove(second.id)
+      expect(chats.current).toEqual(first)
+      expect(chats.loading).toBe(true)
+      held.resolve(third)
+      await selecting
+      expect(chats.current).toEqual(third)
+      expect(chats.activeId).toBe(third.id)
+      expect(chats.list.map(item => item.id)).toEqual([first.id, third.id])
+    })
+
+    it('retains an unrelated pending choice when deleting the active conversation', async () => {
+      const chats = seed()
+      const held = deferred<ChatConversation>()
+      const read = vi.spyOn(api, 'chatConversation').mockReturnValue(held.promise)
+      vi.spyOn(api, 'deleteChatConversation').mockResolvedValue()
+      const selecting = chats.select(third.id)
+      const deleting = chats.remove(first.id)
+      await vi.waitFor(() => expect(chats.activeId).toBeNull())
+      expect(read).toHaveBeenCalledExactlyOnceWith(third.id)
+      expect(chats.current).toBeNull()
+      expect(chats.activeId).toBeNull()
+      expect(chats.loading).toBe(true)
+      held.resolve(third)
+      await Promise.all([selecting, deleting])
+      expect(chats.current).toEqual(third)
+      expect(chats.activeId).toBe(third.id)
+      expect(read).toHaveBeenCalledExactlyOnceWith(third.id)
+    })
+
+    it('allows selection after a failed deletion and retains the meaningful error', async () => {
+      const chats = seed()
+      const held = deferred<ChatConversation>()
+      vi.spyOn(api, 'chatConversation').mockReturnValue(held.promise)
+      vi.spyOn(api, 'deleteChatConversation').mockRejectedValue(new Error('Delete failed: offline'))
+      const selecting = chats.select(second.id)
+      await chats.remove(second.id)
+      expect(chats.list.map(item => item.id)).toEqual([first.id, second.id, third.id])
+      expect(chats.error).toBe('Delete failed: offline')
+      expect(chats.loading).toBe(true)
+      held.resolve(second)
+      await selecting
+      expect(chats.activeId).toBe(second.id)
+      expect(chats.current).toEqual(second)
+      expect(chats.error).toBe('Delete failed: offline')
+    })
+
+    it('does not restore a deleted history entry from a catalog read already awaiting its transcript', async () => {
+      const chats = seed()
+      const held = deferred<ChatConversation>()
+      vi.spyOn(api, 'chatConversations').mockResolvedValue([first, second, third])
+      const read = vi.spyOn(api, 'chatConversation').mockReturnValue(held.promise)
+      vi.spyOn(api, 'deleteChatConversation').mockResolvedValue()
+      const loading = chats.load()
+      await vi.waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith(first.id))
+      await chats.remove(second.id)
+      held.resolve(first)
+      await loading
+      expect(chats.activeId).toBe(first.id)
+      expect(chats.list.map(item => item.id)).toEqual([first.id, third.id])
+    })
+
+    it('filters an older list response after a delete and clears read history on account reset', async () => {
+      const chats = seed()
+      const heldList = deferred<typeof chats.list>()
+      vi.spyOn(api, 'chatConversations').mockReturnValue(heldList.promise)
+      const read = vi.spyOn(api, 'chatConversation').mockResolvedValue(first)
+      vi.spyOn(api, 'deleteChatConversation').mockResolvedValue()
+      const loading = chats.load()
+      await chats.remove(second.id)
+      heldList.resolve([first, second, third])
+      await loading
+      expect(chats.list.map(item => item.id)).toEqual([first.id, third.id])
+      expect(read).toHaveBeenCalledExactlyOnceWith(first.id)
+      chats.reset()
+      read.mockResolvedValue(second)
+      await chats.select(second.id)
+      expect(chats.current).toEqual(second)
+      expect(chats.activeId).toBe(second.id)
+    })
+
+    it('selects a remaining conversation after deleting the active one without a competing read', async () => {
+      const chats = seed()
+      vi.spyOn(api, 'chatConversation').mockResolvedValue(second)
+      vi.spyOn(api, 'deleteChatConversation').mockResolvedValue()
+      await chats.remove(first.id)
+      expect(chats.activeId).toBe(second.id)
+      expect(chats.current).toEqual(second)
+      expect(chats.loading).toBe(false)
+      await chats.remove(third.id)
+      await chats.remove(second.id)
+      expect(chats.activeId).toBeNull()
+      expect(chats.current).toBeNull()
+      expect(chats.loading).toBe(false)
+    })
+  })
+
   it('invalidates history selection when starting a new chat', async () => {
     const selected = deferred<ChatConversation>()
     vi.spyOn(api, 'chatConversation').mockReturnValue(selected.promise)
