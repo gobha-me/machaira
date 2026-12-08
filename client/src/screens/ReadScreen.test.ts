@@ -316,6 +316,50 @@ describe('chapter navigation', () => {
 })
 
 describe('Read Compare', () => {
+  it('reconciles a retained high range only after a shorter chapter settles; same-chapter deselection retains focus', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const reader = useReader()
+      const chapter = (n: number, verses: number[]) => ({ ...reader.data!, chapter: n, verses: verses.map(verse => ({ n: verse, text: `Verse ${verse}`, segments: [{ kind: 'text' as const, text: `Verse ${verse}` }], notes: [], crossReferences: [] })) })
+      reader.data = chapter(1, [29, 30, 31])
+      reader.selectedVerse = 29
+      reader.rangeEnd = 31
+      const compare = vi.spyOn(api, 'compare').mockImplementation(async (_book, chapter, lo) => ({ bookName: 'John', translations: [{ module: 'KJV', hasStrongs: false, license: '', status: 'same', verses: [{ n: lo, chapter, text: `Compared ${chapter}:${lo}` }] }] }))
+      await flushPromises()
+      await wrapper.get('button.vnum').trigger('contextmenu')
+      const menu = document.querySelector<HTMLElement>('[aria-label="Passage actions"]')!
+      menu.querySelectorAll('button').forEach(button => { if (button.textContent?.trim() === 'Compare') button.click() })
+      await flushPromises()
+      expect(compare).toHaveBeenLastCalledWith('John', 1, 29, 31, ['KJV'])
+      let finish!: (payload: ChapterPayload) => void
+      vi.spyOn(api, 'chapter').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const next = reader.setChapter(2)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(compare).toHaveBeenCalledTimes(1)
+      expect(wrapper.text()).not.toContain('Compare · John 2:29')
+      finish(chapter(2, [1, 2, 25]))
+      await next
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(compare).toHaveBeenLastCalledWith('John', 2, 25, 25, ['KJV'])
+      expect(wrapper.get('.word-card-label').text()).toBe('Compare · John 2:25')
+      expect(wrapper.text()).toContain('Compared 2:25')
+      reader.selectedVerse = 1
+      reader.rangeEnd = 2
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(compare).toHaveBeenLastCalledWith('John', 2, 1, 2, ['KJV'])
+      const calls = compare.mock.calls.length
+      reader.selectedVerse = null
+      reader.rangeEnd = null
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(compare).toHaveBeenCalledTimes(calls)
+      expect(wrapper.get('.word-card-label').text()).toBe('Compare · John 2:1–2')
+    } finally { vi.useRealTimers() }
+  })
+
   it('uses the active translation first and shows the target reference', async () => {
     const reader = useReader()
     reader.book = 'Ps'

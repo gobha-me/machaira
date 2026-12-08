@@ -112,6 +112,55 @@ describe('passage navigation', () => {
 })
 
 describe('focused Study tools', () => {
+  it('clamps Compare to available verses after navigation and honors a valid explicit range', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const reader = useReader()
+      const chapter = (n: number, verses: number[]) => ({ ...reader.data!, chapter: n, verses: verses.map(v => ({ n: v, text: `Chapter ${n} verse ${v}`, segments: [{ kind: 'text' as const, text: `Verse ${v}` }], notes: [], crossReferences: [] })) })
+      reader.data = chapter(1, [1, 2, 3, 4, 5])
+      await flushPromises()
+      await pick('4')
+      await pick('5', true)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(wrapper.get('h1').text()).toBe('John 1:4–5')
+      vi.mocked(api.compare).mockClear()
+      vi.spyOn(api, 'chapter').mockResolvedValueOnce(chapter(2, [1, 2, 3, 4]))
+      await reader.setChapter(2)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(api.compare).toHaveBeenCalledExactlyOnceWith('John', 2, 4, 4, ['KJV'])
+      expect(wrapper.get('h1').text()).toBe('John 2:4')
+      expect(wrapper.get('[aria-label="From verse"]').element).toHaveProperty('value', '4')
+      expect(wrapper.find('[data-verse="4"]').exists()).toBe(true)
+      vi.mocked(api.compare).mockClear()
+      reader.$patch({ chapter: 3, data: chapter(3, [2, 3]), selectedVerse: 2, rangeEnd: 3 })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(api.compare).toHaveBeenCalledExactlyOnceWith('John', 3, 2, 3, ['KJV'])
+      expect(wrapper.get('h1').text()).toBe('John 3:2–3')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('reseeds an absent focus after a real translation change to sparse verse numbers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const reader = useReader()
+      useLibrary().modules.push({ ...pathologicalModule, name: 'WEB', kind: 'scripture', installed: true })
+      await pick('3')
+      await vi.advanceTimersByTimeAsync(200)
+      vi.mocked(api.compare).mockClear()
+      const available = reader.data!.verses[1]!
+      vi.spyOn(api, 'books').mockResolvedValue(reader.books)
+      vi.spyOn(api, 'chapter').mockResolvedValue({ ...reader.data!, module: 'WEB', verses: [available] })
+      await reader.setModule('WEB')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(200)
+      expect(api.compare).toHaveBeenCalledExactlyOnceWith('John', 1, 2, 2, ['WEB', 'KJV'])
+      expect(wrapper.get('h1').text()).toBe('John 1:2')
+      expect(wrapper.find('[data-verse="2"]').exists()).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
   it('preserves LSV Psalm 23 poetry lineation in the focused passage', async () => {
     const reader = useReader()
     reader.moduleName = 'LSV'

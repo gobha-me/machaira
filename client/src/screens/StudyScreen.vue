@@ -209,7 +209,7 @@ function menuNote() {
       <div class="passage-heading">
         <span class="eyebrow">Study passage</span>
         <h1 class="ref">
-          {{ reader.bookName }} {{ reader.chapter }}:{{ focusLabel }}
+          {{ reader.bookName }} {{ reader.chapter }}{{ focusLabel ? `:${focusLabel}` : '' }}
         </h1>
       </div>
       <div class="stepper">

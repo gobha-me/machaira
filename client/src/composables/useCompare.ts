@@ -62,50 +62,71 @@ export function useCompare(opts: UseCompareOptions = {}) {
 
   // Verse-stepping bounds. Prev/next roll over between chapters within the current book and
   // stop (disable) at the book's first chapter / verse 1 and last chapter / last verse.
-  const verseNums = computed(() => reader.loadedPassage?.verses.map((v) => v.n) ?? [])
+  const settledPassage = computed(() => {
+    const passage = reader.loadedPassage
+    return passage && passage.module === reader.moduleName && passage.book === reader.book && passage.chapter === reader.chapter
+      ? passage : null
+  })
+  const verseNums = computed(() => settledPassage.value?.verses.map((v) => v.n) ?? [])
   const focusIdx = computed(() => verseNums.value.indexOf(focus.value))
   // The far edge of the compared passage. Equals focusIdx for a single verse; for a range the
   // bounds have to read from the end you're travelling towards, or ›/‹ appear enabled (and step)
   // while the range still has verses left in that direction.
   const focusEndIdx = computed(() => verseNums.value.indexOf(focusEnd.value))
   const chapterCount = computed(() => reader.currentBook?.chapters ?? 1)
-  const atStart = computed(() => !reader.loadedPassage || (focusIdx.value <= 0 && reader.chapter <= 1))
+  const atStart = computed(() => !verseNums.value.length || (focusIdx.value <= 0 && reader.chapter <= 1))
   const atEnd = computed(
-    () => !reader.loadedPassage ||
+    () => !verseNums.value.length ||
       (focusEndIdx.value === verseNums.value.length - 1 && reader.chapter >= chapterCount.value)
   )
 
   // "16" for a single verse, "16–17" for a range — used by both screens' compare headers.
-  const focusLabel = computed(() =>
-    focus.value === focusEnd.value ? `${focus.value}` : `${focus.value}–${focusEnd.value}`
-  )
+  const focusLabel = computed(() => !verseNums.value.length ? ''
+    : focus.value === focusEnd.value ? `${focus.value}` : `${focus.value}–${focusEnd.value}`)
+
+  function reconcileFocus(): void {
+    const nums = verseNums.value
+    if (!nums.length) return
+    // A valid explicit selection in the settled passage wins. Otherwise keep
+    // the part of a retained range that exists, or land on the nearest verse.
+    const selected = opts.followSelection ? reader.selectedVerses : []
+    const matching = selected.length ? nums.filter(n => selected.includes(n))
+      : nums.filter(n => n >= focus.value && n <= focusEnd.value)
+    const nearest = matching.length ? matching[0] : nums.reduce((best, n) =>
+      Math.abs(n - focus.value) < Math.abs(best - focus.value) ? n : best)
+    focus.value = matching[0] ?? nearest
+    focusEnd.value = matching.at(-1) ?? nearest
+  }
 
   async function runCompare(seq: number) {
     // Re-checked here and not trusted from schedule time: a scheduled run fires up to SETTLE_MS
     // later, by which point Read's card can have closed or the chapter can have moved.
-    const book = reader.book
-    if (!book || !active.value || compareNames.value.length === 0) {
-      comparing.value = false
+    const passage = settledPassage.value
+    if (!passage || !verseNums.value.length || !active.value || compareNames.value.length === 0) {
+      rows.value = []
+      comparing.value = active.value && reader.loadingChapter
       return
     }
+    reconcileFocus()
+    const current = () => seq === compareSeq && settledPassage.value === passage && active.value
     comparing.value = true
     compareError.value = null
     try {
       const res = await api.compare(
-        book,
-        reader.chapter,
+        passage.book,
+        passage.chapter,
         focus.value,
         focusEnd.value,
         compareNames.value
       )
-      if (seq !== compareSeq) return
+      if (!current()) return
       rows.value = res.translations
     } catch (e) {
-      if (seq !== compareSeq) return
+      if (!current()) return
       compareError.value = (e as Error).message
       rows.value = []
     } finally {
-      if (seq === compareSeq) comparing.value = false
+      if (current()) comparing.value = false
     }
   }
 
@@ -122,11 +143,13 @@ export function useCompare(opts: UseCompareOptions = {}) {
     const seq = ++compareSeq
     clearTimeout(settleTimer)
     settleTimer = undefined
-    if (!active.value || !reader.book || compareNames.value.length === 0) {
+    if (!active.value || !settledPassage.value || !verseNums.value.length || compareNames.value.length === 0) {
       rows.value = []
-      comparing.value = false
+      compareError.value = null
+      comparing.value = active.value && reader.loadingChapter
       return
     }
+    reconcileFocus()
     if (immediate) {
       void runCompare(seq)
       return
@@ -163,12 +186,15 @@ export function useCompare(opts: UseCompareOptions = {}) {
   }
 
   // Seed compare from the current selection — the whole range, not just the anchor. Used on
-  // open/mount; falls back to verse 1 when nothing is selected. Fetches immediately: this is a
+  // open/mount; falls back to the first available verse when nothing is selected. Fetches immediately: this is a
   // one-shot with nothing to coalesce, and Read calls it the moment the compare card opens.
   function syncFromSelection() {
     const vs = reader.selectedVerses
     if (vs.length) setRange(vs[0], vs[vs.length - 1], { immediate: true })
-    else setRange(1, 1, { immediate: true })
+    else {
+      const first = verseNums.value[0] ?? 1
+      setRange(first, first, { immediate: true })
+    }
   }
 
   // Step the focused verse ±1, rolling into the adjacent chapter (within the book) at edges.
@@ -176,7 +202,7 @@ export function useCompare(opts: UseCompareOptions = {}) {
   // single verse — stepping from the anchor would walk › back into the middle of a range the
   // user just selected, since the selection pins focus to its low end.
   async function stepVerse(delta: number) {
-    if (!reader.loadedPassage) return
+    if (!verseNums.value.length) return
     const nums = verseNums.value
     const target = (delta > 0 ? focusEndIdx.value : focusIdx.value) + delta
     if (target >= 0 && target < nums.length) {
@@ -194,9 +220,9 @@ export function useCompare(opts: UseCompareOptions = {}) {
   }
 
   watch(
-    () => [reader.moduleName, reader.book, reader.chapter],
+    () => [reader.moduleName, reader.book, reader.chapter, settledPassage.value, reader.loadingChapter],
     () => {
-      if (advancing) return
+      if (advancing && settledPassage.value) return
       loadCompare()
     }
   )
@@ -207,10 +233,10 @@ export function useCompare(opts: UseCompareOptions = {}) {
     () => [reader.selectedVerse, reader.rangeEnd],
     () => {
       // Read hosts compare lazily — a closed card shouldn't fetch.
-      if (!opts.followSelection || !active.value) return
+      if (!opts.followSelection || !active.value || !settledPassage.value) return
       const vs = reader.selectedVerses
-      // Deselecting (or loadChapter clearing the selection on a chapter change) holds the last
-      // comparison rather than blanking the pane or yanking it back to verse 1.
+      // Deselecting in the same settled chapter holds the last comparison; the
+      // passage watch reconciles the range on a chapter/translation change.
       if (!vs.length) return
       const lo = vs[0]
       const hi = vs[vs.length - 1]
