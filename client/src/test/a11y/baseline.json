@@ -1,23 +1,6 @@
 [
   {
     "rule": "color-contrast",
-    "node": ".drawer :is(#library-details-title, p:not([class]), dd, .coverage > span)",
-    "reason": "Drawer title, description, metadata and coverage badges inherit black on Ink.",
-    "issue": "https://github.com/gobha-me/machaira/issues/320",
-    "screens": [
-      "library available details",
-      "library installed details"
-    ],
-    "themes": [
-      "ink"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
-    "rule": "color-contrast",
     "node": ".item .tagchip",
     "reason": "Journal tag badge has insufficient Ink contrast.",
     "issue": "https://github.com/gobha-me/machaira/issues/322",
