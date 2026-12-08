@@ -403,6 +403,7 @@ export function createReadAloudController(
 ) {
   const active = ref(false)
   const playing = ref(false)
+  const paused = ref(false)
   const preparing = ref(false)
   const needsAudioGesture = ref(false)
   const preparedCount = ref(0)
@@ -434,6 +435,9 @@ export function createReadAloudController(
   let sessionAudio: ReturnType<NonNullable<ReadAloudEnvironment['createAudio']>> | null = null
   let currentAudio: AudioLike | null = null
   let retryAudio: (() => void) | null = null
+  let pauseAudio: (() => void) | null = null
+  let resumeBrowser: (() => void) | null = null
+  let releasePause: (() => void) | null = null
   let cancelAudio: (() => void) | null = null
   let settleBrowser: ((failure?: Error) => void) | null = null
   let armBrowserWatchdog: (() => void) | null = null
@@ -509,18 +513,23 @@ export function createReadAloudController(
     cancelAudio?.()
     cancelAudio = null
     retryAudio = null
+    pauseAudio = null
     needsAudioGesture.value = false
     currentAudio = null
   }
 
   function cancelCurrentPlayback(): void {
     currentWord.value = null
+    releasePause?.()
+    releasePause = null
+    paused.value = false
     const settle = settleBrowser
     settleBrowser = null
     clearBrowserWatchdog()
     settle?.(new ReadAloudCancelledError())
     try {
       environment.synthesis?.cancel()
+      if (environment.synthesis?.paused) environment.synthesis.resume()
     } catch {
       // The browser speech queue is already empty.
     }
@@ -552,6 +561,7 @@ export function createReadAloudController(
     return new Promise((resolve, reject) => {
       const utterance = createUtterance(text, options.browserVoice?.())
       let settled = false
+      let started = false
       const finish = (failure?: Error) => {
         if (settled) return
         settled = true
@@ -562,6 +572,7 @@ export function createReadAloudController(
         playing.value = false
         clearBrowserWatchdog()
         settleBrowser = null
+        resumeBrowser = null
         if (failure) reject(failure)
         else resolve()
       }
@@ -575,13 +586,24 @@ export function createReadAloudController(
       }
       settleBrowser = finish
       preparing.value = true
+      resumeBrowser = () => {
+        synthesis.resume()
+        armBrowserWatchdog?.()
+        preparing.value = !started
+        playing.value = started
+      }
       utterance.onstart = () => {
         if (settled) return
+        started = true
         preparing.value = false
+        if (paused.value) {
+          synthesis.pause()
+          return
+        }
         playing.value = true
       }
       utterance.onboundary = (event) => {
-        if (settled || token !== generation) return
+        if (settled || token !== generation || paused.value) return
         if (event.name && event.name !== 'word') return
         let start = Math.floor(event.charIndex)
         if (!Number.isFinite(start) || start < 0 || start >= text.length) return
@@ -611,8 +633,9 @@ export function createReadAloudController(
         }
         finish(new Error('Browser speech stopped unexpectedly'))
       }
+      if (paused.value) synthesis.pause()
       synthesis.speak(utterance)
-      armBrowserWatchdog()
+      if (!paused.value) armBrowserWatchdog()
     })
   }
 
@@ -626,7 +649,8 @@ export function createReadAloudController(
     await new Promise<void>((resolve, reject) => {
       let settled = false
       let released = false
-      let playSettled = false
+      let pendingPlays = 0
+      let attempt = 0
       let releaseAfterPlaySettles = false
 
       const release = () => {
@@ -641,6 +665,7 @@ export function createReadAloudController(
         currentAudio = null
         cancelAudio = null
         retryAudio = null
+        pauseAudio = null
         needsAudioGesture.value = false
       }
       const finish = (failure?: Error, releaseNow = true) => {
@@ -656,7 +681,7 @@ export function createReadAloudController(
 
       cancelAudio = () => {
         if (settled) return
-        const releaseAfterPause = playSettled
+        const releaseAfterPause = pendingPlays === 0
         if (!releaseAfterPause) releaseAfterPlaySettles = true
         finish(new ReadAloudCancelledError(), false)
         created.audio.pause()
@@ -684,35 +709,43 @@ export function createReadAloudController(
         finish(failure instanceof Error ? failure : new Error('Generated audio could not be played'))
       }
       const attemptPlay = () => {
+        const thisAttempt = ++attempt
         playing.value = false
         preparing.value = true
         let playPromise: Promise<void>
         try {
-          playSettled = false
           playPromise = created.audio.play()
         } catch (failure) {
-          playSettled = true
           playbackFailed(failure)
           return
         }
+        pendingPlays += 1
+        const playFinished = () => {
+          pendingPlays -= 1
+          if (releaseAfterPlaySettles && pendingPlays === 0) release()
+          return !settled && thisAttempt === attempt && !paused.value
+        }
         void playPromise.then(
           () => {
-            playSettled = true
-            if (releaseAfterPlaySettles) release()
-            if (settled) return
+            if (!playFinished()) return
             preparing.value = false
             playing.value = true
             needsAudioGesture.value = false
           },
           (failure) => {
-            playSettled = true
-            if (releaseAfterPlaySettles) release()
-            playbackFailed(failure)
+            if (playFinished()) playbackFailed(failure)
           }
         )
       }
       retryAudio = attemptPlay
-      attemptPlay()
+      pauseAudio = () => {
+        // pause() can reject an unresolved play() promise. Its outcome must
+        // not trigger fallback or change the state of a later resume attempt.
+        attempt += 1
+        created.audio.pause()
+        preparing.value = false
+      }
+      if (!paused.value) attemptPlay()
     })
   }
 
@@ -799,6 +832,10 @@ export function createReadAloudController(
         await playVerse(verses[index]!, index, token, playToken)
         if (!isCurrentRun(token, playToken)) return
         playedChunks.add(index)
+        // An end event can race a pause click. Never advance while paused.
+        while (paused.value && isCurrentRun(token, playToken)) {
+          await new Promise<void>(resolve => { releasePause = resolve })
+        }
       }
       if (!isCurrentRun(token, playToken)) return
       playing.value = false
@@ -809,6 +846,7 @@ export function createReadAloudController(
     } catch (failure) {
       if (!isCurrentRun(token, playToken) || failure instanceof ReadAloudCancelledError) return
       playing.value = false
+      paused.value = false
       error.value = (failure as Error).message
       currentProvider.value = null
     }
@@ -912,22 +950,25 @@ export function createReadAloudController(
       start()
       return
     }
-    if (preparing.value) return
-    if (playing.value) {
-      if (currentProvider.value === 'browser') {
+    if (!paused.value) {
+      paused.value = true
+      playing.value = false
+      if (currentProvider.value === 'browser' && settleBrowser) {
         clearBrowserTimer()
         environment.synthesis?.pause()
       } else {
-        currentAudio?.pause()
+        pauseAudio?.()
       }
-      playing.value = false
       return
     }
-    if (currentProvider.value === 'browser' && environment.synthesis?.paused) {
-      environment.synthesis.resume()
-      armBrowserWatchdog?.()
-      playing.value = true
-    } else if (currentAudio) {
+    paused.value = false
+    if (releasePause) {
+      const release = releasePause
+      releasePause = null
+      release()
+    } else if (currentProvider.value === 'browser') {
+      resumeBrowser?.()
+    } else {
       retryAudio?.()
     }
   }
@@ -974,6 +1015,7 @@ export function createReadAloudController(
     supported: supported as ComputedRef<boolean>,
     active,
     playing,
+    paused,
     preparing,
     needsAudioGesture,
     preparedCount,

@@ -185,7 +185,7 @@ describe('read-aloud controller', () => {
     expect(audios).toHaveLength(1)
   })
 
-  it('shows remote preparation and ignores pause until audio is ready', async () => {
+  it('queues a pause during remote preparation and holds ready audio until resume', async () => {
     let resolveFetch!: (blob: Blob) => void
     const { result, audios } = environment()
     result.fetchAudio = vi.fn(() => new Promise<Blob>((resolve) => {
@@ -203,11 +203,159 @@ describe('read-aloud controller', () => {
     controller.togglePlayback()
     expect(controller.playing.value).toBe(false)
 
+    expect(controller.paused.value).toBe(true)
     resolveFetch(new Blob(['audio'], { type: 'audio/mpeg' }))
+    await vi.waitFor(() => expect(controller.preparationProgress.value).toBe(100))
+    await vi.waitFor(() => expect(controller.preparing.value).toBe(false))
+    expect(audios[0].play).not.toHaveBeenCalled()
+    expect(controller.currentVerse.value).toBe(1)
+    expect(controller.completed.value).toBe(false)
+    controller.togglePlayback()
     await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledTimes(1))
-    expect(controller.preparing.value).toBe(false)
+    expect(controller.playing.value).toBe(true)
+    expect(controller.paused.value).toBe(false)
     audios[0].onended?.()
     await vi.waitFor(() => expect(controller.completed.value).toBe(true))
+  })
+
+  it('holds the next verse when paused during inter-verse synthesis', async () => {
+    const { result, audios, fetchAudio } = environment()
+    let resolveNext!: (blob: Blob) => void
+    fetchAudio.mockImplementation((_tier, text) => text === 'two'
+      ? new Promise<Blob>(resolve => { resolveNext = resolve })
+      : Promise.resolve(new Blob(['audio'])))
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+      startVerse: () => null, config: () => config(['local'])
+    }, result)
+    try {
+      controller.start()
+      await vi.waitFor(() => expect(controller.playing.value).toBe(true))
+      audios[0].onended?.()
+      await vi.waitFor(() => expect(controller.preparing.value).toBe(true))
+      controller.togglePlayback()
+      resolveNext(new Blob(['audio']))
+      await vi.waitFor(() => expect(controller.preparing.value).toBe(false))
+      expect(audios[0].play).toHaveBeenCalledOnce()
+      expect(controller.currentVerse.value).toBe(2)
+      expect(controller.paused.value).toBe(true)
+      controller.togglePlayback()
+      await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledTimes(2))
+      expect(controller.currentVerse.value).toBe(2)
+      audios[0].onended?.()
+      await vi.waitFor(() => expect(controller.completed.value).toBe(true))
+    } finally { controller.stop() }
+  })
+
+  it.each(['resolve', 'reject'] as const)('ignores a stale pending play %s after pause and resume', async (outcome) => {
+    const { result, audios, fetchAudio } = environment()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }],
+      startVerse: () => null, config: () => config(['local', 'cloud'])
+    }, result)
+    try {
+      controller.start()
+      let resolvePlay!: () => void
+      let rejectPlay!: (error: Error) => void
+      audios[0].play.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+        resolvePlay = resolve
+        rejectPlay = reject
+      }))
+      await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledOnce())
+      controller.togglePlayback()
+      expect(audios[0].pause).toHaveBeenCalledOnce()
+      expect(controller.paused.value).toBe(true)
+      expect(controller.playing.value).toBe(false)
+      controller.togglePlayback()
+      await vi.waitFor(() => expect(controller.playing.value).toBe(true))
+      if (outcome === 'resolve') resolvePlay()
+      else rejectPlay(new DOMException('Playback interrupted', 'AbortError'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(controller.playing.value).toBe(true)
+      expect(controller.currentProvider.value).toBe('local')
+      expect(fetchAudio).toHaveBeenCalledOnce()
+      expect(controller.error.value).toBeNull()
+      expect(audios[0].play).toHaveBeenCalledTimes(2)
+    } finally { controller.stop() }
+  })
+
+  it('pauses browser speech before start and preserves the same utterance on resume', async () => {
+    const { result, utterances, synthesis } = environment()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+      startVerse: () => null, config: () => config(['browser'])
+    }, result)
+    try {
+      controller.start()
+      controller.togglePlayback()
+      expect(synthesis.paused).toBe(true)
+      expect(controller.paused.value).toBe(true)
+      utterances[0].onstart?.()
+      expect(controller.playing.value).toBe(false)
+      expect(controller.currentVerse.value).toBe(1)
+      expect(utterances).toHaveLength(1)
+      controller.togglePlayback()
+      expect(synthesis.paused).toBe(false)
+      expect(controller.playing.value).toBe(true)
+      controller.togglePlayback()
+      expect(synthesis.paused).toBe(true)
+      expect(controller.playing.value).toBe(false)
+      controller.togglePlayback()
+      expect(synthesis.paused).toBe(false)
+      expect(controller.playing.value).toBe(true)
+      utterances[0].onend?.()
+      await vi.waitFor(() => expect(utterances).toHaveLength(2))
+      expect(controller.currentVerse.value).toBe(2)
+    } finally { controller.stop() }
+  })
+
+  it('does not advance when an end event races a pause, and cancels that wait on close', async () => {
+    const { result, audios } = environment()
+    const complete = vi.fn()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+      startVerse: () => null, config: () => config(['local']), onComplete: complete
+    }, result)
+    try {
+      controller.start()
+      await vi.waitFor(() => expect(controller.playing.value).toBe(true))
+      controller.togglePlayback()
+      audios[0].onended?.()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(controller.currentVerse.value).toBe(1)
+      expect(audios[0].play).toHaveBeenCalledOnce()
+      controller.togglePlayback()
+      await vi.waitFor(() => expect(audios[0].play).toHaveBeenCalledTimes(2))
+      controller.togglePlayback()
+      audios[0].onended?.()
+      await Promise.resolve()
+      controller.stop()
+      await Promise.resolve()
+      expect(controller.paused.value).toBe(false)
+      expect(controller.active.value).toBe(false)
+      expect(complete).not.toHaveBeenCalled()
+    } finally { controller.stop() }
+  })
+
+  it('resumes before browser speech starts without reporting it as playing early', () => {
+    const { result, utterances, synthesis } = environment()
+    const controller = createReadAloudController({
+      verses: () => [{ n: 1, text: 'one' }],
+      startVerse: () => null, config: () => config(['browser'])
+    }, result)
+    try {
+      controller.start()
+      controller.togglePlayback()
+      controller.togglePlayback()
+      expect(synthesis.paused).toBe(false)
+      expect(controller.preparing.value).toBe(true)
+      expect(controller.playing.value).toBe(false)
+      utterances[0].onstart?.()
+      expect(controller.playing.value).toBe(true)
+      expect(controller.preparing.value).toBe(false)
+    } finally { controller.stop() }
   })
 
   it('defers URL release when restarting during a pending play attempt', async () => {
