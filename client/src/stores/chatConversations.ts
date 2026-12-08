@@ -151,7 +151,8 @@ export const useChatConversations = defineStore('chatConversations', {
       passage: ConversationMessageInput['passage'],
       preferences: ConversationMessageInput['preferences']
     ): Promise<void> {
-      const content = this.draft.trim()
+      const draft = this.draft
+      const content = draft.trim()
       if (!content || this.sending || this.loading || !passage.content) return
       const activeGeneration = generation
       const controller = new AbortController()
@@ -162,7 +163,7 @@ export const useChatConversations = defineStore('chatConversations', {
         const conversation = await this.ensureConversation(controller.signal)
         if (activeGeneration !== generation) return
         controller.signal.throwIfAborted()
-        this.draft = ''
+        if (this.draft === draft) this.draft = ''
         await this.runStream(
           (handlers, signal) => api.streamConversationMessage(
             conversation.id,
@@ -170,7 +171,7 @@ export const useChatConversations = defineStore('chatConversations', {
             handlers,
             signal
           ),
-          content
+          { draft, passage }
         )
       } catch (error) {
         if (activeGeneration !== generation) return
@@ -245,13 +246,16 @@ export const useChatConversations = defineStore('chatConversations', {
 
     async runStream(
       request: (handlers: ConversationStreamHandlers, signal: AbortSignal) => Promise<void>,
-      restoreDraft = ''
+      submission?: { draft: string; passage: ConversationMessageInput['passage'] }
     ): Promise<void> {
       const activeGeneration = generation
       this.sending = true
       this.error = null
       const controller = new AbortController()
       activeAbort = controller
+      const conversationId = this.current?.id
+      const previousMessages = new Set(this.current?.messages.map(message => message.id) ?? [])
+      const ownsConversation = () => activeGeneration === generation && !!conversationId && this.current?.id === conversationId
       let accepted = false
       let terminalFailure = false
       let assistantId: string | null = null
@@ -285,18 +289,54 @@ export const useChatConversations = defineStore('chatConversations', {
       }
       try {
         await request(handlers, controller.signal)
+        controller.signal.throwIfAborted()
       } catch (error) {
         if (activeGeneration !== generation) return
-        if ((error as Error).name === 'AbortError') {
-          const streaming = [...(this.current?.messages ?? [])].reverse()
-            .find((item) => item.status === 'streaming')
-          if (streaming) {
-            streaming.status = 'interrupted'
-            streaming.error = 'Response interrupted'
+        if (controller.signal.aborted || (error as Error).name === 'AbortError') {
+          if (!accepted && submission && conversationId && ownsConversation()) {
+            // Stop may race the server's persisted turn and its accepted event.
+            // Make the question recoverable immediately, but keep sending locked
+            // until the authoritative transcript can distinguish those cases.
+            const unverifiable = 'Could not verify whether the question was saved. Check the conversation before sending it again.'
+            const restored = !this.draft
+            if (restored) this.draft = submission.draft
+            try {
+              const recovered = await api.chatConversation(conversationId)
+              if (!ownsConversation()) return
+              if (recovered.id !== conversationId) {
+                this.error = unverifiable
+                return
+              }
+              const persisted = recovered.messages.find(message => !previousMessages.has(message.id) &&
+                message.role === 'user' && message.content === submission.draft.trim() &&
+                message.passage?.reference === submission.passage.reference.trim() && message.passage.module === submission.passage.module.trim())
+              if (persisted) {
+                for (const message of recovered.messages) {
+                  if (message.role === 'assistant' && message.replyToMessageId === persisted.id && message.status === 'streaming') {
+                    message.status = 'interrupted'
+                    message.error = 'Response interrupted'
+                  }
+                }
+                // The question is already in the transcript. Never automatically
+                // resend it or leave a duplicate composer draft behind.
+                if (restored && this.draft === submission.draft) this.draft = ''
+              }
+              this.current = recovered
+              this.upsertSummary(recovered)
+            } catch {
+              if (ownsConversation()) this.error = unverifiable
+            }
+          } else {
+            const streaming = [...(this.current?.messages ?? [])].reverse()
+              .find((item) => item.status === 'streaming')
+            if (streaming) {
+              streaming.status = 'interrupted'
+              streaming.error = 'Response interrupted'
+            }
           }
         } else if (!accepted) {
           this.error = (error as Error).message
-          if (restoreDraft) this.draft = restoreDraft
+          if (submission && !this.draft) this.draft = submission.draft
         } else if (!terminalFailure && !this.error) {
           this.error = (error as Error).message
           const conversationId = this.current?.id
