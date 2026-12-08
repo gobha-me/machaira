@@ -875,6 +875,60 @@ describe('hash navigation and passage URLs', () => {
     expect(app.findAll('.rail-btn').some((button) => button.text() === 'Plan')).toBe(false)
   })
 
+  it.each(['read', 'plan'] as const)('preserves the last passage when a scheduled reading fails from %s', async (screen) => {
+    const john = { code: 'John', name: 'John', section: 'nt' as const, chapters: 21 }
+    const genesis = { code: 'Gen', name: 'Genesis', section: 'ot' as const, chapters: 50 }
+    vi.mocked(api.books).mockResolvedValue([john])
+    vi.mocked(api.chapter).mockResolvedValue({ ...passage(1), book: 'John', bookName: 'John' })
+    const app = await startApp('/read/WEB/John/1')
+    const reader = useReader()
+    const plan = useReadingPlan()
+    vi.spyOn(plan, 'persist').mockImplementation(() => {})
+    plan.enabled = true
+    await flushPromises()
+    if (screen === 'plan') await navigate(app, 'Plan')
+    else await app.get('[aria-controls="passage-tools"]').trigger('click')
+
+    const cursorKey = 'sword.reader.pos.v2:reader'
+    const priorCursor = localStorage.getItem(cursorKey)
+    expect(JSON.parse(priorCursor!).book).toBe('John')
+    const openToday = () => app.get(screen === 'read' ? '.plan-open' : '.today-open').trigger('click')
+    const expectRetained = () => {
+      expect(reader.loadedPassage?.book).toBe('John')
+      expect(reader.chapter).toBe(1)
+      expect(localStorage.getItem(cursorKey)).toBe(priorCursor)
+      expect(app.get('.scheduled-error').text()).toContain('Genesis 1')
+      expect(app.get('.scheduled-error').text()).toContain('WEB')
+      expect(app.get('.scheduled-error button').text()).toContain('translation')
+      if (screen === 'read') expect(app.get('.read h1').text()).toBe('John 1')
+      else expect(router.currentRoute.value.name).toBe('plan')
+    }
+    vi.mocked(api.chapter).mockClear()
+    await openToday()
+    await flushPromises()
+    expect(api.chapter).not.toHaveBeenCalled()
+    expectRetained()
+
+    reader.books = [john, genesis]
+    vi.mocked(api.chapter).mockRejectedValueOnce(new Error('chapter could not be fetched'))
+    if (screen === 'plan') await app.get('[aria-label="Open Genesis 1"]').trigger('click')
+    else await openToday()
+    await flushPromises()
+    expect(api.chapter).toHaveBeenCalledExactlyOnceWith('WEB', 'Gen', 1)
+    expectRetained()
+
+    plan.markChapterRead('Gen', 1)
+    vi.mocked(api.chapter).mockResolvedValueOnce(passage(2))
+    await openToday()
+    await flushPromises()
+    expect(api.chapter).toHaveBeenLastCalledWith('WEB', 'Gen', 2)
+    expect(reader.loadedPassage?.book).toBe('Gen')
+    expect(reader.loadedPassage?.chapter).toBe(2)
+    expect(JSON.parse(localStorage.getItem(cursorKey)!)).toMatchObject({ book: 'Gen', chapter: 2 })
+    expect(router.currentRoute.value.name).toBe('read')
+    expect(app.find('.scheduled-error').exists()).toBe(false)
+  })
+
   it.each([
     '/unknown', '/read/WEB', '/read/WEB/Gen', '/read/WEB/Gen/0', '/read/WEB/Gen/-1',
     '/read/WEB/Gen/1.5', '/read/WEB/Gen/1e2', '/read/WEB/Gen/9007199254740992',

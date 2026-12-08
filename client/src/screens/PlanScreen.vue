@@ -3,11 +3,13 @@ import { computed } from 'vue'
 import { useReadingPlan } from '../stores/readingPlan'
 import { useReader } from '../stores/reader'
 import { useUi } from '../stores/ui'
+import { useScheduledReading } from '../composables/useScheduledReading'
 import { bookName, daySlice, PLAN_DAYS, rangeLabel } from '../services/plan'
 
 const plan = useReadingPlan()
 const reader = useReader()
 const ui = useUi()
+const { requested: scheduledReading, error: scheduledError, open: openScheduled } = useScheduledReading()
 
 const days = computed(() =>
   Array.from({ length: PLAN_DAYS }, (_, i) => ({
@@ -20,23 +22,22 @@ const days = computed(() =>
   }))
 )
 
-function openReading(book: string, chapter: number) {
+async function openReading(book: string, chapter: number) {
   if (!reader.moduleName) {
     ui.go('library')
     return
   }
-  void reader.openRef(reader.moduleName, book, chapter)
-  ui.go('read')
+  if (await openScheduled({ book, chapter }) && ui.screen === 'plan') ui.go('read')
 }
 
-function openToday() {
+async function openToday() {
   const first = plan.firstUnreadToday
-  if (first) openReading(first.book, first.chapter)
+  if (first) await openReading(first.book, first.chapter)
 }
 
-function openDay(index: number) {
+async function openDay(index: number) {
   const first = daySlice(index)[0]
-  if (first) openReading(first.book, first.chapter)
+  if (first) await openReading(first.book, first.chapter)
 }
 
 function reset() {
@@ -152,6 +153,7 @@ function turnOff() {
             <button
               type="button"
               class="open hover-accent-text"
+              :disabled="!!scheduledReading || reader.loadingChapter"
               :aria-label="`Open ${bookName(r.book)} ${r.chapter}`"
               @click="openReading(r.book, r.chapter)"
             >
@@ -161,6 +163,7 @@ function turnOff() {
           <div class="today-foot">
             <button
               class="today-open"
+              :disabled="!!scheduledReading || reader.loadingChapter"
               @click="openToday"
             >
               Open today's reading
@@ -172,6 +175,20 @@ function turnOff() {
               Mark day as read
             </button>
           </div>
+        </div>
+        <div
+          v-if="scheduledError"
+          class="scheduled-error"
+        >
+          <p role="alert">
+            {{ scheduledError }}
+          </p>
+          <button
+            class="today-open"
+            @click="ui.go('read')"
+          >
+            Return to Read to choose translation
+          </button>
         </div>
 
         <!-- Overview grid -->
@@ -185,6 +202,7 @@ function turnOff() {
             class="cell"
             :class="{ complete: d.complete, today: d.isToday, past: d.isPast && !d.complete }"
             :title="`Day ${d.day} · ${d.label}`"
+            :disabled="!!scheduledReading || reader.loadingChapter"
             @click="openDay(d.index)"
           />
         </div>
@@ -391,6 +409,18 @@ h1 {
   gap: 10px;
   padding: 14px 18px;
 }
+.scheduled-error {
+  margin: 12px 0;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.scheduled-error p { margin: 0 0 8px; }
+.today-open:disabled, .open:disabled, .cell:disabled { opacity: 0.5; cursor: not-allowed; }
 .today-open {
   background: var(--accent);
   color: var(--on-accent);
