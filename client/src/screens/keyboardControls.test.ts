@@ -60,6 +60,7 @@ describe('screen keyboard controls', () => {
 
   it('keeps opening a plan chapter separate from marking it read, including when no module is installed', async () => {
     const plan = useReadingPlan()
+    plan.loaded = true
     plan.enabled = true
     const persist = vi.spyOn(plan, 'persist').mockImplementation(() => {})
     const open = vi.spyOn(useReader(), 'openRef').mockRejectedValue(new Error('Must not open without a module'))

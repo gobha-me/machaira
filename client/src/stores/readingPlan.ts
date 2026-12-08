@@ -13,6 +13,7 @@ import {
 
 const DAY_MS = 86_400_000
 const clocks = new WeakMap<object, () => void>()
+const loads = new WeakMap<object, Promise<void>>()
 
 export function localCalendarDay(ms: number): number {
   const date = new Date(ms)
@@ -31,6 +32,8 @@ interface ReadingPlanState {
   startDate: number | null
   completed: Set<string>
   loaded: boolean
+  loading: boolean
+  loadError: string | null
 }
 
 export interface ReadingRow extends Reading {
@@ -43,7 +46,9 @@ export const useReadingPlan = defineStore('readingPlan', {
     enabled: false,
     startDate: null,
     completed: new Set(),
-    loaded: false
+    loaded: false,
+    loading: false,
+    loadError: null
   }),
   getters: {
     // Days since the plan began (0-based), clamped to the 365-day window.
@@ -144,15 +149,31 @@ export const useReadingPlan = defineStore('readingPlan', {
     async load(): Promise<void> {
       this.refreshCalendar()
       if (this.loaded) return
-      const rec = await readingPlanDb.get()
-      if (rec) {
-        this.enabled = rec.enabled
-        this.startDate = rec.startDate
-        this.completed = new Set(rec.completed.filter(isPlanChapterKey))
-      }
-      this.loaded = true
+      const pending = loads.get(this)
+      if (pending) return pending
+      this.loading = true
+      const request = (async () => {
+        try {
+          const rec = await readingPlanDb.get()
+          if (rec) {
+            const completed = new Set(rec.completed.filter(isPlanChapterKey))
+            this.$patch({ enabled: rec.enabled, startDate: rec.startDate, completed })
+          }
+          this.loadError = null
+          this.loaded = true
+        } catch (error) {
+          this.loadError = error instanceof Error && error.message.trim() ? error.message : 'Could not load this feature.'
+          throw error
+        } finally {
+          this.loading = false
+          loads.delete(this)
+        }
+      })()
+      loads.set(this, request)
+      return request
     },
     persist(): void {
+      if (!this.loaded) return
       void readingPlanDb.save({
         id: 'plan',
         enabled: this.enabled,
@@ -161,6 +182,7 @@ export const useReadingPlan = defineStore('readingPlan', {
       })
     },
     setEnabled(v: boolean): void {
+      if (!this.loaded) return
       this.enabled = v
       if (v && this.startDate == null) this.startDate = midnight(Date.now())
       this.persist()
@@ -169,6 +191,7 @@ export const useReadingPlan = defineStore('readingPlan', {
       this.setEnabled(!this.enabled)
     },
     markChapterRead(book: string, chapter: number): void {
+      if (!this.loaded) return
       const key = chapterKey(book, chapter)
       if (!isPlanChapterKey(key)) return
       if (this.completed.has(key)) return
@@ -178,6 +201,7 @@ export const useReadingPlan = defineStore('readingPlan', {
       this.persist()
     },
     unmarkChapterRead(book: string, chapter: number): void {
+      if (!this.loaded) return
       const key = chapterKey(book, chapter)
       if (!this.completed.has(key)) return
       const next = new Set(this.completed)
@@ -190,12 +214,14 @@ export const useReadingPlan = defineStore('readingPlan', {
       else this.markChapterRead(book, chapter)
     },
     markDayRead(day: number): void {
+      if (!this.loaded) return
       const next = new Set(this.completed)
       for (const r of daySlice(day)) next.add(chapterKey(r.book, r.chapter))
       this.completed = next
       this.persist()
     },
     unmarkDayRead(day: number): void {
+      if (!this.loaded) return
       const next = new Set(this.completed)
       for (const r of daySlice(day)) next.delete(chapterKey(r.book, r.chapter))
       this.completed = next
@@ -206,6 +232,7 @@ export const useReadingPlan = defineStore('readingPlan', {
       else this.markDayRead(day)
     },
     reset(): void {
+      if (!this.loaded) return
       this.completed = new Set()
       this.startDate = this.enabled ? midnight(Date.now()) : null
       this.persist()

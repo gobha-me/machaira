@@ -1900,16 +1900,24 @@ async function cancelSemanticIndex(): Promise<void> {
             <div class="row-sub">
               Read Genesis to Revelation over 365 days — adds a Plan tab and a card in Read
             </div>
+            <div
+              v-if="!readingPlan.loaded"
+              class="row-sub"
+              role="status"
+            >
+              {{ readingPlan.loading || !readingPlan.loadError ? 'Restoring reading plan…' : 'Reading plan unavailable. Retry using the warning above.' }}
+            </div>
           </div>
           <div class="spacer" />
           <Toggle
             label="Bible in a year"
             :model-value="readingPlan.enabled"
+            :disabled="!readingPlan.loaded"
             @update:model-value="readingPlan.toggle()"
           />
         </div>
         <div
-          v-if="readingPlan.enabled"
+          v-if="readingPlan.loaded && readingPlan.enabled"
           class="row"
         >
           <div class="row-text">
