@@ -168,4 +168,25 @@ describe('SWORD ZIP uploads', () => {
       assert.ok((await installedModules()).some((module) => module.name === name && module.installed))
     })
   }
+
+  it('checks the real installed catalog before uninstalling, and reports an absent module', async () => {
+    const before = await installationState()
+    assert.ok(before.modules.some(module => module.name === '2BabDict' && module.installed))
+    const missing = await app.inject({
+      method: 'DELETE', url: '/api/sources/MissingFixtureModule', headers: { cookie }
+    })
+    assert.equal(missing.statusCode, 404)
+    assert.deepEqual(missing.json(), { error: 'Module is not installed' })
+    assert.deepEqual(await installationState(), before)
+
+    const remove = () => app.inject({ method: 'DELETE', url: '/api/sources/2BabDict', headers: { cookie } })
+    const removed = await remove()
+    assert.equal(removed.statusCode, 200, removed.body)
+    assert.deepEqual(removed.json(), { ok: true })
+    assert.equal((await installedModules()).some(module => module.name === '2BabDict'), false)
+    const repeated = await remove()
+    assert.equal(repeated.statusCode, 404)
+    assert.deepEqual(repeated.json(), { error: 'Module is not installed' })
+  })
+
 })

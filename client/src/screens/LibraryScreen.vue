@@ -50,9 +50,14 @@ async function uninstall(name: string): Promise<void> {
     await library.uninstall(name)
     if (selected.value?.name === name) selected.value = null
   } catch (error) {
-    const message = error instanceof ApiError && error.status === 403
+    const status = error instanceof ApiError ? error.status : null
+    const message = status === 403
       ? 'Only an administrator can remove translations.'
-      : `Remove failed for ${name}: ${(error as Error).message}`
+      : status === 404
+        ? 'This translation is no longer installed.'
+        : status === 500
+          ? 'Could not remove this translation. Please try again.'
+          : `Remove failed for ${name}: ${(error as Error).message}`
     if (selected.value?.name === name) removeError.value = message
     else if (!fromDetails) library.error = message
   }

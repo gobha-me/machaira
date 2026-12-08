@@ -66,8 +66,13 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     if (!validSwordModuleName(moduleName) || moduleName === '.' || moduleName === '..') {
       return reply.code(400).send({ error: 'Invalid module' })
     }
-    await uninstallModule(moduleName)
-    return { ok: true }
+    try {
+      if (!await uninstallModule(moduleName)) return reply.code(404).send({ error: 'Module is not installed' })
+      return { ok: true }
+    } catch (error) {
+      req.log.error({ err: error }, 'Module uninstall failed')
+      return reply.code(500).send({ error: 'Could not remove module' })
+    }
   })
 
   const streamInstall = async (repository: string, moduleName: string, reply: FastifyReply) => {
