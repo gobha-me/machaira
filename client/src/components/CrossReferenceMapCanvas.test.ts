@@ -85,6 +85,27 @@ describe('map pointer interactions and recovery', () => {
     expect(wrapper.emitted('open')).toHaveLength(1)
   })
 
+  it('disables opening arcs and verse nodes without blocking canonical drill-down', async () => {
+    await render()
+    const verse = { id: 'Rev.14.7', book: 'Rev', chapter: 14, verse: 7, label: 'Revelation 14:7' }
+    const mixed = { ...payload, nodes: [payload.nodes[0]!, verse], edges: [{ ...payload.edges[0]!, target: verse.id }] }
+    await wrapper.setProps({ payload: mixed, canOpen: false })
+    await draw()
+    const arc = mapArcs(mixed, 800, 300)[0]!
+    const x = (arc.x1 + arc.x2) / 2, y = arc.y - arc.rise
+    await pointer('pointerdown', x, y)
+    await pointer('pointerup', x, y)
+    expect(wrapper.emitted('open')).toBeUndefined()
+    const node = wrapper.get<HTMLButtonElement>('[data-node="Rev.14.7"]')
+    expect(node.element.disabled).toBe(true)
+    await node.trigger('click')
+    expect(wrapper.emitted('select')).toBeUndefined()
+    const drill = wrapper.get<HTMLButtonElement>('[data-node="Gen"]')
+    expect(drill.element.disabled).toBe(false)
+    await drill.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([[payload.nodes[0]]])
+  })
+
   it('never opens a passage or selects an axis label after dragging, even if dragged back to the start', async () => {
     await render()
     await wrapper.get('[aria-label="Zoom in"]').trigger('click')

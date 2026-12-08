@@ -60,6 +60,111 @@ describe('cross-reference map failure paths and keyboard alternative', () => {
     expect(button('Revelation 14:7').disabled).toBe(true)
   })
 
+  it('keeps an explicit installed choice and falls back when that choice is removed', async () => {
+    const { wrapper } = await render()
+    const library = useLibrary()
+    const kjv = { ...pathologicalModule, name: 'KJV', installed: true }
+    const web = { ...kjv, name: 'WEB' }, geneva = { ...kjv, name: 'Geneva1599' }
+    library.modules = [kjv, web, geneva]
+    await flushPromises()
+    const picker = wrapper.get<HTMLSelectElement>('#map-translation')
+    await picker.setValue('WEB')
+    library.modules = [web, geneva]
+    await flushPromises()
+    expect(picker.element.value).toBe('WEB')
+    library.modules = [geneva]
+    await flushPromises()
+    expect(picker.element.value).toBe('Geneva1599')
+    const resolve = vi.spyOn(api, 'resolveMapReference').mockResolvedValue({ target: null })
+    button('Show accessible list').click()
+    await flushPromises()
+    button('Revelation 14:7').click()
+    await flushPromises()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('Geneva1599', 'Rev.14.7')
+  })
+
+  it('releases pending navigation to a removed selection when another Bible is available', async () => {
+    const { wrapper, router } = await render()
+    const library = useLibrary()
+    const web = { ...pathologicalModule, name: 'WEB', installed: true }
+    library.modules.push(web)
+    await flushPromises()
+    let finish!: (value: Awaited<ReturnType<typeof api.resolveMapReference>>) => void
+    const resolve = vi.spyOn(api, 'resolveMapReference').mockReturnValueOnce(new Promise(done => { finish = done })).mockResolvedValueOnce({ target: { book: 'Rev', chapter: 14, verseStart: 7, verseEnd: 7 } })
+    button('Show accessible list').click()
+    await flushPromises()
+    button('Revelation 14:7').click()
+    await flushPromises()
+    library.modules = [web]
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('#map-translation').element.value).toBe('WEB')
+    expect(button('Revelation 14:7').disabled).toBe(false)
+    button('Revelation 14:7').click()
+    await flushPromises()
+    expect(resolve.mock.calls).toEqual([['KJV', 'Rev.14.7'], ['WEB', 'Rev.14.7']])
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Rev/14/7')
+    finish({ target: { book: 'Gen', chapter: 1, verseStart: 1, verseEnd: 1 } })
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Rev/14/7')
+  })
+
+  it('selects the first installed Bible without remounting or requiring a picker gesture', async () => {
+    const { wrapper } = await render(false)
+    button('Show accessible list').click()
+    await flushPromises()
+    expect(button('Revelation 14:7').disabled).toBe(true)
+    useLibrary().modules = [{ ...pathologicalModule, name: 'KJV', installed: true }]
+    await flushPromises()
+    const picker = wrapper.get<HTMLSelectElement>('#map-translation')
+    expect(picker.element.value).toBe('KJV')
+    expect(picker.element.disabled).toBe(false)
+    expect(button('Revelation 14:7').disabled).toBe(false)
+    const resolve = vi.spyOn(api, 'resolveMapReference').mockResolvedValue({ target: null })
+    button('Revelation 14:7').click()
+    await flushPromises()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('KJV', 'Rev.14.7')
+  })
+
+  it('disables list and canvas actions, aborts similarity and ignores pending passage resolution when the last Bible is removed', async () => {
+    useSemanticIndex().status = { state: 'ready', modules: ['KJV'], chunkCount: 3, model: 'local', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null }
+    let finishSimilarity!: (value: Awaited<ReturnType<typeof api.mapSimilarity>>) => void
+    const similarity = vi.spyOn(api, 'mapSimilarity').mockReturnValue(new Promise(resolve => { finishSimilarity = resolve }))
+    const { router, wrapper } = await render()
+    let finish!: (value: Awaited<ReturnType<typeof api.resolveMapReference>>) => void
+    const resolve = vi.spyOn(api, 'resolveMapReference').mockReturnValueOnce(new Promise(done => { finish = done }))
+    button('Show accessible list').click()
+    await flushPromises()
+    button('Revelation 14:7').click()
+    await flushPromises()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('KJV', 'Rev.14.7')
+    useLibrary().modules = []
+    await flushPromises()
+    expect(wrapper.get<HTMLSelectElement>('#map-translation').element.value).toBe('')
+    expect(wrapper.get<HTMLSelectElement>('#map-translation').element.disabled).toBe(true)
+    expect(button('Genesis 1:1').disabled).toBe(true)
+    expect(button('Revelation 14:7').disabled).toBe(true)
+    expect(similarity.mock.calls[0]![2]?.aborted).toBe(true)
+    finishSimilarity({ state: 'ready', distances: [0.5] })
+    finish({ target: { book: 'Rev', chapter: 14, verseStart: 7, verseEnd: 7 } })
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('map')
+    expect(wrapper.get('input[type=checkbox]').attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('.link-list li')).toHaveLength(1)
+    button('Show arc diagram').click()
+    await flushPromises()
+    const canvas = wrapper.getComponent(CrossReferenceMapCanvas)
+    expect(canvas.props('canOpen')).toBe(false)
+    canvas.vm.$emit('open', graph.edges[0])
+    await flushPromises()
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(similarity).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('344,799')
+    // Canonical drill-down remains available independent of a Bible.
+    canvas.vm.$emit('select', graph.nodes[0])
+    await flushPromises()
+    expect(api.crossReferenceMap).toHaveBeenLastCalledWith({ book: 'Gen' }, expect.any(AbortSignal))
+  })
+
   it('reports initial failures, retries, and ignores out-of-order or unmounted responses', async () => {
     vi.mocked(api.crossReferenceMap).mockRejectedValueOnce(new Error('disk offline'))
     const { wrapper } = await render()

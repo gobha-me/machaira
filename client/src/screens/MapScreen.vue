@@ -14,7 +14,16 @@ const library = useLibrary(), reader = useReader(), semantic = useSemanticIndex(
 const payload = shallowRef<CrossReferenceMapPayload | null>(null)
 const overview = shallowRef<CrossReferenceMapPayload | null>(null)
 const book = ref(''), chapter = ref(''), retry = ref(0)
-const moduleName = ref(reader.moduleName || library.installedBibles[0]?.name || '')
+const moduleName = ref('')
+const installedNames = computed(() => library.installedBibles.map(module => module.name))
+const canOpen = computed(() => installedNames.value.includes(moduleName.value))
+// Preserve a deliberate choice while it remains available; reconcile both
+// removal and first installation against the authoritative catalog.
+watch(installedNames, (names) => {
+  if (names.includes(moduleName.value)) return
+  moduleName.value = reader.moduleName && names.includes(reader.moduleName)
+    ? reader.moduleName : reader.effectiveDefaultModule ?? names[0] ?? ''
+}, { immediate: true, flush: 'sync' })
 const list = ref(false), loading = ref(false), error = ref(''), navigationError = ref(''), navigating = ref(false)
 const hovered = shallowRef<CrossReferenceMapEdge | null>(null)
 const page = ref(0), similarity = ref(false), maximum = ref(2), distances = shallowRef<Array<number | null>>([])
@@ -23,7 +32,7 @@ const scope = computed<CrossReferenceMapScope>(() => ({ ...(book.value ? { book:
 const books = computed(() => overview.value?.nodes ?? [])
 const chapters = computed(() => !chapter.value ? payload.value?.nodes.filter((node) => node.book === book.value && node.chapter !== null).map((node) => node.chapter!) ?? [] : chapterOptions.value)
 const chapterOptions = ref<number[]>([])
-const eligible = computed(() => semantic.status?.state === 'ready' && Boolean(moduleName.value) && semantic.status.modules.includes(moduleName.value))
+const eligible = computed(() => semantic.status?.state === 'ready' && canOpen.value && semantic.status.modules.includes(moduleName.value))
 const visibleEdges = computed(() => (payload.value?.edges ?? []).filter((_edge, index) => !similarity.value || (distances.value[index] != null && distances.value[index]! <= maximum.value)))
 const rows = computed(() => visibleEdges.value.slice(page.value * 40, (page.value + 1) * 40))
 const title = computed(() => book.value ? `${bookName(book.value)}${chapter.value ? ` ${chapter.value}` : ''}` : 'All Scripture')
@@ -71,21 +80,21 @@ watch([payload, moduleName, eligible], async (_value, _old, onCleanup) => {
     if (current) { distances.value = result.distances; similarityState.value = result.state }
   } catch { if (current) similarityState.value = 'unavailable' }
   finally { if (current) similarityLoading.value = false }
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 watch([similarity, maximum], () => { page.value = 0; hovered.value = null })
 const similarityAvailable = computed(() => eligible.value && similarityState.value === 'ready' && distances.value.some((distance) => distance !== null))
 
 let navigationGeneration = 0
-watch([moduleName, scope], () => { navigationGeneration++; navigating.value = false; navigationError.value = '' })
+watch([moduleName, scope], () => { navigationGeneration++; navigating.value = false; navigationError.value = '' }, { flush: 'sync' })
 onScopeDispose(() => { navigationGeneration++ })
 async function open(reference: string) {
-  if (!moduleName.value || navigating.value) return
+  if (!canOpen.value || navigating.value) return
   const module = moduleName.value
   const generation = ++navigationGeneration
   navigating.value = true; navigationError.value = ''
   try {
     const result = await api.resolveMapReference(module, reference)
-    if (generation !== navigationGeneration) return
+    if (generation !== navigationGeneration || module !== moduleName.value || !canOpen.value) return
     if (!result.target) { navigationError.value = 'This canonical verse is unavailable in the selected translation. Choose another translation.'; return }
     await router.push(passageRoute({ moduleName: module, ...result.target }))
   } catch { if (generation === navigationGeneration) navigationError.value = 'Could not open this passage. Try again.' }
@@ -227,6 +236,7 @@ async function open(reference: string) {
             :distances="distances"
             :similarity="similarity"
             :maximum="maximum"
+            :can-open="canOpen && !navigating"
             @preview="hovered = $event"
             @open="open($event.sample.target)"
             @select="selectNode"
@@ -239,7 +249,7 @@ async function open(reference: string) {
             class="hover-detail"
             aria-live="polite"
           >
-            {{ hovered ? describe(hovered, !book) : 'Hover an arc to see its connection. Tap or click to open its example target in Read.' }}
+            {{ hovered ? describe(hovered, !book) : canOpen ? 'Hover an arc to see its connection. Tap or click to open its example target in Read.' : 'Hover an arc to see its connection. Install a Bible to open example passages.' }}
           </p>
           <div class="legend">
             <span>{{ similarity ? 'More similar' : 'Genesis' }}</span><span
@@ -259,14 +269,14 @@ async function open(reference: string) {
             >
               <p>{{ labels.get(edge.source) }} → {{ labels.get(edge.target) }} <span>· {{ edge.count.toLocaleString() }} links</span></p>
               <button
-                :disabled="!moduleName || navigating"
+                :disabled="!canOpen || navigating"
                 @click="open(edge.sample.source)"
               >
                 {{ sampleLabel(edge.sample.source) }}
               </button>
               <span aria-hidden="true"> → </span>
               <button
-                :disabled="!moduleName || navigating"
+                :disabled="!canOpen || navigating"
                 @click="open(edge.sample.target)"
               >
                 {{ sampleLabel(edge.sample.target) }}
@@ -306,7 +316,7 @@ async function open(reference: string) {
         {{ navigationError }}
       </p>
       <p
-        v-if="!moduleName"
+        v-if="!canOpen"
         role="status"
       >
         Install a Bible in Library to open passages in Read.
