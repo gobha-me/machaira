@@ -7,12 +7,13 @@ import {
   type SemanticIndexService,
   SemanticStateError
 } from '../semantic.js'
+import { storedFailure } from '../semantic-errors.js'
 
 function inputError(reply: FastifyReply, error: unknown): FastifyReply | null {
   if (error instanceof SemanticRebuildLimitError) return reply.code(429).send({ error: error.message, nextAllowedAt: error.nextAllowedAt })
   if (error instanceof SemanticInputError) return reply.code(400).send({ error: error.message })
   if (error instanceof SemanticStateError) return reply.code(409).send({ error: error.message })
-  if (error instanceof EmbeddingProviderError) return reply.code(502).send({ error: error.message })
+  if (error instanceof EmbeddingProviderError) return reply.code(502).send({ error: storedFailure(error.code, error.message).message })
   return null
 }
 

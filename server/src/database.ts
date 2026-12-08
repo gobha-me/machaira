@@ -2,8 +2,9 @@ import Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { storedFailure } from './semantic-errors.js'
 
-const SCHEMA_VERSION = 16
+const SCHEMA_VERSION = 17
 
 export type MachairaDatabase = Database.Database
 
@@ -400,6 +401,20 @@ export function openDatabase(filename: string): MachairaDatabase {
       db.exec('ALTER TABLE semantic_index_runs ADD COLUMN skipped_too_long_count INTEGER')
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(16, Date.now())
+    })()
+  }
+
+  if (current.version < 17) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE semantic_index_runs ADD COLUMN error_code TEXT')
+      const runs = db.prepare("SELECT id, error FROM semantic_index_runs WHERE status = 'failed'").all() as { id: string; error: string | null }[]
+      const update = db.prepare('UPDATE semantic_index_runs SET error = ?, error_code = ? WHERE id = ?')
+      for (const run of runs) {
+        const failure = storedFailure(null, run.error)
+        update.run(failure.message, failure.code, run.id)
+      }
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(17, Date.now())
     })()
   }
 

@@ -25,6 +25,16 @@ import {
   type SemanticSources
 } from '../src/semantic.ts'
 
+const HTTP_REJECTED = 'Embedding provider rejected the request. Check the provider settings and try again.'
+const HTTP_UNAVAILABLE = 'Embedding provider is unavailable. Try again later.'
+const HTTP_RATE_LIMITED = 'Embedding provider is rate limited. Try again later.'
+const HTTP_CREDENTIALS = 'Embedding provider rejected the credentials. Check the provider settings and try again.'
+
+function expectedHttpFailure(status: number): string {
+  return status === 429 ? HTTP_RATE_LIMITED : status === 401 || status === 403 ? HTTP_CREDENTIALS
+    : status >= 500 ? HTTP_UNAVAILABLE : HTTP_REJECTED
+}
+
 async function listen(handler: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>) {
   const server = createServer((request, response) => {
     void Promise.resolve(handler(request, response)).catch((error: Error) => response.destroy(error))
@@ -565,11 +575,12 @@ describe('semantic index', () => {
       assert.deepEqual(isolated, { state: 'empty', results: [] })
 
       fail = true
-      assert.match((await rebuild(index)).lastError ?? '', /503/)
+      assert.equal((await rebuild(index)).lastError, HTTP_UNAVAILABLE)
       const preserved = await index.status('user-1')
       assert.equal(preserved.state, 'ready')
       assert.equal(preserved.chunkCount, 3)
-      assert.match(preserved.lastError ?? '', /503/)
+      assert.equal(preserved.lastError, HTTP_UNAVAILABLE)
+      assert.deepEqual(db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: 'provider_http_503' }])
     } finally {
       await index.stop()
       db.close()
@@ -794,7 +805,7 @@ describe('semantic index', () => {
         const vectorsBefore = db.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
         failing = true
         requestSizes.length = 0
-        assert.match((await rebuild(index)).lastError ?? '', new RegExp(`${status}.*provider offline`))
+        assert.equal((await rebuild(index)).lastError, expectedHttpFailure(status))
         assert.deepEqual(requestSizes, [4, 4, 4, 4, 4])
         assert.deepEqual(delays, [2000, 8000, 30000])
         assert.deepEqual(db.prepare('SELECT * FROM semantic_active_indexes').all(), activeBefore)
@@ -805,7 +816,8 @@ describe('semantic index', () => {
         const indexStatus = await index.status('user-1')
         assert.equal(indexStatus.state, 'ready')
         assert.equal(indexStatus.chunkCount, 9)
-        assert.match(indexStatus.lastError ?? '', /provider offline/)
+        assert.equal(indexStatus.lastError, expectedHttpFailure(status))
+        assert.deepEqual(db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: `provider_http_${status}` }])
         failing = false
         assert.equal((await index.search('user-1', { query: 'love', modules: ['WEB'] })).length, 9)
         // Advance past the two admitted manual starts; a leaked lock would still reject.
@@ -856,7 +868,8 @@ describe('semantic index', () => {
         const index = new SemanticIndexService(db, providers, generatedSources(8))
         try {
           providers.save('user-1', { kind: 'local', baseUrl: upstream.baseUrl, model: 'tiny', batchSize: 8 })
-          assert.match((await rebuild(index)).lastError ?? '', /unavailable/)
+          assert.equal((await rebuild(index)).lastError, expectedHttpFailure(status))
+          assert.deepEqual(db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: `provider_http_${status}` }])
           assert.deepEqual(requestSizes, [8, 8, 8, 8])
           assert.deepEqual(delays, [expectedDelay, 8000, 30000])
           assert.equal((await index.status('user-1')).state, 'error')
@@ -1106,7 +1119,8 @@ describe('semantic index', () => {
       providers.save('user-1', {
         kind: 'local', baseUrl: upstream.baseUrl, model: 'missing', batchSize: 64
       })
-      assert.match((await rebuild(index)).lastError ?? '', /model is unavailable/)
+      assert.equal((await rebuild(index)).lastError, HTTP_REJECTED)
+      assert.deepEqual(db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: 'provider_http_422' }])
       assert.equal(requests, 1)
     } finally {
       await index.stop()
@@ -1160,7 +1174,7 @@ describe('semantic provider migration', () => {
       const provider = db.prepare(`
         SELECT batch_size FROM embedding_provider_configs WHERE user_id = 'user-1'
       `).get() as { batch_size: number }
-      assert.equal(version.version, 16)
+      assert.equal(version.version, 17)
       assert.equal(provider.batch_size, 32)
     } finally {
       db.close()
@@ -1261,6 +1275,101 @@ async function until(check: () => boolean, message: string) {
   }
   assert.fail(message)
 }
+
+describe('semantic provider error redaction (#349)', () => {
+  it('exposes only fixed error wording and stores a short code on failed rebuilds', async (t) => {
+    const marker = 'fixture-private-provider-diagnostic'
+    let failing = false
+    const f = await jobFixture(t, (inputs, response) => {
+      if (failing) {
+        response.writeHead(422, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ error: marker }))
+      } else sendVectors(response, inputs)
+    })
+    const index = f.service()
+    const app = await f.routes(index)
+    assert.equal((await rebuild(index)).state, 'ready')
+    failing = true
+    const message = HTTP_REJECTED
+    await assert.rejects(requestEmbeddings(f.providers.credentials('user-1'), ['fixture query']), (error: unknown) => {
+      assert.ok(error instanceof EmbeddingProviderError)
+      assert.equal(error.message, message)
+      assert.equal(error.code, 'provider_http_422')
+      assert.equal(JSON.stringify(error).includes(marker), false)
+      return true
+    })
+    const search = await app.inject({
+      method: 'POST', url: '/api/semantic-search', payload: { query: 'love', modules: ['WEB'] }
+    })
+    assert.equal(search.statusCode, 502)
+    assert.deepEqual(search.json(), { error: message })
+    assert.equal(search.body.includes(marker), false)
+
+    assert.equal((await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild' })).statusCode, 202)
+    await waitForTerminal(index)
+    const status = await app.inject('/api/semantic-index')
+    assert.equal(status.statusCode, 200)
+    assert.equal(status.json().index.lastError, message)
+    assert.equal(status.body.includes(marker), false)
+    assert.deepEqual(f.db.prepare("SELECT error, error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [
+      { error: message, error_code: 'provider_http_422' }
+    ])
+    assert.deepEqual(f.log, [{ code: 'provider_http_422', message }])
+    assert.equal(JSON.stringify(f.log).includes(marker), false)
+    assert.equal(status.json().index.state, 'ready', 'preserve the previous working index')
+  })
+
+  it('logs unexpected rebuild failures privately while persisting and returning a fixed diagnostic', async (t) => {
+    const failure = new Error('SQLITE_FULL: simulated disk exhaustion')
+    const f = await jobFixture(t, (inputs, response) => sendVectors(response, inputs), {
+      ...sources,
+      async chapter() { throw failure }
+    })
+    const index = f.service()
+    const app = await f.routes(index)
+    assert.equal((await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild' })).statusCode, 202)
+    await waitForTerminal(index)
+    const status = await app.inject('/api/semantic-index')
+    const message = 'Index rebuild failed. Try again.'
+    assert.equal(status.statusCode, 200)
+    assert.equal(status.json().index.state, 'error')
+    assert.equal(status.json().index.lastError, message)
+    assert.equal(status.body.includes(failure.message), false)
+    assert.deepEqual(f.db.prepare("SELECT error, error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [
+      { error: message, error_code: 'rebuild_failed' }
+    ])
+    assert.equal(f.log.length, 1)
+    assert.equal(f.log[0], failure)
+  })
+
+  it('redacts old provider diagnostics when upgrading the v16 run schema', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'machaira-semantic-errors-'))
+    const filename = join(dir, 'machaira.sqlite')
+    try {
+      const old = openDatabase(filename)
+      seedUser(old)
+      const columns = old.prepare('PRAGMA table_info(semantic_index_runs)').all() as { name: string }[]
+      if (columns.some(column => column.name === 'error_code')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN error_code')
+      old.exec('DELETE FROM schema_migrations WHERE version > 16')
+      const insert = old.prepare(`INSERT INTO semantic_index_runs
+        (id, user_id, provider_signature, module_signature, status, created_at, completed_at, error)
+        VALUES (?, 'user-1', 'provider', 'modules', 'failed', 1, 2, ?)`)
+      insert.run('legacy', 'Embedding provider rejected the request (422): fixture-private-provider-diagnostic')
+      insert.run('cancelled', 'Cancelled. The previous index is still in use.')
+      insert.run('unknown', 'Unexpected fixture-private-provider-diagnostic')
+      old.close()
+
+      const migrated = openDatabase(filename)
+      try {
+        assert.deepEqual(migrated.prepare('SELECT id, error, error_code, completed_at FROM semantic_index_runs ORDER BY id').all(), [
+          { id: 'cancelled', error: 'Cancelled. The previous index is still in use.', error_code: 'cancelled_previous', completed_at: 2 },
+          { id: 'legacy', error: HTTP_REJECTED, error_code: 'provider_http_422', completed_at: 2 },
+          { id: 'unknown', error: 'Index rebuild failed. Try again.', error_code: 'rebuild_failed', completed_at: 2 }
+        ])
+      } finally { migrated.close() }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+})
 
 describe('rebuild input limits (#346)', () => {
   it('counts empty and whitespace-only verses dropped by the real plain chapter reader', async (t) => {
@@ -1371,7 +1480,8 @@ describe('rebuild input limits (#346)', () => {
     const failed = await rebuild(index)
     assert.deepEqual(requests, [[good, rejected], [last]])
     assert.equal(failed.state, 'ready')
-    assert.match(failed.lastError ?? '', /Embedding provider rejected the request \(422\): Requested embedding model is unavailable/)
+    assert.equal(failed.lastError, HTTP_REJECTED)
+    assert.deepEqual(f.db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: 'provider_http_422' }])
     assert.equal(failed.job, null)
     assert.equal(failed.chunkCount, done.chunkCount)
     assert.deepEqual(failed.summary, done.summary)
@@ -1565,7 +1675,8 @@ describe('rebuild input limits (#346)', () => {
       const failed = await rebuild(index)
       assert.deepEqual(requests, [[first, second], [last]])
       assert.equal(failed.state, previous ? 'ready' : 'error')
-      assert.equal(failed.lastError, `Embedding provider rejected the request (422): ${message}`)
+      assert.equal(failed.lastError, HTTP_REJECTED)
+      assert.deepEqual(f.db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: 'provider_http_422' }])
       assert.equal(failed.job, null)
       assert.equal(f.active(), active)
       assert.deepEqual(chunks(), publishedChunks)
@@ -1844,7 +1955,8 @@ describe('durable rebuild regressions', () => {
         assert.equal(status.chunkCount, 2)
       } else {
         assert.equal(status.state, 'error')
-        assert.match(status.lastError ?? '', /provider diagnostic/)
+        assert.equal(status.lastError, expectedHttpFailure(scenario.status))
+        assert.deepEqual(f.db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: `provider_http_${scenario.status}` }])
         assert.ok(status.lastErrorAt)
       }
     })
@@ -2157,7 +2269,8 @@ describe('durable rebuild regressions', () => {
     failing = true
     const failed = await rebuild(index)
     assert.equal(failed.state, 'stale')
-    assert.match(failed.lastError ?? '', /provider diagnostic/)
+    assert.equal(failed.lastError, HTTP_CREDENTIALS)
+    assert.deepEqual(f.db.prepare("SELECT error_code FROM semantic_index_runs WHERE status = 'failed'").all(), [{ error_code: 'provider_http_401' }])
     assert.ok(failed.lastErrorAt! >= failed.updatedAt!)
     f.db.prepare('UPDATE semantic_manual_starts SET started_at = ?').run(Date.now() - 3600001)
     failing = false
@@ -2201,7 +2314,7 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     db.close()
     db = openDatabase(filename)
     index = new SemanticIndexService(db, new EmbeddingProviderService(db, new SecretStore(db, key)), sources)
-    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 16 })
+    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 17 })
     assert.deepEqual(snapshot(), previous)
     assert.equal((await index.status('user-1')).summary, null)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
