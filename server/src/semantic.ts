@@ -40,6 +40,7 @@ interface SemanticIndexSummary {
 }
 
 type RebuildSummary = SemanticIndexSummary & { skippedTooLongCount: number }
+type RestartStatus = 'resumed' | 'provider-changed' | 'modules-changed' | 'checkpoint-invalid'
 
 export interface SemanticIndexStatus {
   state: 'unconfigured' | 'empty' | 'building' | 'ready' | 'stale' | 'error'
@@ -57,6 +58,7 @@ export interface SemanticIndexStatus {
     planned: number
     percent: number
     restarted: boolean
+    restartStatus: RestartStatus | null
     retries: number
     startedAt: number
   } | null
@@ -125,6 +127,8 @@ interface RunRow {
   restarted: number
   retries: number
   trigger: 'manual' | 'restart' | null
+  checkpoint_json: string | null
+  restart_status: RestartStatus | null
 }
 
 export interface SemanticSources {
@@ -273,6 +277,78 @@ interface StagedSource {
 interface StagedChunk extends CorpusChunk {
   source: StagedSource
   input: string
+}
+
+interface BatchCursor { moduleIndex: number; offset: number }
+
+interface RebuildCheckpoint extends BatchCursor {
+  version: 1
+  planSignature: string
+  nextSource: StagedSource | null
+  effectiveBatchSize: number
+  lengthRetryCalls: number
+}
+
+// Hash the staged content and order, not just installed module metadata. A
+// same-version replacement or changed enumeration must not reuse old vectors.
+function stagedPlanSignature(chunks: StagedChunk[][], summary: RebuildSummary): string {
+  const hash = createHash('sha256').update(JSON.stringify(summary))
+  for (const pending of chunks) {
+    hash.update(`\n${pending.length}`)
+    for (const chunk of pending) hash.update('\n' + JSON.stringify(chunk))
+  }
+  return hash.digest('hex')
+}
+
+function normalizeCursor(chunks: StagedChunk[][], moduleIndex: number, offset: number): BatchCursor {
+  while (moduleIndex < chunks.length && offset === chunks[moduleIndex].length) {
+    moduleIndex++
+    offset = 0
+  }
+  return { moduleIndex, offset }
+}
+
+function checkpointAt(chunks: StagedChunk[][], cursor: BatchCursor, planSignature: string,
+  effectiveBatchSize: number, lengthRetryCalls: number): RebuildCheckpoint {
+  const nextSource = chunks[cursor.moduleIndex]?.[cursor.offset]?.source
+  return { version: 1, ...cursor, planSignature, nextSource: nextSource ? { ...nextSource } : null,
+    effectiveBatchSize, lengthRetryCalls }
+}
+
+function nonnegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function validSource(value: unknown): value is StagedSource {
+  if (!value || typeof value !== 'object') return false
+  const source = value as Partial<StagedSource>
+  return nonnegativeInteger(source.indexedParts) && typeof source.split === 'boolean'
+    && typeof source.truncated === 'boolean' && typeof source.skippedTooLong === 'boolean'
+    && typeof source.skippedEmpty === 'boolean'
+}
+
+function readCheckpoint(run: RunRow, chunks: StagedChunk[][], planSignature: string): RebuildCheckpoint | null {
+  if (!run.checkpoint_json) return null
+  let value: unknown
+  try { value = JSON.parse(run.checkpoint_json) } catch { return null }
+  if (!value || typeof value !== 'object') return null
+  const checkpoint = value as Partial<RebuildCheckpoint>
+  const { moduleIndex, offset, nextSource, effectiveBatchSize, lengthRetryCalls } = checkpoint
+  if (checkpoint.version !== 1 || checkpoint.planSignature !== planSignature
+    || !nonnegativeInteger(moduleIndex) || !nonnegativeInteger(offset) || moduleIndex > chunks.length
+    || !nonnegativeInteger(effectiveBatchSize) || effectiveBatchSize < 1 || effectiveBatchSize > MAX_EMBEDDING_BATCH_SIZE
+    || !nonnegativeInteger(lengthRetryCalls) || lengthRetryCalls > MAX_LENGTH_RETRY_CALLS
+    || !nonnegativeInteger(run.chunk_count) || !nonnegativeInteger(run.planned) || run.planned < run.chunk_count
+    || !nonnegativeInteger(run.indexed_source_count) || run.indexed_source_count > run.chunk_count
+    || !nonnegativeInteger(run.skipped_empty_count) || !nonnegativeInteger(run.skipped_too_long_count)
+    || !nonnegativeInteger(run.split_count) || !nonnegativeInteger(run.truncated_count)
+    || (run.chunk_count === 0 ? run.dimension !== null : !nonnegativeInteger(run.dimension) || run.dimension < 1 || run.dimension > MAX_DIMENSION)) return null
+  const pending = chunks[moduleIndex]
+  if (pending ? offset >= pending.length || !validSource(nextSource) || nextSource.indexedParts > run.chunk_count
+    : offset !== 0 || nextSource !== null) return null
+  const remaining = (pending ? pending.length - offset : 0) + chunks.slice(moduleIndex + 1).reduce((count, batch) => count + batch.length, 0)
+  if (run.planned !== run.chunk_count + remaining) return null
+  return checkpoint as RebuildCheckpoint
 }
 
 interface EmbeddedChunk {
@@ -790,15 +866,10 @@ export class SemanticIndexService {
     `).all() as RunRow[]
     for (const run of interrupted) {
       if (this.jobs.has(run.user_id)) continue
-      this.db.transaction(() => {
-        this.cleanupVectors(run.id, run.dimension)
-        this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(run.id)
-        this.db.prepare(`
-          UPDATE semantic_index_runs SET chunk_count = 0, dimension = NULL, planned = 0,
-            retries = 0, restarted = 1, trigger = 'restart', created_at = ?
-          WHERE id = ?
-        `).run(Date.now(), run.id)
-      })()
+      this.db.prepare(`
+        UPDATE semantic_index_runs SET restarted = 1, trigger = 'restart', restart_status = NULL
+        WHERE id = ?
+      `).run(run.id)
       this.launch(run.user_id, run.id)
     }
   }
@@ -870,7 +941,8 @@ export class SemanticIndexService {
       this.cleanupVectors(run.id, run.dimension)
       this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(run.id)
       this.db.prepare(`
-        UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?
+        UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?, checkpoint_json = NULL,
+          indexed_source_count = NULL, skipped_empty_count = 0, skipped_too_long_count = NULL, split_count = 0, truncated_count = 0
         WHERE id = ?
       `).run(Date.now(), SEMANTIC_FAILURE_MESSAGES.orphaned, 'orphaned', run.id)
     })()
@@ -920,6 +992,7 @@ export class SemanticIndexService {
         planned: running.planned,
         percent: running.planned ? Math.floor(running.chunk_count / running.planned * 100) : 0,
         restarted: running.restarted === 1,
+        restartStatus: running.restart_status,
         retries: running.retries,
         startedAt: running.created_at
       } : null
@@ -997,13 +1070,36 @@ export class SemanticIndexService {
     this.jobs.set(userId, { controller, done })
   }
 
+  private saveBatchCheckpoint(runId: string, dimension: number | null, processed: number, planned: number,
+    summary: RebuildSummary, checkpoint: RebuildCheckpoint): void {
+    this.db.prepare(`
+      UPDATE semantic_index_runs SET dimension = ?, chunk_count = ?, planned = ?, indexed_source_count = ?,
+        skipped_empty_count = ?, skipped_too_long_count = ?, split_count = ?, truncated_count = ?, checkpoint_json = ?
+      WHERE id = ?
+    `).run(dimension, processed, planned, summary.indexedSourceCount, summary.skippedEmptyCount,
+      summary.skippedTooLongCount, summary.splitCount, summary.truncatedCount, JSON.stringify(checkpoint), runId)
+  }
+
+  private checkpointCountsMatch(run: RunRow): boolean {
+    const count = this.db.prepare('SELECT count(*) AS n FROM semantic_chunks WHERE run_id = ?').get(run.id) as { n: number }
+    if (count.n !== run.chunk_count) return false
+    if (run.dimension === null) return true
+    const table = vectorTable(run.dimension)
+    if (!this.db.prepare('SELECT 1 FROM sqlite_master WHERE name = ? AND type = ?').get(table, 'table')) return false
+    const vectors = this.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE run_id = ?`).get(run.id) as { n: number }
+    return vectors.n === run.chunk_count
+  }
+
   private async performRebuild(
     userId: string,
     runId: string,
     signal: AbortSignal,
     setup?: { credentials: ReturnType<EmbeddingProviderService['credentials']>; modules: RepoModuleInfo[] }
   ): Promise<void> {
-    let dimension: number | null = null
+    const run = this.db.prepare('SELECT * FROM semantic_index_runs WHERE id = ? AND user_id = ?')
+      .get(runId, userId) as RunRow | undefined
+    if (!run) return
+    let dimension = run.dimension
     let previous: RunRow | null
     try {
       signal.throwIfAborted()
@@ -1011,8 +1107,8 @@ export class SemanticIndexService {
       const credentials = setup?.credentials ?? this.providers.credentials(userId)
       const modules = setup?.modules ?? await this.eligibleModules(userId)
       if (modules.length === 0) throw new SemanticStateError('Install a public-domain corpus or enable an installed module for AI processing first')
-      this.db.prepare('UPDATE semantic_index_runs SET provider_signature = ?, module_signature = ? WHERE id = ?')
-        .run(providerSignature(credentials.config), moduleSignature(modules), runId)
+      const providerSig = providerSignature(credentials.config)
+      const moduleSig = moduleSignature(modules)
 
       // Stage the exact corpus once so the denominator and embedded content agree.
       const chunks: StagedChunk[][] = []
@@ -1049,39 +1145,76 @@ export class SemanticIndexService {
         chunks.push(pending)
       }
       signal.throwIfAborted()
-      this.db.prepare('UPDATE semantic_index_runs SET planned = ? WHERE id = ?').run(planned, runId)
       if (planned === 0) throw new SemanticStateError('Installed modules contained no indexable text')
-
-      const lengthRetries = { calls: 0 }
+      const planSignature = stagedPlanSignature(chunks, summary)
+      let restartStatus: RestartStatus | null = !setup
+        ? run.provider_signature !== providerSig ? 'provider-changed'
+          : run.module_signature !== moduleSig ? 'modules-changed' : 'checkpoint-invalid'
+        : null
+      const checkpoint = restartStatus === 'checkpoint-invalid' && readCheckpoint(run, chunks, planSignature)
+      let cursor = normalizeCursor(chunks, 0, 0)
       let processed = 0
       let effectiveBatchSize = credentials.config.batchSize
+      const lengthRetries = { calls: 0 }
+
+      // A valid checkpoint and its vectors were written in the same SQLite
+      // transaction. Verify the persisted counts before trusting the cursor.
+      if (checkpoint && this.checkpointCountsMatch(run)) {
+        restartStatus = 'resumed'
+        cursor = { moduleIndex: checkpoint.moduleIndex, offset: checkpoint.offset }
+        if (checkpoint.nextSource) Object.assign(chunks[cursor.moduleIndex][cursor.offset].source, checkpoint.nextSource)
+        processed = run.chunk_count
+        planned = run.planned
+        summary.indexedSourceCount = run.indexed_source_count!
+        summary.skippedEmptyCount = run.skipped_empty_count
+        summary.skippedTooLongCount = run.skipped_too_long_count!
+        summary.splitCount = run.split_count
+        summary.truncatedCount = run.truncated_count
+        effectiveBatchSize = Math.min(checkpoint.effectiveBatchSize, credentials.config.batchSize)
+        lengthRetries.calls = checkpoint.lengthRetryCalls
+        this.db.prepare('UPDATE semantic_index_runs SET restart_status = ? WHERE id = ?')
+          .run(restartStatus, runId)
+      } else {
+        // Old, incompatible or damaged checkpoints cannot retain any staged
+        // work. Keep the previous published index and the original manual cap.
+        this.db.transaction(() => {
+          if (!setup) {
+            this.cleanupVectors(runId, dimension)
+            this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(runId)
+            dimension = null
+            this.db.prepare('UPDATE semantic_index_runs SET retries = 0, created_at = ?, restart_status = ? WHERE id = ?')
+              .run(Date.now(), restartStatus, runId)
+          }
+          this.db.prepare('UPDATE semantic_index_runs SET provider_signature = ?, module_signature = ? WHERE id = ?')
+            .run(providerSig, moduleSig, runId)
+          this.saveBatchCheckpoint(runId, dimension, processed, planned, summary,
+            checkpointAt(chunks, cursor, planSignature, effectiveBatchSize, lengthRetries.calls))
+        })()
+      }
       const retry: RetryOptions = {
         backoffMs: this.options.retryBackoffMs ?? REBUILD_BACKOFF_MS,
         onRetry: () => {
           this.db.prepare('UPDATE semantic_index_runs SET retries = retries + 1 WHERE id = ?').run(runId)
         }
       }
-      for (const pending of chunks) {
-        for (let start = 0; start < pending.length;) {
-          signal.throwIfAborted()
-          const batch = pending.slice(start, start + effectiveBatchSize)
-          const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary, lengthRetries)
-          signal.throwIfAborted()
-          if (result.reducedBatchSize !== null) {
-            effectiveBatchSize = Math.min(effectiveBatchSize, result.reducedBatchSize)
-          }
-          const embedded = result.embedded
-          // A provider-side split can add chunks, and a skip can remove them.
-          // Keep the durable denominator equal to the remaining work plus the
-          // actual vectors already inserted.
-          planned += embedded.length - batch.length
+      while (cursor.moduleIndex < chunks.length) {
+        signal.throwIfAborted()
+        const pending = chunks[cursor.moduleIndex]
+        const batch = pending.slice(cursor.offset, cursor.offset + effectiveBatchSize)
+        const result = await requestEmbeddingsAdaptive(credentials, batch, signal, retry, summary, lengthRetries)
+        signal.throwIfAborted()
+        if (result.reducedBatchSize !== null) {
+          effectiveBatchSize = Math.min(effectiveBatchSize, result.reducedBatchSize)
+        }
+        const embedded = result.embedded
+        // A provider-side split can add chunks, and a skip can remove them.
+        planned += embedded.length - batch.length
+        const next = normalizeCursor(chunks, cursor.moduleIndex, cursor.offset + batch.length)
+        this.db.transaction(() => {
           if (embedded.length > 0) {
             const batchDimension = embedded[0].vector.length
-            if (dimension === null) {
-              dimension = batchDimension
-              ensureVectorTable(this.db, dimension)
-              this.db.prepare('UPDATE semantic_index_runs SET dimension = ? WHERE id = ?').run(dimension, runId)
-            } else if (batchDimension !== dimension) {
+            if (dimension === null) dimension = batchDimension
+            else if (batchDimension !== dimension) {
               throw new EmbeddingProviderError(fixedFailure('rebuild_dimension_changed'))
             }
             const table = ensureVectorTable(this.db, dimension)
@@ -1093,32 +1226,26 @@ export class SemanticIndexService {
             const insertVector = this.db.prepare(`
               INSERT INTO ${table} (chunk_id, embedding, run_id, module) VALUES (?, ?, ?, ?)
             `)
-            this.db.transaction(() => {
-              for (const { chunk, vector } of embedded) {
-                // Parts of the same source may span batches or be split again.
-                // Assign contiguous part numbers only to accepted pieces.
-                const part = chunk.source.indexedParts++
-                if (part === 0) summary.indexedSourceCount += 1
-                const inserted = insertChunk.run(
-                  runId, chunk.module, chunk.book, chunk.bookName,
-                  chunk.chapter, chunk.verse, chunk.content, chunk.kind, chunk.locator, part
-                )
-                insertVector.run(
-                  BigInt(inserted.lastInsertRowid),
-                  Buffer.from(new Float32Array(vector).buffer),
-                  runId,
-                  chunk.module
-                )
-              }
-              processed += embedded.length
-              this.db.prepare('UPDATE semantic_index_runs SET chunk_count = ?, planned = ? WHERE id = ?')
-                .run(processed, planned, runId)
-            })()
-          } else {
-            this.db.prepare('UPDATE semantic_index_runs SET planned = ? WHERE id = ?').run(planned, runId)
+            for (const { chunk, vector } of embedded) {
+              // Parts of the same source may span batches or be split again.
+              const part = chunk.source.indexedParts++
+              if (part === 0) summary.indexedSourceCount += 1
+              const inserted = insertChunk.run(
+                runId, chunk.module, chunk.book, chunk.bookName,
+                chunk.chapter, chunk.verse, chunk.content, chunk.kind, chunk.locator, part
+              )
+              insertVector.run(
+                BigInt(inserted.lastInsertRowid), Buffer.from(new Float32Array(vector).buffer), runId, chunk.module
+              )
+            }
+            processed += embedded.length
           }
-          start += batch.length
-        }
+          // Even an all-skipped batch advances the cursor and summary. A kill
+          // cannot commit vectors without the matching next-batch checkpoint.
+          this.saveBatchCheckpoint(runId, dimension, processed, planned, summary,
+            checkpointAt(chunks, next, planSignature, effectiveBatchSize, lengthRetries.calls))
+        })()
+        cursor = next
       }
 
       signal.throwIfAborted()
@@ -1126,7 +1253,7 @@ export class SemanticIndexService {
       previous = this.activeRun(userId)
       this.db.transaction(() => {
         this.db.prepare(`
-          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL, error_code = NULL,
+          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL, error_code = NULL, checkpoint_json = NULL,
             indexed_source_count = ?, skipped_empty_count = ?, skipped_too_long_count = ?, split_count = ?, truncated_count = ?
           WHERE id = ?
         `).run(processed, Date.now(), summary.indexedSourceCount, summary.skippedEmptyCount,
@@ -1137,7 +1264,7 @@ export class SemanticIndexService {
         `).run(userId, runId)
       })()
     } catch (error) {
-      // Shutdown leaves the durable row building; the next boot starts it afresh.
+      // Shutdown leaves the durable row and committed checkpoint building.
       if (this.stopping) return
       // Keep operator diagnostics in the server log, never in the persisted/public status.
       if (!signal.aborted) this.logError(error)
@@ -1149,7 +1276,8 @@ export class SemanticIndexService {
         this.cleanupVectors(runId, dimension)
         this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(runId)
         this.db.prepare(`
-          UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?
+          UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?, checkpoint_json = NULL,
+          indexed_source_count = NULL, skipped_empty_count = 0, skipped_too_long_count = NULL, split_count = 0, truncated_count = 0
           WHERE id = ?
         `).run(Date.now(), failure.message, failure.code, runId)
       })()

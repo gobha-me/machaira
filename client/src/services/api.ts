@@ -415,6 +415,7 @@ export interface SemanticIndexStatus {
     planned: number
     percent: number
     restarted: boolean
+    restartStatus?: 'resumed' | 'provider-changed' | 'modules-changed' | 'checkpoint-invalid' | null
     retries: number
     startedAt: number
   } | null

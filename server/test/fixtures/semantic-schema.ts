@@ -6,6 +6,8 @@ import type { MachairaDatabase } from '../../src/database.ts'
 export function rollbackSemanticV15(db: MachairaDatabase): void {
   db.transaction(() => {
     db.exec(`
+      ALTER TABLE semantic_index_runs DROP COLUMN checkpoint_json;
+      ALTER TABLE semantic_index_runs DROP COLUMN restart_status;
       ALTER TABLE semantic_index_runs DROP COLUMN error_code;
       ALTER TABLE semantic_index_runs DROP COLUMN indexed_source_count;
       ALTER TABLE semantic_index_runs DROP COLUMN skipped_empty_count;

@@ -34,7 +34,7 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
     const migrated = openDatabase(filename)
     try {
       assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 11 ORDER BY version').all(), [
-        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }
+        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }
       ])
       assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
         user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
@@ -95,7 +95,7 @@ it('does not record a failed v12 migration and can retry without losing v11 read
 
     const retried = openDatabase(filename)
     try {
-      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 17 })
+      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 18 })
       assert.deepEqual(retried.prepare('SELECT chapter FROM reading_cursors').get(), { chapter: 2 })
       assert.deepEqual(retried.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [])
     } finally { retried.close() }
@@ -130,7 +130,7 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
   const migrated = openDatabase(filename)
   try {
     assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 12 ORDER BY version').all(), [
-      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }
+      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }
     ])
     assert.deepEqual(migrated.prepare('SELECT * FROM users ORDER BY id').all(), [
       {
@@ -150,5 +150,59 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
     }])
     assert.deepEqual(migrated.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [{ user_id: 'reader' }])
     assert.deepEqual(migrated.pragma('foreign_key_check'), [])
+  } finally { migrated.close() }
+})
+
+it('adds nullable batch checkpoints to v17 without changing ready or interrupted semantic rows', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'semantic-checkpoint-migration-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const filename = join(dir, 'test.sqlite')
+  const initial = openDatabase(filename)
+  let previous: unknown
+  try {
+    initial.exec(`
+      INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
+        VALUES ('reader', 'Reader', 'reader', 'hash', 'member', 1);
+      ALTER TABLE semantic_index_runs DROP COLUMN checkpoint_json;
+      ALTER TABLE semantic_index_runs DROP COLUMN restart_status;
+      DELETE FROM schema_migrations WHERE version = 18;
+      INSERT INTO semantic_index_runs
+        (id, user_id, provider_signature, module_signature, dimension, status, chunk_count, planned, created_at, completed_at)
+        VALUES ('ready', 'reader', 'provider', 'modules', 2, 'ready', 1, 1, 1, 2),
+               ('interrupted', 'reader', 'provider', 'modules', 2, 'building', 1, 2, 3, NULL);
+      INSERT INTO semantic_active_indexes VALUES ('reader', 'ready');
+      INSERT INTO semantic_chunks (run_id, module, book, book_name, chapter, verse, content)
+        VALUES ('ready', 'WEB', 'John', 'John', 1, 1, 'Ready text'),
+               ('interrupted', 'WEB', 'John', 'John', 1, 1, 'Partial text');
+      CREATE VIRTUAL TABLE semantic_vectors_d2 USING vec0(
+        chunk_id INTEGER PRIMARY KEY, embedding FLOAT[2] distance_metric=cosine,
+        run_id TEXT PARTITION KEY, module TEXT
+      );
+    `)
+    const chunks = initial.prepare('SELECT id, run_id FROM semantic_chunks').all() as { id: number; run_id: string }[]
+    for (const chunk of chunks) initial.prepare('INSERT INTO semantic_vectors_d2 VALUES (?, ?, ?, ?)')
+      .run(BigInt(chunk.id), Buffer.from(new Float32Array([1, 0]).buffer), chunk.run_id, 'WEB')
+    previous = {
+      runs: initial.prepare('SELECT * FROM semantic_index_runs ORDER BY id').all(),
+      active: initial.prepare('SELECT * FROM semantic_active_indexes').all(),
+      chunks: initial.prepare('SELECT * FROM semantic_chunks ORDER BY id').all(),
+      vectors: initial.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+    }
+  } finally { initial.close() }
+
+  const migrated = openDatabase(filename)
+  try {
+    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 18 })
+    const rows = migrated.prepare('SELECT * FROM semantic_index_runs ORDER BY id').all() as Array<Record<string, unknown>>
+    assert.deepEqual(rows.map(({ checkpoint_json, restart_status }) => ({ checkpoint_json, restart_status })), [
+      { checkpoint_json: null, restart_status: null }, { checkpoint_json: null, restart_status: null }
+    ])
+    assert.deepEqual({
+      runs: rows.map(({ checkpoint_json, restart_status, ...run }) => run),
+      active: migrated.prepare('SELECT * FROM semantic_active_indexes').all(),
+      chunks: migrated.prepare('SELECT * FROM semantic_chunks ORDER BY id').all(),
+      vectors: migrated.prepare('SELECT * FROM semantic_vectors_d2 ORDER BY chunk_id').all()
+    }, previous)
+    assert.deepEqual(migrated.prepare('PRAGMA foreign_key_check').all(), [])
   } finally { migrated.close() }
 })

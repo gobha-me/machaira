@@ -143,6 +143,10 @@ describe('durable semantic index store', () => {
       [{ ...stale, ...cancelled }, 'Out of date: library changed · Cancelled. The previous index is still in use.'],
       [{ ...base, state: 'error', lastError: 'Cancelled. No index has been built yet.', lastErrorAt: 20 }, 'Cancelled. No index has been built yet.'],
       [{ ...running, job: { ...running.job!, restarted: true } }, 'Building 42% · Restarted after server restart'],
+      [{ ...running, job: { ...running.job!, restarted: true, restartStatus: 'resumed' } }, 'Building 42% · Resumed after server restart'],
+      [{ ...running, job: { ...running.job!, restarted: true, restartStatus: 'provider-changed' } }, 'Building 42% · Restarted after server restart: embedding provider changed'],
+      [{ ...running, job: { ...running.job!, restarted: true, restartStatus: 'modules-changed' } }, 'Building 42% · Restarted after server restart: library changed'],
+      [{ ...running, job: { ...running.job!, restarted: true, restartStatus: 'checkpoint-invalid' } }, 'Building 42% · Restarted after server restart: checkpoint unavailable or incompatible'],
       [{ ...base, state: 'unconfigured', lastError: 'Configure an embedding provider in Settings first', lastErrorAt: 20 }, 'Not set up · Rebuild stopped: the embedding provider was removed. Add one above to rebuild.'],
       [{ ...base, state: 'unconfigured', lastError: 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.', lastErrorAt: 20 }, 'Not set up · Rebuild stopped: the embedding provider was removed. Add one above to rebuild.']
     ]
