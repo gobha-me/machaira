@@ -95,6 +95,57 @@ describe('literal search highlights', () => {
   })
 })
 
+describe('search corpus availability', () => {
+  const ancient = { kind: 'general-book' as const, module: 'Ancient', key: 'Entry', title: 'Entry', content: 'Ancient match' }
+  it.each(['exact', 'meaning'] as const)('filters removed sources out of an in-flight %s search', async (mode) => {
+    const library = useLibrary()
+    const pending = deferred<SearchHit[]>()
+    if (mode === 'meaning') {
+      vi.spyOn(api, 'semanticSearch').mockImplementation(async () => (await pending.promise).map(hit => ({ ...hit, distance: 0 })))
+      await wrapper.findAll('button.mode')[1].trigger('click')
+    } else vi.spyOn(api, 'search').mockReturnValue(pending.promise)
+    await search('match')
+    const removed = mode === 'exact' ? 'Ancient' : 'WEB'
+    library.modules = library.modules.map(module => module.name === removed ? { ...module, installed: false } : module)
+    pending.resolve([hit('Scripture match'), ancient])
+    await flushPromises()
+    expect(wrapper.findAll('button.result')).toHaveLength(1)
+    expect(wrapper.get('.count').text()).toContain('Showing 1 result')
+    expect(wrapper.get('button.result .badge').text()).toBe(mode === 'exact' ? 'WEB' : 'Ancient')
+  })
+
+  it('does not navigate from a stale removed ancient-writing result before the DOM updates', async () => {
+    vi.spyOn(api, 'search').mockResolvedValue([ancient])
+    const open = vi.spyOn(useUi(), 'openGeneralBook').mockImplementation(() => {})
+    await search('match')
+    await flushPromises()
+    const stale = wrapper.get('button.result').element as HTMLButtonElement
+    const library = useLibrary()
+    library.modules = library.modules.filter(module => module.name !== 'Ancient')
+    stale.click()
+    expect(open).not.toHaveBeenCalled()
+    await flushPromises()
+    expect(wrapper.find('button.result').exists()).toBe(false)
+    expect(wrapper.get('.count').text()).toContain('Showing 0 results')
+  })
+
+  it('does not resurrect an obsolete response if its source is removed and reinstalled during the request', async () => {
+    const pending = deferred<SearchHit[]>()
+    vi.spyOn(api, 'search').mockReturnValueOnce(pending.promise).mockResolvedValue([hit('Fresh match')])
+    await search('match')
+    const library = useLibrary()
+    const modules = [...library.modules]
+    library.modules = modules.filter(module => module.name !== 'WEB')
+    library.modules = modules
+    pending.resolve([hit('Obsolete match')])
+    await flushPromises()
+    expect(wrapper.find('button.result').exists()).toBe(false)
+    await search('match')
+    await flushPromises()
+    expect(wrapper.get('button.result').text()).toContain('Fresh match')
+  })
+})
+
 describe('search request ownership and scopes', () => {
   it.each(['unconfigured', 'stale', 'error', 'empty', 'building'] as const)(
     'Find related falls back to exact when semantic search is %s', async (state) => {
