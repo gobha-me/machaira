@@ -55,8 +55,19 @@ function turnOff() {
 <template>
   <div class="scroll">
     <div class="wrap">
+      <div
+        v-if="!plan.loaded"
+        class="intro"
+      >
+        <h1 class="serif">
+          Reading plan
+        </h1>
+        <p role="status">
+          {{ plan.loading || !plan.loadError ? 'Restoring reading plan…' : 'Reading plan could not be restored. Retry using the warning above.' }}
+        </p>
+      </div>
       <!-- Disabled: invitation to start -->
-      <template v-if="!plan.enabled">
+      <template v-else-if="!plan.enabled">
         <div class="intro">
           <div class="intro-mark" />
           <h1 class="serif">

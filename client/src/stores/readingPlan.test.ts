@@ -93,10 +93,58 @@ describe('reading-plan calendar clock', () => {
   })
 })
 
+describe('reading-plan restoration guard', () => {
+  it('shares an in-flight restoration and does not accept a second default state', async () => {
+    let resolve!: (record: Awaited<ReturnType<typeof readingPlanDb.get>>) => void
+    const get = vi.spyOn(readingPlanDb, 'get').mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const plan = useReadingPlan()
+    const first = plan.load()
+    const second = plan.load()
+    expect(plan.loading).toBe(true)
+    expect(get).toHaveBeenCalledOnce()
+    resolve({ id: 'plan', enabled: true, startDate: 1, completed: ['Gen/1'] })
+    await Promise.all([first, second])
+    expect(plan.loaded).toBe(true)
+    expect(plan.loading).toBe(false)
+    expect(plan.completed).toEqual(new Set(['Gen/1']))
+  })
+
+  it('blocks every progress mutation and persistence until restoration succeeds', async () => {
+    let reject!: (error: Error) => void
+    const get = vi.spyOn(readingPlanDb, 'get').mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail }))
+    const save = vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
+    const plan = useReadingPlan()
+    const loading = plan.load()
+    const assertProtected = () => {
+      plan.toggle()
+      plan.markChapterRead('Gen', 1)
+      plan.markDayRead(0)
+      plan.toggleDay(1)
+      plan.toggleChapter('Gen', 2)
+      plan.reset()
+      plan.persist()
+      expect(plan.enabled).toBe(false)
+      expect(plan.completed.size).toBe(0)
+      expect(save).not.toHaveBeenCalled()
+    }
+    assertProtected()
+    reject(new Error('Offline'))
+    await expect(loading).rejects.toThrow('Offline')
+    assertProtected()
+    get.mockResolvedValueOnce({ id: 'plan', enabled: true, startDate: 1, completed: ['Gen/1'] })
+    await plan.load()
+    expect(plan.loaded).toBe(true)
+    expect(plan.completed).toEqual(new Set(['Gen/1']))
+    plan.markChapterRead('Gen', 2)
+    expect(save).toHaveBeenCalledExactlyOnceWith({ id: 'plan', enabled: true, startDate: 1, completed: ['Gen/1', 'Gen/2'] })
+  })
+})
+
 describe('annual reading-plan completion', () => {
   it('records a scheduled chapter once and ignores chapters outside the schedule', () => {
     const save = vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
     const plan = useReadingPlan()
+    plan.loaded = true
     plan.enabled = true
 
     plan.markChapterRead('Gen', 1)
@@ -137,6 +185,7 @@ describe('annual reading-plan completion', () => {
     vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
     const plan = useReadingPlan()
 
+    plan.loaded = true
     for (let day = 0; day < PLAN_DAYS; day++) plan.markDayRead(day)
 
     expect(plan.chaptersRead).toBe(1189)

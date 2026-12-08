@@ -1116,6 +1116,7 @@ describe('read-aloud listening bar', () => {
     const book: BookEntry = { code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }
     reader.$patch({ books: [book], book: book.code, chapter: 2, data: passageWithText('KJV', book, 2, 'Genesis two text') })
     const plan = useReadingPlan()
+    plan.loaded = true
     plan.enabled = true
     vi.spyOn(plan, 'persist').mockImplementation(() => {})
     let resolveChapter!: (passage: ChapterPayload) => void
@@ -1171,6 +1172,7 @@ describe('read-aloud listening bar', () => {
       passage.verses.push({ ...passage.verses[0]!, n: 2, text: 'Genesis final verse', segments: [{ kind: 'text', text: 'Genesis final verse' }] })
       reader.$patch({ books: [book], book: book.code, chapter: 1, data: passage })
       const plan = useReadingPlan()
+      plan.loaded = true
       plan.enabled = true
       const persist = vi.spyOn(plan, 'persist').mockImplementation(() => {})
       const audios: ListeningAudio[] = []
@@ -1226,6 +1228,7 @@ describe('read-aloud listening bar', () => {
     const book: BookEntry = { code: 'Gen', name: 'Genesis', chapters: 50, section: 'ot' }
     reader.$patch({ books: [book], book: book.code, chapter: 2, data: passageWithText('KJV', book, 2, 'Genesis two text') })
     const plan = useReadingPlan()
+    plan.loaded = true
     plan.enabled = true
     let release!: (value: ChapterPayload) => void
     const pending = new Promise<ChapterPayload>(resolve => { release = resolve })
@@ -1355,6 +1358,7 @@ describe('read-aloud listening bar', () => {
       verses: [{ n: 1, text: 'A test verse.', notes: [], crossReferences: [], segments: [] }]
     }
     const plan = useReadingPlan()
+    plan.loaded = true
     plan.enabled = true
     vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
     vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))

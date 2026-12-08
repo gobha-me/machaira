@@ -56,7 +56,7 @@ watch(() => auth.state, (state) => {
 const optionalFeatures = reactive([
   { label: 'Notes', load: () => notes.load(), loaded: () => notes.loaded },
   { label: 'Highlights', load: () => reader.loadHighlights(), loaded: () => reader.highlightsLoaded },
-  { label: 'Reading plan', load: () => readingPlan.load() },
+  { label: 'Reading plan', load: () => readingPlan.load(), loaded: () => readingPlan.loaded },
   { label: 'Study partner', load: () => aiProvider.load() },
   { label: 'Meaning search', load: () => semanticIndex.load() },
   { label: 'Read aloud', load: () => ttsProvider.load() },
@@ -77,9 +77,9 @@ watch(
   }
 )
 
-// Fall back to Read if the plan gets turned off while its (now-hidden) tab is active.
-watch([() => ui.screen, () => readingPlan.enabled, personalReady], ([screen, enabled, ready]) => {
-  if (ready && screen === 'plan' && !enabled) void router.replace({ name: 'read' })
+// A pending or failed restore is not a disabled plan. Redirect only after a successful restore.
+watch([() => ui.screen, () => readingPlan.enabled, () => readingPlan.loaded, personalReady], ([screen, enabled, loaded, ready]) => {
+  if (ready && loaded && screen === 'plan' && !enabled) void router.replace({ name: 'read' })
 })
 
 // Apply the palette on :root so the whole document — including Teleported overlays
