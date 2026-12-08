@@ -222,7 +222,7 @@ let listenedChapter: { book: string; chapter: number } | null = null
 const {
   supported: hasTTS,
   active: listening,
-  playing,
+  paused: audioPaused,
   preparing: preparingAudio,
   needsAudioGesture,
   preparedCount,
@@ -261,10 +261,9 @@ const {
 })
 
 const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start audio'
-  : preparingAudio.value ? 'Preparing audio'
-    : listeningError.value ? 'Retry'
-      : playing.value ? 'Pause read-aloud'
-        : listeningComplete.value ? (listeningChapterComplete.value ? 'Replay chapter' : 'Replay read-aloud') : 'Resume read-aloud')
+  : listeningError.value ? 'Retry'
+    : listeningComplete.value ? (listeningChapterComplete.value ? 'Replay chapter' : 'Replay read-aloud')
+      : audioPaused.value ? 'Resume read-aloud' : 'Pause read-aloud')
 
 // The verse being read aloud outranks both the highlight and the selection tint; everything
 // else is the shared selection presentation (usePassageMenu).
@@ -1376,27 +1375,28 @@ function menuNote() {
       </button>
       <button
         class="play"
-        :class="{ recovery: needsAudioGesture || listeningError || (preparingAudio && reducedMotion) }"
-        :disabled="preparingAudio"
-        :aria-busy="preparingAudio"
+        :class="{ recovery: needsAudioGesture || listeningError || (preparingAudio && !audioPaused && reducedMotion) }"
+        :aria-busy="preparingAudio && !audioPaused"
         :title="playbackLabel"
         :aria-label="playbackLabel"
         @click="togglePlay"
       >
-        <template v-if="preparingAudio && reducedMotion">
+        <template v-if="preparingAudio && !audioPaused && reducedMotion">
           <span
             class="listen-spinner static"
             aria-hidden="true"
           />
-          <span class="listen-preparing">Preparing audio…</span>
+          <span class="listen-preparing">Pause</span>
         </template>
-        <span
-          v-else-if="preparingAudio"
-          class="listen-spinner"
-          aria-hidden="true"
-        />
+        <template v-else-if="preparingAudio && !audioPaused">
+          <span
+            class="listen-spinner"
+            aria-hidden="true"
+          />
+          ❚❚
+        </template>
         <template v-else>
-          {{ needsAudioGesture ? 'Tap to start audio' : listeningError ? 'Retry' : playing ? '❚❚' : '▶' }}
+          {{ needsAudioGesture ? 'Tap to start audio' : listeningError ? 'Retry' : audioPaused || listeningComplete ? '▶' : '❚❚' }}
         </template>
       </button>
       <button
@@ -1425,13 +1425,15 @@ function menuNote() {
             ? listeningError
             : listeningComplete
               ? (listeningChapterComplete ? 'Chapter complete' : 'Playback complete')
-              : preparingAudio
-                ? `Preparing ${listeningProvider} audio — ${preparedCount} of ${preparationTarget} verses ready`
-                : listeningNotice
-                  ? listeningNotice
-                  : spokenVerse
-                    ? `Following along — verse ${spokenVerse} · ${listeningProvider === 'browser' ? 'browser' : listeningProvider}`
-                    : 'Ready' }}
+              : audioPaused
+                ? `Paused — verse ${spokenVerse}`
+                : preparingAudio
+                  ? `Preparing ${listeningProvider} audio — ${preparedCount} of ${preparationTarget} verses ready`
+                  : listeningNotice
+                    ? listeningNotice
+                    : spokenVerse
+                      ? `Following along — verse ${spokenVerse} · ${listeningProvider === 'browser' ? 'browser' : listeningProvider}`
+                      : 'Ready' }}
         </div>
       </div>
       <div
@@ -2167,8 +2169,14 @@ h1 {
   padding: 12px 24px;
 }
 .play {
-  width: 42px;
-  height: 42px;
+  min-width: 44px;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
   border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
@@ -2186,6 +2194,7 @@ h1 {
   display: inline-block;
   width: 16px;
   height: 16px;
+  flex-shrink: 0;
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
