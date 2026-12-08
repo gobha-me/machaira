@@ -36,7 +36,7 @@ beforeEach(() => {
     { ...pathologicalModule, id: 'WEB', name: 'WEB', type: 'BIBLE', kind: 'scripture', installed: true },
     { ...pathologicalModule, id: 'Ancient', name: 'Ancient', type: 'GENBOOK', kind: 'general-book', installed: true }
   ]
-  vi.spyOn(library, 'load').mockResolvedValue()
+  vi.spyOn(library, 'load').mockResolvedValue(true)
   const semantic = useSemanticIndex()
   semantic.status.state = 'ready'
   vi.spyOn(semantic, 'load').mockResolvedValue()

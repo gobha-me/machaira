@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { ModuleInfo } from '../../services/api'
 
-defineProps<{ module: ModuleInfo; installing: boolean; progress: number; canRemove?: boolean; removing?: boolean }>()
+defineProps<{ module: ModuleInfo; installing: boolean; progress: number; canRemove?: boolean; removing?: boolean; refreshRequired?: boolean; refreshing?: boolean }>()
 const emit = defineEmits<{
   (event: 'install', module: ModuleInfo): void
+  (event: 'refresh'): void
   (event: 'uninstall', name: string): void
   (event: 'details', module: ModuleInfo): void
   (event: 'read', name: string): void
@@ -85,6 +86,15 @@ function kindLabel(module: ModuleInfo): string {
           Remove
         </button>
       </template>
+      <button
+        v-else-if="refreshRequired"
+        class="primary"
+        :disabled="refreshing"
+        :aria-busy="refreshing"
+        @click="emit('refresh')"
+      >
+        Refresh catalog
+      </button>
       <button
         v-else-if="!module.installed"
         class="primary"

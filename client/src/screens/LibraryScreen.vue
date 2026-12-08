@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useLibrary, type LibraryCategory } from '../stores/library'
 import { useAuth } from '../stores/auth'
 import { useUi } from '../stores/ui'
@@ -10,7 +10,13 @@ import SourceRow from '../components/ui/SourceRow.vue'
 const library = useLibrary()
 const auth = useAuth()
 const ui = useUi()
-const selected = ref<ModuleInfo | null>(null)
+const selectedId = ref<string | null>(null)
+const selected = computed(() => library.modules.find(module => module.id === selectedId.value) ?? null)
+const selectedInstalling = computed(() => selected.value ? library.installing.has(selected.value.id) : false)
+const selectedInstallIssue = computed(() => selected.value ? library.installIssues[selected.value.id] : undefined)
+// If the catalog no longer contains this exact repository source, close rather
+// than showing stale metadata or reopening when a later catalog adds it again.
+watch(selected, module => { if (!module) selectedId.value = null }, { flush: 'sync' })
 const fileInput = ref<HTMLInputElement | null>(null)
 const healthOpen = ref(false)
 const importMessage = ref('')
@@ -31,7 +37,7 @@ const meqabyanListed = computed(() => library.modules.some((module) =>
   MEQABYAN.test(`${module.name} ${module.description} ${module.about}`)))
 
 function readBook(name: string): void {
-  selected.value = null
+  selectedId.value = null
   ui.openGeneralBook(name)
 }
 
@@ -39,7 +45,7 @@ onMounted(() => { void library.load() })
 
 function showDetails(module: ModuleInfo): void {
   removeError.value = ''
-  selected.value = module
+  selectedId.value = module.id
 }
 
 async function uninstall(name: string): Promise<void> {
@@ -48,7 +54,7 @@ async function uninstall(name: string): Promise<void> {
   if (fromDetails) removeError.value = ''
   try {
     await library.uninstall(name)
-    if (selected.value?.name === name) selected.value = null
+    if (selected.value?.name === name) selectedId.value = null
   } catch (error) {
     const status = error instanceof ApiError ? error.status : null
     const message = status === 403
@@ -242,9 +248,12 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
             :module="module"
             :installing="library.installing.has(module.id)"
             :progress="library.progress[module.id] ?? 0"
+            :refresh-required="library.installIssues[module.id]?.refreshRequired"
+            :refreshing="library.loading"
             :can-remove="auth.isAdmin"
             :removing="library.removing.has(module.name)"
             @install="library.install"
+            @refresh="library.refreshInstalled"
             @uninstall="uninstall"
             @details="showDetails"
             @read="readBook"
@@ -275,13 +284,13 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
       v-if="selected"
       labelledby="library-details-title"
       placement="end"
-      @close="selected = null"
+      @close="selectedId = null"
     >
       <aside class="drawer">
         <button
           class="close"
           aria-label="Close details"
-          @click="selected = null"
+          @click="selectedId = null"
         >
           ×
         </button>
@@ -320,7 +329,7 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
           >{{ book }}</span>
         </div>
         <label
-          v-if="selected.installed && (selected.kind === 'scripture' || selected.kind === 'general-book')"
+          v-if="selected.installed && !selectedInstalling && (selected.kind === 'scripture' || selected.kind === 'general-book')"
           class="ai-toggle"
         >
           <input
@@ -333,29 +342,55 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
         </label>
         <div class="drawer-actions">
           <button
-            v-if="selected.installed && selected.kind === 'general-book'"
+            v-if="selectedInstalling || (!selected.installed && !selectedInstallIssue?.refreshRequired)"
             class="primary"
-            @click="readBook(selected.name)"
-          >
-            Read
-          </button>
-          <button
-            v-if="selected.installed && auth.isAdmin"
-            class="secondary"
-            :aria-disabled="library.removing.has(selected.name)"
-            :aria-busy="library.removing.has(selected.name)"
-            @click="uninstall(selected.name)"
-          >
-            Remove
-          </button>
-          <button
-            v-else-if="!selected.installed"
-            class="primary"
+            :disabled="!selected.repository || selectedInstalling"
+            :aria-busy="selectedInstalling"
             @click="library.install(selected)"
           >
             Install from {{ selected.repository }}
           </button>
+          <button
+            v-else-if="!selected.installed"
+            class="primary"
+            :disabled="library.loading"
+            :aria-busy="library.loading"
+            @click="library.refreshInstalled()"
+          >
+            Refresh catalog
+          </button>
+          <template v-else>
+            <button
+              v-if="selected.kind === 'general-book'"
+              class="primary"
+              @click="readBook(selected.name)"
+            >
+              Read
+            </button>
+            <button
+              v-if="auth.isAdmin"
+              class="secondary"
+              :aria-disabled="library.removing.has(selected.name)"
+              :aria-busy="library.removing.has(selected.name)"
+              @click="uninstall(selected.name)"
+            >
+              Remove
+            </button>
+          </template>
         </div>
+        <p
+          v-if="selectedInstalling"
+          role="status"
+        >
+          Installing {{ library.progress[selected.id] ?? 0 }}%{{ library.loading ? ' — refreshing catalog' : '' }}
+        </p>
+        <p
+          v-else-if="selectedInstallIssue && !selected.installed"
+          class="error"
+          role="alert"
+        >
+          {{ selectedInstallIssue.message }}
+        </p>
         <p
           v-if="removeError"
           class="error"

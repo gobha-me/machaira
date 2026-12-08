@@ -159,6 +159,158 @@ describe('library dialog accessibility', () => {
   })
 })
 
+describe('library installation from details', () => {
+  const available = { ...pathologicalModule, installed: false, aiEligibility: 'public-domain' as const }
+
+  const catalog = (modules: typeof available[]) => ({
+    modules, diagnostics: { refreshedAt: 0, usedCachedCatalog: false, repositories: [] }
+  })
+
+  async function open(module = available) {
+    const card = wrapper.findAll('article').find(row => row.text().includes(module.description))!
+    await userEvent.click(within(card.element).getByRole('button', { name: 'Details' }))
+    return document.body.querySelector<HTMLElement>('[role="dialog"]')!
+  }
+
+  it('shows drawer-first install progress, exposes failure and retry, and updates live installed actions after refresh', async () => {
+    const library = useLibrary()
+    library.modules = [available]
+    await nextTick()
+    const held = deferred<void>()
+    const retry = deferred<void>()
+    const refreshed = deferred<ReturnType<typeof catalog>>()
+    let reportProgress!: (pct: number) => void
+    const install = vi.spyOn(api, 'install').mockImplementationOnce((_repo, _name, progress) => {
+      reportProgress = progress
+      return held.promise
+    }).mockImplementationOnce((_repo, _name, progress) => {
+      reportProgress = progress
+      return retry.promise
+    })
+    const reload = vi.spyOn(api, 'catalog').mockReturnValue(refreshed.promise)
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValue({})
+    const dialog = await open()
+    const details = within(dialog)
+    const button = () => details.getByRole<HTMLButtonElement>('button', { name: /Install from/ })
+    const start = button()
+    start.click()
+    start.click()
+    await nextTick()
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(start.getAttribute('aria-busy')).toBe('true')
+    expect(start.disabled || start.getAttribute('aria-disabled') === 'true').toBe(true)
+    reportProgress(42)
+    await nextTick()
+    expect(details.getByRole('status').textContent).toContain('42%')
+    expect(wrapper.get('article').text()).toContain('Installing 42%')
+
+    held.reject(new Error('Repository unavailable'))
+    await flushPromises()
+    expect(details.getByRole('alert').textContent).toContain('Repository unavailable')
+    expect(button().disabled).toBe(false)
+    expect(reload).not.toHaveBeenCalled()
+
+    button().click()
+    await nextTick()
+    expect(install.mock.calls.map(([repo, name]) => [repo, name])).toEqual([
+      [available.repository, available.name], [available.repository, available.name]
+    ])
+    expect(details.queryByRole('alert')).toBeNull()
+    reportProgress(100)
+    retry.resolve(undefined)
+    await flushPromises()
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(button().getAttribute('aria-busy')).toBe('true')
+    refreshed.resolve(catalog([{ ...available, installed: true }]))
+    await flushPromises()
+    expect(document.body.querySelector('[role="dialog"]')).toBe(dialog)
+    expect(details.queryByRole('button', { name: /Install from/ })).toBeNull()
+    expect(details.getByRole('button', { name: 'Remove' })).toBeDefined()
+    expect(details.getByRole('checkbox', { name: /Allow AI/ })).toBeDefined()
+    await library.install(available) // a stale event cannot reinstall a now-installed source
+    expect(install).toHaveBeenCalledTimes(2)
+    setLibraryRole('member')
+    await nextTick()
+    expect(details.queryByRole('button', { name: 'Remove' })).toBeNull()
+  })
+
+  it('shows the row-first pending state and only that source’s error when details opens', async () => {
+    const library = useLibrary()
+    const other = { ...available, id: 'Other:source', repository: 'Other', description: 'Other repository source' }
+    library.modules = [available, other]
+    await nextTick()
+    const held = deferred<void>()
+    const install = vi.spyOn(api, 'install').mockReturnValue(held.promise)
+    const source = wrapper.findAll('article').find(row => row.text().includes(available.description))!
+    const button = within(source.element).getByRole('button', { name: 'Install' })
+    button.click()
+    await nextTick()
+    const firstDialog = await open()
+    const first = within(firstDialog)
+    expect(first.getByRole('status').textContent).toContain('Installing')
+    expect(first.getByRole('button', { name: /Install from/ }).getAttribute('aria-busy')).toBe('true')
+    held.reject(new Error('First source offline'))
+    await flushPromises()
+    expect(first.getByRole('alert').textContent).toContain('First source offline')
+    await userEvent.click(first.getByRole('button', { name: 'Close details' }))
+    const secondDialog = await open(other)
+    expect(within(secondDialog).queryByRole('alert')).toBeNull()
+    expect(within(secondDialog).getByRole('button', { name: 'Install from Other' })).toBeDefined()
+    expect(install).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries only the catalog refresh after a confirmed install whose refresh fails', async () => {
+    const library = useLibrary()
+    library.modules = [available]
+    await nextTick()
+    const install = vi.spyOn(api, 'install').mockResolvedValue(undefined)
+    const reload = vi.spyOn(api, 'catalog')
+      .mockRejectedValueOnce(new Error('Catalog offline'))
+      .mockResolvedValueOnce(catalog([{ ...available, installed: true }]))
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValue({})
+    const dialog = await open()
+    const details = within(dialog)
+    await userEvent.click(details.getByRole('button', { name: /Install from/ }))
+    await flushPromises()
+    expect(details.getByRole('alert').textContent).toContain('Catalog offline')
+    expect(details.queryByRole('button', { name: /Install from/ })).toBeNull()
+    expect(wrapper.get('article').text()).toContain('Refresh catalog')
+    await library.install(available)
+    expect(install).toHaveBeenCalledTimes(1)
+    await userEvent.click(details.getByRole('button', { name: 'Refresh catalog' }))
+    await flushPromises()
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(reload).toHaveBeenCalledTimes(2)
+    expect(details.queryByRole('alert')).toBeNull()
+    expect(details.getByRole('button', { name: 'Remove' })).toBeDefined()
+  })
+
+  it('tracks the selected repository identity across a catalog replacement with overlapping module names', async () => {
+    const library = useLibrary()
+    const other = { ...available, id: 'Other:source', repository: 'Other', description: 'Other repository source' }
+    library.modules = [available, other]
+    await nextTick()
+    const dialog = await open(other)
+    const details = within(dialog)
+    expect(details.getByRole('button', { name: 'Install from Other' })).toBeDefined()
+    library.modules = [{ ...available, installed: true }, { ...other, description: 'Updated other source' }]
+    await nextTick()
+    expect(details.getByRole('heading').textContent).toContain('Updated other source')
+    expect(details.getByRole('button', { name: 'Install from Other' })).toBeDefined()
+    expect(details.queryByRole('button', { name: 'Remove' })).toBeNull()
+    library.modules = [{ ...available, installed: true }, { ...other, installed: true, description: 'Updated other source' }]
+    await nextTick()
+    expect(details.queryByRole('button', { name: 'Install from Other' })).toBeNull()
+    expect(details.getByRole('button', { name: 'Remove' })).toBeDefined()
+    library.modules = [{ ...available, installed: true }]
+    await nextTick()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    library.modules = [{ ...available, installed: true }, other]
+    await nextTick()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  })
+})
+
 describe('library removal while a request is pending', () => {
   function rowRemove() {
     return within(wrapper.get('article').element).getByRole<HTMLButtonElement>('button', { name: 'Remove' })

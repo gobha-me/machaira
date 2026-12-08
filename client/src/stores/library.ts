@@ -44,6 +44,7 @@ export const useLibrary = defineStore('library', {
     preferences: {} as Record<string, boolean>,
     progress: {} as Record<string, number>,
     installing: new Set<string>(),
+    installIssues: {} as Record<string, { message: string; refreshRequired: boolean }>,
     removing: new Set<string>(),
     loaded: false,
     loading: false,
@@ -82,42 +83,62 @@ export const useLibrary = defineStore('library', {
   },
   actions: {
     isInstalled(name: string): boolean { return this.modules.some((module) => module.name === name && module.installed) },
-    async load(force = false, refreshRepositories = force): Promise<void> {
-      if (this.loaded && !force) return
+    async load(force = false, refreshRepositories = force): Promise<boolean> {
+      if (this.loaded && !force) return true
       const generation = this.generation
       this.loading = true
       this.error = null
       try {
         const [catalog, preferences] = await Promise.all([api.catalog(refreshRepositories), api.corpusPreferences()])
-        if (generation !== this.generation) return
+        if (generation !== this.generation) return false
         this.modules = catalog.modules
         this.diagnostics = catalog.diagnostics.repositories
         this.usedCachedCatalog = catalog.diagnostics.usedCachedCatalog
         this.refreshedAt = catalog.diagnostics.refreshedAt
         this.preferences = preferences
         this.loaded = true
+        // A successful fresh catalog resolves a failed post-install refresh.
+        // It also supersedes any installation failure for a now-installed source.
+        this.installIssues = Object.fromEntries(Object.entries(this.installIssues).filter(([id, issue]) =>
+          !issue.refreshRequired && !catalog.modules.some(module => module.id === id && module.installed)))
+        return true
       } catch (error) {
-        if (generation !== this.generation) return
+        if (generation !== this.generation) return false
         this.error = (error as Error).message
+        return false
       } finally {
         if (generation === this.generation) this.loading = false
       }
     },
     async refreshInstalled(): Promise<void> { await this.load(true, false) },
     async install(module: ModuleInfo): Promise<void> {
-      if (!module.repository || this.installing.has(module.id)) return
+      const current = this.modules.find(candidate => candidate.id === module.id)
+      if (!current?.repository || current.installed || this.installing.has(current.id)
+        || this.installIssues[current.id]?.refreshRequired) return
+      module = current
       const generation = this.generation
+      const priorIssue = this.installIssues[module.id]
+      if (priorIssue && this.error === priorIssue.message) this.error = null
+      delete this.installIssues[module.id]
       this.installing.add(module.id)
       this.progress = { ...this.progress, [module.id]: 0 }
       try {
-        await api.install(module.repository, module.name, (pct) => {
+        await api.install(current.repository, module.name, (pct) => {
           if (generation === this.generation) this.progress = { ...this.progress, [module.id]: pct }
         })
         if (generation !== this.generation) return
-        await this.load(true, false)
+        const refreshed = await this.load(true, false)
+        if (generation !== this.generation) return
+        if (!refreshed) {
+          const message = `Installed ${module.name}, but the catalog refresh failed: ${this.error ?? 'Try refreshing again'}`
+          this.installIssues[module.id] = { message, refreshRequired: true }
+          this.error = message
+        }
       } catch (error) {
         if (generation !== this.generation) return
-        this.error = `Install failed for ${module.name}: ${(error as Error).message}`
+        const message = `Install failed for ${module.name}: ${(error as Error).message}`
+        this.installIssues[module.id] = { message, refreshRequired: false }
+        this.error = message
       } finally {
         if (generation === this.generation) {
           this.installing.delete(module.id)
@@ -165,6 +186,7 @@ export const useLibrary = defineStore('library', {
       this.preferences = {}
       this.progress = {}
       this.installing.clear()
+      this.installIssues = {}
       this.loading = false
       this.importing = false
       this.error = null
