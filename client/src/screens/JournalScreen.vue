@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import ConnectionsGraph from '../components/ConnectionsGraph.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import { api, type ConnectionNode, type ConnectionsPayload } from '../services/api'
@@ -17,11 +17,19 @@ const connectionsLoading = ref(false)
 const connectionsError = ref<string | null>(null)
 const connectionWarnings = ref<string[]>([])
 const selectedConnectionId = ref<string | null>(null)
+const openingConnection = ref(false)
+const navigationError = ref<string | null>(null)
+const noteKey = computed(() => JSON.stringify([notes.currentId, notes.current?.refs ?? []]))
+const graphNoteKey = ref<string | null>(null)
 let connectionGeneration = 0
+let navigationGeneration = 0
 let mounted = false
+let disposed = false
 
 const selectedConnection = computed(() =>
-  connections.value?.nodes.find((node) => node.id === selectedConnectionId.value) ?? null
+  graphNoteKey.value === noteKey.value
+    ? connections.value?.nodes.find((node) => node.id === selectedConnectionId.value) ?? null
+    : null
 )
 
 const dateLabel = computed(() => {
@@ -74,7 +82,11 @@ function relDate(ts: number): string {
 
 async function loadConnections(): Promise<void> {
   const generation = ++connectionGeneration
+  const key = noteKey.value
+  const current = () => mounted && generation === connectionGeneration && noteKey.value === key
   const note = notes.current
+  cancelNavigation()
+  graphNoteKey.value = null
   connections.value = null
   selectedConnectionId.value = null
   connectionsError.value = null
@@ -91,53 +103,81 @@ async function loadConnections(): Promise<void> {
       reader.moduleName ?? reader.effectiveDefaultModule,
       (module) => api.books(module)
     )
-    if (generation !== connectionGeneration) return
+    if (!current()) return
     connectionWarnings.value = resolution.warnings
     if (resolution.seeds.length === 0) return
     const payload = await api.connections(resolution.seeds)
-    if (generation !== connectionGeneration) return
+    if (!current()) return
+    graphNoteKey.value = key
     connections.value = payload
     connectionWarnings.value = [...new Set([...resolution.warnings, ...payload.warnings])]
     selectedConnectionId.value = payload.nodes.find((node) => node.seed)?.id ?? payload.nodes[0]?.id ?? null
   } catch (error) {
-    if (generation === connectionGeneration) connectionsError.value = (error as Error).message
+    if (current()) connectionsError.value = (error as Error).message
   } finally {
-    if (generation === connectionGeneration) connectionsLoading.value = false
+    if (current()) connectionsLoading.value = false
   }
 }
 
 function selectConnection(node: ConnectionNode): void {
+  if (graphNoteKey.value !== noteKey.value || !connections.value?.nodes.some(candidate => candidate.id === node.id)) return
   selectedConnectionId.value = node.id
+}
+
+function cancelNavigation(): void {
+  navigationGeneration += 1
+  openingConnection.value = false
+  navigationError.value = null
 }
 
 async function openConnection(screen: Extract<ScreenId, 'read' | 'study'>): Promise<void> {
   const node = selectedConnection.value
-  if (!node) return
-  connectionsError.value = null
+  if (!node || openingConnection.value || !mounted || ui.screen !== 'journal') return
+  const key = noteKey.value
+  const generation = ++navigationGeneration
+  const current = () => mounted && ui.screen === 'journal' && generation === navigationGeneration &&
+    noteKey.value === key && selectedConnectionId.value === node.id
+  openingConnection.value = true
+  navigationError.value = null
   try {
-    await reader.openRef(
-      node.module,
-      node.book,
-      node.chapter,
-      node.verseStart ?? undefined,
-      node.verseEnd ?? undefined
-    )
-    if (reader.error) throw new Error(reader.error)
+    // Preflight the exact translation/range without committing reader state
+    // unless this Journal intent still owns the request.
+    const result = await reader.openRoute({
+      moduleName: node.module, book: node.book, chapter: node.chapter,
+      verseStart: node.verseStart, verseEnd: node.verseEnd
+    }, current)
+    if (!current()) return
+    if (!result.ok) {
+      navigationError.value = `Could not open ${node.label}: ${result.error}`
+      return
+    }
     ui.go(screen)
   } catch (error) {
-    connectionsError.value = `Could not open ${node.label}: ${(error as Error).message}`
+    if (current()) navigationError.value = `Could not open ${node.label}: ${(error as Error).message}`
+  } finally {
+    if (current()) openingConnection.value = false
   }
 }
 
-watch(
-  () => [notes.currentId, notes.current?.refs.join('\u0000') ?? '', reader.moduleName] as const,
-  () => { if (mounted) void loadConnections() }
-)
+// Disown the preflight synchronously, before a late chapter response can commit.
+watch([noteKey, selectedConnectionId, () => ui.screen], cancelNavigation, { flush: 'sync' })
+watch([noteKey, () => reader.moduleName], ([key], [previousKey]) => {
+  // A successful owned open may itself change the reader's translation. Do
+  // not reset its graph selection before the accepted navigation can route.
+  if (mounted && (key !== previousKey || !openingConnection.value)) void loadConnections()
+})
 
 onMounted(async () => {
   if (!reader.ready) await reader.init()
+  if (disposed) return
   mounted = true
   await loadConnections()
+})
+onScopeDispose(() => {
+  disposed = true
+  mounted = false
+  connectionGeneration += 1
+  cancelNavigation()
 })
 </script>
 
@@ -372,23 +412,38 @@ onMounted(async () => {
           <p class="serif">
             {{ selectedConnection.content || 'Passage text is unavailable.' }}
           </p>
-          <div class="detail-actions">
-            <button @click="openConnection('read')">
+          <div
+            class="detail-actions"
+            :aria-busy="openingConnection"
+          >
+            <button
+              :disabled="openingConnection"
+              @click="openConnection('read')"
+            >
               Read
             </button>
-            <button @click="openConnection('study')">
+            <button
+              :disabled="openingConnection"
+              @click="openConnection('study')"
+            >
               Study
             </button>
           </div>
+          <p
+            v-if="openingConnection"
+            role="status"
+          >
+            Opening passage…
+          </p>
         </div>
       </template>
 
       <div
-        v-if="connectionsError && connections"
+        v-if="navigationError || (connectionsError && connections)"
         class="conn-note error"
         role="alert"
       >
-        {{ connectionsError }}
+        {{ navigationError ?? connectionsError }}
       </div>
       <div
         v-for="warning in connectionWarnings"
