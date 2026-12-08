@@ -20,6 +20,7 @@ import { pathologicalModule } from './test/fixtures/moduleInfo'
 import { createAppRouter } from './router'
 import { createMemoryHistory, createWebHashHistory, type Router, type RouterHistory } from 'vue-router'
 import { useReader } from './stores/reader'
+import { useLibrary } from './stores/library'
 import SearchScreen from './screens/SearchScreen.vue'
 import { useChatConversations } from './stores/chatConversations'
 import { useReadingPlan } from './stores/readingPlan'
@@ -1142,7 +1143,45 @@ describe('hash navigation and passage URLs', () => {
     expect(api.semanticSearch).toHaveBeenCalledOnce()
   })
 
+  it('keeps cached Search query and current-source results after a successful Library removal', async () => {
+    const web = { ...pathologicalModule, id: 'WEB', name: 'WEB', kind: 'scripture' as const, installed: true }
+    const kjv = { ...web, id: 'KJV', name: 'KJV', description: 'King James Bible' }
+    const catalog = (modules: ModuleInfo[]) => ({ modules, diagnostics: { repositories: [], usedCachedCatalog: false, refreshedAt: 1 } })
+    vi.mocked(api.catalog).mockResolvedValueOnce(catalog([web, kjv])).mockResolvedValue(catalog([web]))
+    vi.spyOn(api, 'uninstall').mockResolvedValue(undefined)
+    const search = vi.spyOn(api, 'search').mockResolvedValue([
+      { kind: 'scripture', module: 'WEB', book: 'Gen', bookName: 'Genesis', chapter: 1, verse: 1, content: 'Retained beginning' },
+      { kind: 'scripture', module: 'KJV', book: 'Gen', bookName: 'Genesis', chapter: 2, verse: 1, content: 'Removed beginning' }
+    ])
+    const app = await startApp('/search')
+    await app.get('input.query').setValue('beginning')
+    await app.get('input.query').trigger('keydown.enter')
+    await flushPromises()
+    expect(app.findAll('.result')).toHaveLength(2)
+    await navigate(app, 'Library')
+    await useLibrary().uninstall('KJV')
+    await navigate(app, 'Search')
+    expect((app.get('input.query').element as HTMLInputElement).value).toBe('beginning')
+    expect(app.get('.count').text()).toContain('Showing 1 result')
+    expect(app.findAll('.result')).toHaveLength(1)
+    expect(app.get('.result').text()).toContain('Retained beginning')
+    expect(app.text()).not.toContain('Removed beginning')
+    expect(search).toHaveBeenCalledOnce()
+    await app.get('.result').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/1/1')
+    router.back()
+    await flushPromises()
+    expect(app.get('.result').text()).toContain('Retained beginning')
+    expect(search).toHaveBeenCalledOnce()
+  })
+
   it('returns to cached general-book search results after opening a book', async () => {
+    vi.mocked(api.catalog).mockResolvedValue({
+      modules: [{ ...pathologicalModule, id: 'WEB', name: 'WEB', installed: true },
+        { ...pathologicalModule, id: 'Ancient', name: 'Ancient', type: 'GENBOOK', kind: 'general-book', collection: 'ancient-writings', installed: true }],
+      diagnostics: { repositories: [], usedCachedCatalog: false, refreshedAt: 1 }
+    })
     vi.spyOn(api, 'search').mockResolvedValue([
       { kind: 'general-book', module: 'Ancient', key: 'Entry', title: 'Entry', content: 'Entry content' }
     ])

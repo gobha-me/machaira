@@ -32,10 +32,12 @@ const submittedQuery = ref('')
 const error = ref<string | null>(null)
 const relatedFallback = ref<string | null>(null)
 let generation = 0
+const removedSources = new Set<string>()
 let cancelBackoff: (() => void) | undefined
 
 function invalidate(): void {
   generation += 1
+  removedSources.clear()
   cancelBackoff?.()
   loading.value = false
   retrying.value = false
@@ -74,11 +76,30 @@ const installedNames = computed(() => (
       : [...lib.installedBibles, ...lib.installedGeneralBooks]
 ).map((m) => m.name))
 
+const sourceKey = (kind: SearchHit['kind'], module: string) => `${kind}:${module}`
+const installedSources = computed(() => new Set([
+  ...lib.installedBibles.map(module => sourceKey('scripture', module.name)),
+  ...lib.installedGeneralBooks.map(module => sourceKey('general-book', module.name))
+]))
+function sourceAvailable(hit: SearchHit): boolean {
+  const key = sourceKey(hit.kind, hit.module)
+  return installedSources.value.has(key) && !removedSources.has(key)
+}
+// The cached screen stays mounted while Library updates. Remove obsolete hits
+// from the snapshot, and remember removals through any in-flight search (even
+// if the same source is reinstalled before the old response arrives).
+watch(installedSources, (current, previous) => {
+  for (const key of previous) if (!current.has(key)) removedSources.add(key)
+  const available = hits.value.filter(sourceAvailable)
+  if (available.length !== hits.value.length) hits.value = available
+}, { flush: 'sync' })
+
 const scriptureHits = computed(() => {
-  if (scope.value === 'Scripture') return hits.value.filter((h) => h.kind === 'scripture')
-  if (scope.value === 'Apocrypha') return hits.value.filter((h) => h.kind === 'scripture' && isDeuterocanonicalBook(h.book))
-  if (scope.value === 'Ancient writings') return hits.value.filter((h) => h.kind === 'general-book')
-  return hits.value
+  const available = hits.value.filter(sourceAvailable)
+  if (scope.value === 'Scripture') return available.filter((h) => h.kind === 'scripture')
+  if (scope.value === 'Apocrypha') return available.filter((h) => h.kind === 'scripture' && isDeuterocanonicalBook(h.book))
+  if (scope.value === 'Ancient writings') return available.filter((h) => h.kind === 'general-book')
+  return available
 })
 
 const showScripture = computed(() => scope.value !== 'Notes & journal')
@@ -148,7 +169,7 @@ async function execute(related = false) {
       try {
         const corpusResults = await searchCorpus()
         if (activeGeneration !== generation) return
-        hits.value = corpusResults
+        hits.value = corpusResults.filter(sourceAvailable)
         submittedQuery.value = query
         return
       } catch (e) {
@@ -182,6 +203,7 @@ function openNote(id: string) {
 }
 
 function openHit(h: SearchHit) {
+  if (!sourceAvailable(h)) return
   if (h.kind === 'general-book') {
     ui.openGeneralBook(h.module, h.key)
     return
