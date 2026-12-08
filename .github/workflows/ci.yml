@@ -85,3 +85,6 @@ jobs:
           MACHAIRA_COMPOSE_SMOKE: "1"
           MACHAIRA_SMOKE_IMAGE: machaira:compose-ci
         run: ./scripts/test-compose.sh
+
+      - name: Smoke test daily reading path
+        run: ./scripts/test-daily-path.sh
