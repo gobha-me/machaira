@@ -5,7 +5,13 @@ import { createPinia, setActivePinia } from 'pinia'
 import JournalScreen from './JournalScreen.vue'
 import userEvent from '@testing-library/user-event'
 import { getByRole } from '@testing-library/dom'
-import { api, type Note } from '../services/api'
+import { api, type ChapterPayload, type ConnectionNode, type Note } from '../services/api'
+import { createMemoryHistory } from 'vue-router'
+import { createAppRouter } from '../router'
+import { useLibrary } from '../stores/library'
+import { pathologicalModule } from '../test/fixtures/moduleInfo'
+import ConnectionsGraph from '../components/ConnectionsGraph.vue'
+import { deferred } from '../test/fixtures/deferred'
 import { useNotes } from '../stores/notes'
 import { useReader } from '../stores/reader'
 
@@ -98,5 +104,139 @@ describe('journal keyboard selection', () => {
     expect(notes.current?.body).toBe('Unsaved draft')
     expect(rows.map((row) => row.attributes('aria-pressed'))).toEqual(['false', 'true'])
     expect(wrapper.find('button.item button').exists()).toBe(false)
+  })
+})
+
+
+describe('Journal connection navigation ownership', () => {
+  const seed: ConnectionNode = { id: 'seed', module: 'KJV', book: 'John', bookName: 'John', chapter: 1, verseStart: 1, verseEnd: 1, label: 'John 1:1', content: 'Seed', seed: true }
+  const target: ConnectionNode = { ...seed, id: 'target', module: 'WEB', chapter: 2, verseStart: 2, verseEnd: 3, label: 'John 2:2–3', content: 'Target', seed: false }
+  const other: ConnectionNode = { ...seed, id: 'other', chapter: 3, label: 'John 3:1', seed: false }
+  const chapter = (module: string, n: number, nums = [1, 2, 3]): ChapterPayload => ({ module, book: 'John', bookName: 'John', chapter: n, verses: nums.map(v => ({ n: v, text: `Verse ${v}`, notes: [], segments: [], crossReferences: [] })) })
+  async function graph() {
+    wrapper.unmount()
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const reader = useReader()
+    const books = [{ code: 'John', name: 'John', chapters: 21, section: 'nt' as const }]
+    useLibrary().modules = ['KJV', 'WEB'].map(name => ({ ...pathologicalModule, id: name, name, kind: 'scripture', installed: true }))
+    reader.$patch({ ready: true, moduleName: 'KJV', book: 'John', chapter: 1, books, data: chapter('KJV', 1), selectedVerse: 1 })
+    const notes = useNotes()
+    notes.list = [{ ...note, refs: ['John 1:1 · KJV'] }, { ...note, id: 'other-note', title: 'Other note', refs: ['John 1:1 · KJV'] }]
+    notes.currentId = note.id
+    vi.spyOn(api, 'books').mockResolvedValue(books)
+    vi.spyOn(api, 'connections').mockResolvedValue({ nodes: [seed, target, other], edges: [{ source: seed.id, target: target.id, kind: 'cross-reference' }, { source: seed.id, target: other.id, kind: 'cross-reference' }], semanticState: 'ready', warnings: [] })
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/journal')
+    wrapper = mount(JournalScreen, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { MarkdownEditor: true } } })
+    await flushPromises()
+    wrapper.getComponent(ConnectionsGraph).vm.$emit('select', target)
+    await flushPromises()
+    return { reader, router, notes }
+  }
+  function action(label: string) {
+    return wrapper.findAll<HTMLButtonElement>('.detail-actions button').find(button => button.text() === label)!
+  }
+  it.each(['Read', 'Study'] as const)('opens the exact mapped range once through %s and disables overlapping actions', async screen => {
+    const { reader, router } = await graph()
+    const pending = deferred<ChapterPayload>()
+    const request = vi.spyOn(api, 'chapter').mockReturnValue(pending.promise)
+    await action(screen).trigger('click')
+    await flushPromises()
+    expect(action('Read').element.disabled).toBe(true)
+    expect(action('Study').element.disabled).toBe(true)
+    await action(screen === 'Read' ? 'Study' : 'Read').trigger('click')
+    await flushPromises()
+    expect(request).toHaveBeenCalledExactlyOnceWith('WEB', 'John', 2)
+    expect(reader.moduleName).toBe('KJV')
+    expect(reader.chapter).toBe(1)
+    pending.resolve(chapter('WEB', 2))
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe(screen.toLowerCase())
+    expect(reader.moduleName).toBe('WEB')
+    expect(reader.chapter).toBe(2)
+    expect(reader.selectedVerses).toEqual([2, 3])
+  })
+
+  it('cannot route or commit a delayed passage after leaving Journal', async () => {
+    const { reader, router } = await graph()
+    const pending = deferred<ChapterPayload>()
+    vi.spyOn(api, 'chapter').mockReturnValue(pending.promise)
+    await action('Read').trigger('click')
+    await flushPromises()
+    await router.push('/settings')
+    pending.resolve(chapter('WEB', 2))
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('settings')
+    expect(reader.moduleName).toBe('KJV')
+    expect(reader.loadedPassage?.chapter).toBe(1)
+    expect(reader.selectedVerses).toEqual([1])
+  })
+
+  it('disowns a pending passage on unmount even before the route changes', async () => {
+    const { reader, router } = await graph()
+    const pending = deferred<ChapterPayload>()
+    vi.spyOn(api, 'chapter').mockReturnValue(pending.promise)
+    await action('Study').trigger('click')
+    await flushPromises()
+    const push = vi.spyOn(router, 'push')
+    wrapper.unmount()
+    pending.resolve(chapter('WEB', 2))
+    await flushPromises()
+    expect(push).not.toHaveBeenCalled()
+    expect(reader.moduleName).toBe('KJV')
+    expect(reader.loadedPassage?.chapter).toBe(1)
+  })
+
+  it('cancels a pending passage when the note changes, even if the next graph selects the same node', async () => {
+    const { reader, router, notes } = await graph()
+    const pending = deferred<ChapterPayload>()
+    vi.spyOn(api, 'chapter').mockReturnValue(pending.promise)
+    await action('Study').trigger('click')
+    await flushPromises()
+    notes.select('other-note')
+    await flushPromises()
+    wrapper.getComponent(ConnectionsGraph).vm.$emit('select', target)
+    await flushPromises()
+    pending.resolve(chapter('WEB', 2))
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('journal')
+    expect(reader.moduleName).toBe('KJV')
+    expect(reader.loadedPassage?.chapter).toBe(1)
+    expect(action('Read').element.disabled).toBe(false)
+  })
+
+  it('lets a newly selected connection open while the cancelled resolution is still pending', async () => {
+    const { reader, router } = await graph()
+    const pending = deferred<ChapterPayload>()
+    const request = vi.spyOn(api, 'chapter').mockReturnValueOnce(pending.promise).mockResolvedValueOnce(chapter('KJV', 3))
+    await action('Read').trigger('click')
+    await flushPromises()
+    wrapper.getComponent(ConnectionsGraph).vm.$emit('select', other)
+    await flushPromises()
+    expect(action('Study').element.disabled).toBe(false)
+    await action('Study').trigger('click')
+    await flushPromises()
+    expect(request.mock.calls).toEqual([['WEB', 'John', 2], ['KJV', 'John', 3]])
+    expect(router.currentRoute.value.name).toBe('study')
+    pending.resolve(chapter('WEB', 2))
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('study')
+    expect(reader.moduleName).toBe('KJV')
+    expect(reader.loadedPassage?.chapter).toBe(3)
+  })
+
+  it.each(['missing range', 'failure'] as const)('keeps the previous passage and reports an unavailable connection (%s)', async outcome => {
+    const { reader, router } = await graph()
+    const request = vi.spyOn(api, 'chapter')
+    if (outcome === 'failure') request.mockRejectedValue(new Error('offline'))
+    else request.mockResolvedValue(chapter('WEB', 2, [2]))
+    await action('Read').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('journal')
+    expect(reader.moduleName).toBe('KJV')
+    expect(reader.loadedPassage?.chapter).toBe(1)
+    expect(wrapper.get('[role="alert"]').text()).toContain('Could not open John 2:2–3')
+    expect(action('Read').element.disabled).toBe(false)
   })
 })
