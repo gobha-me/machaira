@@ -33,8 +33,8 @@ const title = computed(() => {
   if (!supported.value) return 'No configured voice-input provider is available in this browser'
   if (props.disabled) return `Voice input for ${props.label} is currently unavailable`
   if (phase.value === 'starting') return 'Requesting microphone access'
-  if (phase.value === 'recording') return `Release to transcribe with ${providerLabel.value}`
-  if (phase.value === 'transcribing') return `${providerLabel.value} is transcribing · press to cancel`
+  if (phase.value === 'recording') return `Release to transcribe with ${providerLabel.value} and append to current text`
+  if (phase.value === 'transcribing') return `${providerLabel.value} is transcribing · appends to current text · press to cancel`
   if (error.value) return error.value
   if (notice.value) return notice.value
   return `Hold to dictate ${props.label}`

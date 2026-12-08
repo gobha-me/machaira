@@ -111,7 +111,7 @@ function joinTranscript(base: string, spoken: string): string {
   const cleanSpoken = spoken.trim()
   if (!base) return cleanSpoken
   if (!cleanSpoken) return base
-  return `${base} ${cleanSpoken}`
+  return `${base}${/\s$/.test(base) ? '' : ' '}${cleanSpoken}`
 }
 
 export function createSpeechRecognitionController(
@@ -137,7 +137,6 @@ export function createSpeechRecognitionController(
   let chunks: Blob[] = []
   let chunkBytes = 0
   let startedAt = 0
-  let baseDraft = ''
   let browserTranscript = ''
   let browserFailure: string | null = null
   let recorderFailure: string | null = null
@@ -203,7 +202,6 @@ export function createSpeechRecognitionController(
     phase.value = 'starting'
     error.value = null
     notice.value = null
-    baseDraft = draft.value.trimEnd()
     browserTranscript = ''
     browserFailure = null
     recorderFailure = null
@@ -296,7 +294,9 @@ export function createSpeechRecognitionController(
       currentProvider.value = tier
       if (tier === 'browser') {
         if (browserTranscript && !browserFailure) {
-          draft.value = joinTranscript(baseDraft, browserTranscript)
+          // The composer remains editable while dictation is pending. Append
+          // to the current text, never a snapshot from the recording start.
+          draft.value = joinTranscript(draft.value, browserTranscript)
           notice.value = 'Transcribed with Browser STT'
           finish()
           return
@@ -309,7 +309,7 @@ export function createSpeechRecognitionController(
           notice.value = failures.length ? `${failures.at(-1)} · trying ${tierLabel(tier)}` : `Using ${tierLabel(tier)}`
           const transcript = await environment.transcribe(tier, audio, durationMs, transcriptionAbort.signal)
           if (token !== generation) return
-          draft.value = joinTranscript(baseDraft, transcript)
+          draft.value = joinTranscript(draft.value, transcript)
           notice.value = `Transcribed with ${tierLabel(tier)}`
           finish()
           return

@@ -139,6 +139,63 @@ describe('voice-input provider controller', () => {
     expect(controller.notice.value).toBe('Transcribed with Browser STT')
   })
 
+  it.each([
+    ['hope', 'hope and patience'],
+    ['', 'and patience'],
+    ['hope\n  ', 'hope\n  and patience']
+  ])('appends a delayed browser final result to the current text (%j)', async (edited, expected) => {
+    const draft = ref('faith')
+    const controller = createSpeechRecognitionController(draft, { config: () => browserOnly }, environment({ recognition: FakeConstructor }))
+    await controller.start()
+    const recognition = FakeRecognition.instances[0]!
+    recognition.stop.mockImplementation(() => {})
+    const stopping = controller.stop()
+    draft.value = edited
+    recognition.result(' and patience ')
+    recognition.onend?.()
+    await stopping
+    expect(draft.value).toBe(expected)
+    expect(controller.phase.value).toBe('idle')
+    expect(controller.notice.value).toBe('Transcribed with Browser STT')
+  })
+
+  it.each([
+    ['hope', 'hope and patience'],
+    ['', 'and patience'],
+    ['pasted text  ', 'pasted text  and patience']
+  ])('appends a deferred remote transcript to the current text (%j)', async (edited, expected) => {
+    const draft = ref('faith')
+    let resolve!: (text: string) => void
+    const transcribe = vi.fn<VoiceInputEnvironment['transcribe']>(() => new Promise(done => { resolve = done }))
+    const config: SttConfig = { order: ['local'], local: localEndpoint, cloud: null }
+    const controller = createSpeechRecognitionController(draft, { config: () => config }, environment({ capture: async () => stream(), createRecorder: () => new FakeRecorder(), transcribe }))
+    await controller.start()
+    const stopping = controller.stop()
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalledOnce())
+    draft.value = edited
+    resolve(' and patience ')
+    await stopping
+    expect(draft.value).toBe(expected)
+    expect(controller.phase.value).toBe('idle')
+    expect(controller.notice.value).toBe('Transcribed with Local STT')
+  })
+
+  it('leaves an intervening edit intact if the remote transcription fails', async () => {
+    const draft = ref('faith')
+    let reject!: (error: Error) => void
+    const transcribe = vi.fn<VoiceInputEnvironment['transcribe']>(() => new Promise((_resolve, fail) => { reject = fail }))
+    const config: SttConfig = { order: ['local'], local: localEndpoint, cloud: null }
+    const controller = createSpeechRecognitionController(draft, { config: () => config }, environment({ capture: async () => stream(), createRecorder: () => new FakeRecorder(), transcribe }))
+    await controller.start()
+    const stopping = controller.stop()
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalledOnce())
+    draft.value = 'Edited while waiting'
+    reject(new Error('offline'))
+    await stopping
+    expect(draft.value).toBe('Edited while waiting')
+    expect(controller.error.value).toBe('offline')
+  })
+
   it('records independently of SpeechRecognition for a local provider', async () => {
     let now = 1000
     const recorder = new FakeRecorder()
@@ -226,11 +283,12 @@ describe('voice-input provider controller', () => {
     await controller.start()
     const stopping = controller.stop()
     await vi.waitFor(() => expect(transcribe).toHaveBeenCalledOnce())
+    draft.value = 'Keep my edit'
     controller.cancel()
     resolveTranscript('stale')
     await stopping
 
-    expect(draft.value).toBe('keep')
+    expect(draft.value).toBe('Keep my edit')
     expect(controller.phase.value).toBe('idle')
     expect(controller.notice.value).toBe('Voice input cancelled')
   })
