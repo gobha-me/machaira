@@ -1,24 +1,5 @@
 [
   {
-    "rule": "landmark-unique",
-    "node": ".app-main",
-    "reason": "Library main duplicates the shell main.",
-    "issue": "https://github.com/gobha-me/machaira/issues/317",
-    "screens": [
-      "library"
-    ],
-    "themes": [
-      "paper",
-      "ink",
-      "cream",
-      "softBlue"
-    ],
-    "viewports": [
-      320,
-      1280
-    ]
-  },
-  {
     "rule": "page-has-heading-one",
     "node": "html",
     "reason": "Journal lacks a level-one heading.",
