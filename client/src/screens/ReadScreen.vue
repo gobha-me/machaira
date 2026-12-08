@@ -1158,7 +1158,7 @@ function menuNote() {
               class="word-card"
             >
               <div class="word-card-head">
-                <span class="word-card-label">Compare · {{ reader.bookName }} {{ reader.chapter }}:{{ compareFocusLabel }}</span>
+                <span class="word-card-label">Compare · {{ reader.bookName }} {{ reader.chapter }}{{ compareFocusLabel ? `:${compareFocusLabel}` : '' }}</span>
                 <button
                   class="word-card-close hover-ink"
                   @click="closeCompare"
