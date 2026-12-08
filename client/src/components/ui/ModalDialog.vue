@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { activateModal, deactivateModal, isForeground } from './modalStack'
 
 defineProps<{ labelledby: string; placement?: 'end' | 'above-phone-bar' }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
 const root = ref<HTMLElement | null>(null)
 const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-const background: Array<{ element: Element; inert: string | null; hidden: string | null }> = []
+let entry: ReturnType<typeof activateModal> | undefined
 
 function controls(): HTMLElement[] {
   return Array.from(root.value?.querySelectorAll<HTMLElement>(
@@ -25,13 +26,15 @@ function focusFirst(): void {
 }
 
 function containFocus(event: FocusEvent): void {
+  if (!isForeground(entry)) return
   if (event.target instanceof Node && !root.value?.contains(event.target)) focusFirst()
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (!isForeground(entry)) return
   if (event.key === 'Escape') {
     event.preventDefault()
-    event.stopPropagation()
+    event.stopImmediatePropagation()
     emit('close')
   } else if (event.key === 'Tab') {
     const targets = controls()
@@ -48,15 +51,13 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
+function closeForeground(): void {
+  if (isForeground(entry)) emit('close')
+}
+
 onMounted(() => {
-  // Teleport leaves the dialog outside the app so the background can be made inert.
-  // Preserve existing attributes, including an already-hidden background.
-  for (const element of document.body.children) {
-    if (element === root.value || element.contains(root.value)) continue
-    background.push({ element, inert: element.getAttribute('inert'), hidden: element.getAttribute('aria-hidden') })
-    element.setAttribute('inert', '')
-    element.setAttribute('aria-hidden', 'true')
-  }
+  if (!root.value) return
+  entry = activateModal(root.value, opener, focusFirst)
   document.addEventListener('focusin', containFocus)
   // A removed focused control can leave focus on body; keep Tab contained there too.
   document.addEventListener('keydown', onKeydown)
@@ -66,13 +67,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('focusin', containFocus)
   document.removeEventListener('keydown', onKeydown)
-  for (const { element, inert, hidden } of background) {
-    if (inert === null) element.removeAttribute('inert')
-    else element.setAttribute('inert', inert)
-    if (hidden === null) element.removeAttribute('aria-hidden')
-    else element.setAttribute('aria-hidden', hidden)
-  }
-  if (opener?.isConnected) opener.focus()
+  if (entry) deactivateModal(entry)
 })
 </script>
 
@@ -87,7 +82,7 @@ onBeforeUnmount(() => {
       aria-modal="true"
       :aria-labelledby="labelledby"
       tabindex="-1"
-      @click.self="emit('close')"
+      @click.self="closeForeground"
     >
       <slot />
     </div>
