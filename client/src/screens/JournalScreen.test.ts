@@ -86,6 +86,71 @@ describe('journal mutation feedback', () => {
 })
 
 
+describe('Journal tag draft ownership', () => {
+  const second = { ...note, id: 'second', title: 'Second note' }
+  async function setup() {
+    const notes = useNotes()
+    notes.list = [note, second]
+    notes.currentId = note.id
+    await flushPromises()
+    const input = () => wrapper.get<HTMLInputElement>('input.tag-input')
+    const update = vi.spyOn(api, 'updateNote').mockImplementation(async (id, patch) => ({ ...notes.list.find(n => n.id === id)!, ...patch }))
+    return { notes, input, update }
+  }
+
+  it('clears unsubmitted text when switching notes and saves ordinary tags only to their intended ID', async () => {
+    const { notes, input, update } = await setup()
+    await input().setValue('prayer')
+    await wrapper.findAll('button.item')[1]!.trigger('click')
+    expect(notes.currentId).toBe(second.id)
+    expect(input().element.value).toBe('')
+    await input().trigger('keydown.enter')
+    notes.flushPending()
+    await flushPromises()
+    expect(update).not.toHaveBeenCalled()
+    expect(notes.current?.tags).toEqual([])
+
+    await input().setValue('  MeRcY  ')
+    await input().trigger('keydown.enter')
+    await input().setValue('MERCY')
+    await input().trigger('keydown.enter')
+    notes.flushPending()
+    await flushPromises()
+    expect(update).toHaveBeenCalledExactlyOnceWith(second.id, expect.objectContaining({ tags: ['mercy'] }), true)
+    expect(notes.list.find(n => n.id === note.id)?.tags).toEqual([])
+    await wrapper.get('button.tag').trigger('click')
+    notes.flushPending()
+    await flushPromises()
+    expect(update).toHaveBeenLastCalledWith(second.id, expect.objectContaining({ tags: [] }), true)
+    expect(update).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['create', 'delete'] as const)('clears the pending tag when %s changes the selected note', async operation => {
+    const { notes, input, update } = await setup()
+    await input().setValue('unfinished')
+    if (operation === 'create') {
+      vi.spyOn(api, 'createNote').mockResolvedValue({ ...note, id: 'created', title: 'New note' })
+      await wrapper.get('button.new').trigger('click')
+    } else {
+      vi.spyOn(api, 'deleteNote').mockResolvedValue(undefined)
+      await wrapper.get('button.del').trigger('click')
+    }
+    await flushPromises()
+    const expected = operation === 'create' ? 'created' : second.id
+    expect(notes.currentId).toBe(expected)
+    expect(input().element.value).toBe('')
+    await input().trigger('keydown.enter')
+    notes.flushPending()
+    await flushPromises()
+    expect(update).not.toHaveBeenCalled()
+    await input().setValue('fresh')
+    await input().trigger('keydown.enter')
+    notes.flushPending()
+    await flushPromises()
+    expect(update).toHaveBeenCalledExactlyOnceWith(expected, expect.objectContaining({ tags: ['fresh'] }), true)
+  })
+})
+
 describe('journal keyboard selection', () => {
   it.each(['{Enter}', ' '])('selects an untitled failed-save row with %s without losing its draft', async (key) => {
     const user = userEvent.setup()
