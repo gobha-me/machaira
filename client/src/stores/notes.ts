@@ -3,6 +3,24 @@ import { toRaw } from 'vue'
 import { api, type Note } from '../services/api'
 import { clearNoteDraft, readNoteDrafts, writeNoteDraft } from '../services/noteDrafts'
 
+// New passage notes have no server ID yet. Keep a session-memory slot per
+// surface, separate from the existing Journal edit outbox.
+export type PassageNoteSurface = 'read' | 'study'
+export interface PassageNoteDraft {
+  title: string
+  body: string
+  anchor: string | null
+  error: string | null
+  saving: boolean
+  lastCreated: Note | null
+}
+function emptyPassageDraft(): PassageNoteDraft {
+  return { title: '', body: '', anchor: null, error: null, saving: false, lastCreated: null }
+}
+function emptyPassageDrafts(): Record<PassageNoteSurface, PassageNoteDraft> {
+  return { read: emptyPassageDraft(), study: emptyPassageDraft() }
+}
+
 interface NotesState {
   list: Note[]
   currentId: string | null
@@ -17,6 +35,7 @@ interface NotesState {
   draftError: string | null
   draftWriteFailures: Record<string, boolean>
   storedDrafts: Record<string, Note>
+  passageDrafts: Record<PassageNoteSurface, PassageNoteDraft>
   deleting: Record<string, boolean>
   deleted: Note[]
   restoring: Record<string, boolean>
@@ -62,6 +81,7 @@ export const useNotes = defineStore('notes', {
     draftError: null,
     draftWriteFailures: {},
     storedDrafts: {},
+    passageDrafts: emptyPassageDrafts(),
     deleting: {},
     deleted: [],
     restoring: {}
@@ -357,6 +377,7 @@ export const useNotes = defineStore('notes', {
       this.draftError = null
       this.draftWriteFailures = {}
       this.storedDrafts = {}
+      this.passageDrafts = emptyPassageDrafts()
       this.deleting = {}
       this.deleted = []
       this.restoring = {}

@@ -6,6 +6,7 @@ import { within, getByRole, queryByRole, fireEvent } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import JournalScreen from './JournalScreen.vue'
 import ReadScreen from './ReadScreen.vue'
+import StudyScreen from './StudyScreen.vue'
 import readScreenSource from './ReadScreen.vue?raw'
 import { parseVerseMarkup } from '../../../server/src/text'
 import { lsvPoetryVerse } from '../../../server/test/fixtures/verse-markup'
@@ -1563,6 +1564,139 @@ describe('inline verse notes', () => {
     action.click()
     await flushPromises()
   }
+
+  it('recovers a failed quoted draft after unmount on another chapter and retries its original reference', async () => {
+    const create = vi.spyOn(api, 'createNote')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(async seed => ({ ...rangeNote, ...seed }))
+    const first = firstText(wrapper.get('[data-selection-text]').element)
+    await selectText(first, 7, first, 16)
+    textAction('Note').click()
+    await flushPromises()
+    await wrapper.get('[aria-label="Note title"]').setValue('Opening thought')
+    const body = '> beginning\n\nMy reflection'
+    await wrapper.get('[aria-label="Note body"]').setValue(body)
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('.note-composer [role="alert"]').text()).toContain('offline')
+
+    wrapper.unmount()
+    const reader = useReader()
+    reader.chapter = 2
+    reader.data = { ...reader.data!, chapter: 2 }
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [getActivePinia()!] } })
+    await flushPromises()
+    expect(wrapper.get('.note-anchor').text()).toBe('John 1:1 · KJV')
+    expect(wrapper.get('[aria-label="Note title"]').element).toHaveProperty('value', 'Opening thought')
+    expect(wrapper.get('[aria-label="Note body"]').element).toHaveProperty('value', body)
+    expect(wrapper.get('.note-composer [role="alert"]').text()).toContain('offline')
+    await wrapper.get('.note-composer').trigger('submit')
+    await flushPromises()
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenLastCalledWith({ title: 'Opening thought', body, tags: [], refs: ['John 1:1 · KJV'] })
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+    wrapper.unmount()
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [getActivePinia()!] } })
+    await flushPromises()
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+  })
+
+  it('shares the pending creation across a remount and clears the recovered composer only on acknowledgement', async () => {
+    let finish!: (note: typeof rangeNote) => void
+    const create = vi.spyOn(api, 'createNote').mockReturnValue(new Promise(resolve => { finish = resolve }))
+    await beginNote()
+    await wrapper.get('[aria-label="Note body"]').setValue('Still pending')
+    await wrapper.get('.note-composer').trigger('submit')
+    wrapper.unmount()
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [getActivePinia()!] } })
+    await flushPromises()
+    expect(wrapper.get('[aria-label="Note body"]').element).toHaveProperty('value', 'Still pending')
+    expect(wrapper.get('button.note-save').attributes('disabled')).toBeDefined()
+    await wrapper.get('.note-composer').trigger('submit')
+    expect(create).toHaveBeenCalledOnce()
+    finish({ ...rangeNote, body: 'Still pending', refs: ['John 1:1 · KJV'] })
+    await flushPromises()
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+    expect(useNotes().list[0]?.body).toBe('Still pending')
+  })
+
+  it('keeps distinct Read and Study drafts and clears both on the existing account reset', async () => {
+    const notes = useNotes()
+    notes.activateUser('reader-a')
+    await beginNote()
+    await wrapper.get('[aria-label="Note title"]').setValue('Read draft')
+    await wrapper.get('[aria-label="Note body"]').setValue('Private read text')
+    wrapper.unmount()
+    vi.spyOn(api, 'compare').mockResolvedValue({ bookName: 'John', translations: [] })
+    const pinia = getActivePinia()!
+    useReader().selectVerse(2)
+    const study = mount(StudyScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      study.get<HTMLElement>('.notes-disclosure summary').element.click()
+      await study.get('[aria-label="Note body"]').setValue('Private study text')
+      expect(study.get('.note-box .sub').text()).toBe('John 1:2 · KJV')
+    } finally { study.unmount() }
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    await flushPromises()
+    expect(wrapper.get('.note-anchor').text()).toBe('John 1:1 · KJV')
+    expect(wrapper.get('[aria-label="Note title"]').element).toHaveProperty('value', 'Read draft')
+    expect(wrapper.get('[aria-label="Note body"]').element).toHaveProperty('value', 'Private read text')
+    notes.activateUser('reader-b')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Private read text')
+    expect((wrapper.find('[aria-label="Note body"]').exists() ? wrapper.get<HTMLTextAreaElement>('[aria-label="Note body"]').element.value : '')).toBe('')
+    wrapper.unmount()
+    const nextStudy = mount(StudyScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      expect(nextStudy.get('[aria-label="Note body"]').element).toHaveProperty('value', '')
+      expect(nextStudy.get('.notes-disclosure').attributes('open')).toBeUndefined()
+    } finally { nextStudy.unmount() }
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    await flushPromises()
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+  })
+
+  it('restores a title-only draft, then explicitly discards it and restores verse focus', async () => {
+    await beginNote()
+    await wrapper.get('[aria-label="Note title"]').setValue('Title only')
+    wrapper.unmount()
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [getActivePinia()!] } })
+    await flushPromises()
+    expect(wrapper.get('[aria-label="Note title"]').element).toHaveProperty('value', 'Title only')
+    expect(wrapper.get('button.note-save').attributes('disabled')).toBeDefined()
+    await wrapper.get('button.note-discard').trigger('click')
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('[aria-label="Select verse 1"]').element)
+    wrapper.unmount()
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [getActivePinia()!] } })
+    await flushPromises()
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+  })
+
+  it('does not let an old account’s pending create clear or populate the next account’s draft', async () => {
+    const notes = useNotes()
+    notes.activateUser('reader-a')
+    let acknowledge!: (note: typeof rangeNote) => void
+    vi.spyOn(api, 'createNote').mockReturnValue(new Promise(resolve => { acknowledge = resolve }))
+    await beginNote()
+    await wrapper.get('[aria-label="Note body"]').setValue('Old account')
+    await wrapper.get('.note-composer').trigger('submit')
+    wrapper.unmount()
+    notes.activateUser('reader-b')
+    wrapper = mount(ReadScreen, { attachTo: document.body, global: { plugins: [getActivePinia()!] } })
+    await flushPromises()
+    expect(wrapper.find('.note-composer').exists()).toBe(false)
+    await beginNote()
+    await wrapper.get('[aria-label="Note body"]').setValue('New account')
+    acknowledge({ ...rangeNote, body: 'Old account' })
+    await flushPromises()
+    expect(notes.list).toEqual([])
+    expect(wrapper.get('[aria-label="Note body"]').element).toHaveProperty('value', 'New account')
+    expect(wrapper.get('button.note-save').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('.inline-confirmation').exists()).toBe(false)
+  })
 
   it('focuses before the Note click returns and keeps input delivered before Vue renders', async () => {
     const first = firstText(wrapper.get('[data-selection-text]').element)

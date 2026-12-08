@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-defineProps<{ title: string; body: string; anchor: string; saving: boolean; error: string | null }>()
-defineEmits<{ 'update:title': [value: string]; 'update:body': [value: string]; save: [] }>()
+defineProps<{ title: string; body: string; anchor: string; saving: boolean; error: string | null; discardable: boolean }>()
+defineEmits<{ 'update:title': [value: string]; 'update:body': [value: string]; save: []; discard: [] }>()
 const bodyEl = ref<HTMLTextAreaElement | null>(null)
 defineExpose({
   focus: (body: string) => {
@@ -51,6 +51,15 @@ defineExpose({
     >
       {{ saving ? 'Saving…' : 'Save note' }}
     </button>
+    <button
+      v-if="discardable"
+      type="button"
+      class="note-discard"
+      :disabled="saving"
+      @click="$emit('discard')"
+    >
+      Discard draft
+    </button>
   </form>
 </template>
 
@@ -60,6 +69,7 @@ defineExpose({
 input, textarea { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); font: inherit; }
 textarea { min-height: 100px; resize: vertical; }
 button { color: var(--accent); }
+.note-discard { margin-left: 12px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; min-height: 44px; font: inherit; }
 :global(:root[data-theme="ink"] .note-composer .note-save) {
   background: var(--card);
   border-color: var(--accent);

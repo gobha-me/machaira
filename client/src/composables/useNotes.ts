@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
-import { useNotes as useNotesStore } from '../stores/notes'
+import { useNotes as useNotesStore, type PassageNoteDraft, type PassageNoteSurface } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import { parsePassageRef } from '../utils/passageRef'
 import { inlineNoteVerses, noteMatchesSelection } from '../utils/inlineNotes'
@@ -10,24 +10,32 @@ import type { ChapterVerseMapping } from '@machaira/scripture'
 // Note-taking capability shared by Read and Study: a quick-capture composer anchored to the
 // current passage (verse, range, or chapter) plus the list of notes on that passage. Extracted
 // so both surfaces build the capability once rather than keeping divergent copies.
-export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
+export function useNotes({ surface = 'study', retainAnchorWhileEmpty = false }: { surface?: PassageNoteSurface; retainAnchorWhileEmpty?: boolean } = {}) {
   const reader = useReader()
   const notes = useNotesStore()
   const ui = useUi()
 
-  const title = ref('')
-  const body = ref('')
+  const draft = computed(() => notes.passageDrafts[surface])
+  function field<K extends keyof PassageNoteDraft>(key: K) {
+    return computed({
+      get: () => draft.value[key],
+      set: (value: PassageNoteDraft[K]) => { draft.value[key] = value }
+    })
+  }
+  const title = field('title')
+  const body = field('body')
   const bodyEl = ref<HTMLTextAreaElement | null>(null)
   const saved = ref(false)
   const savedNote = ref<Note | null>(null)
-  const error = ref<string | null>(null)
-  const saving = ref(false)
-  const selectedAnchor = ref<string | null>(null)
+  const error = field('error')
+  const saving = field('saving')
+  const selectedAnchor = field('anchor')
   const anchor = computed(() => selectedAnchor.value ?? reader.currentRef)
+  const hasDraft = computed(() => Boolean(body.value.trim() || title.value.trim()))
   // Pin the current passage on first input unless an action already anchored the composer.
   // Read uses the anchor to position its inline composer even while the fields are empty.
   watch(
-    () => Boolean(body.value.trim() || title.value.trim()),
+    hasDraft,
     (hasDraft) => {
       if (!hasDraft) {
         if (!retainAnchorWhileEmpty) selectedAnchor.value = null
@@ -39,6 +47,14 @@ export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
   )
   let savedTimer: ReturnType<typeof setTimeout> | undefined
   onScopeDispose(() => clearTimeout(savedTimer))
+  // A create acknowledgement may arrive after this surface remounts. Listen to
+  // the shared slot, but keep the temporary confirmation local to the view.
+  watch(() => draft.value.lastCreated, created => {
+    clearTimeout(savedTimer)
+    savedNote.value = created
+    saved.value = !!created
+    if (created) savedTimer = setTimeout(() => (saved.value = false), 1800)
+  })
 
   const passage = computed(() => {
     const loaded = reader.loadedPassage
@@ -91,15 +107,19 @@ export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
   })
 
   async function save() {
-    const text = body.value.trim()
-    if (!text || saving.value) return
-    const originalTitle = title.value
-    const originalBody = body.value
+    // Capture this account's slot rather than dereferencing the current slot
+    // after await. Reset replaces the slots, so a late response cannot alter
+    // another member's draft. The notes store also guards its create response.
+    const current = draft.value
+    const text = current.body.trim()
+    if (!text || current.saving) return
+    const originalTitle = current.title
+    const originalBody = current.body
     const originalAnchor = anchor.value
-    error.value = null
+    current.error = null
     saved.value = false
     clearTimeout(savedTimer)
-    saving.value = true
+    current.saving = true
     try {
       const created = await notes.create({
         title: originalTitle.trim() || originalAnchor,
@@ -107,17 +127,26 @@ export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
         refs: [originalAnchor]
       })
       if (!created) return
-      savedNote.value = created
-      if (title.value === originalTitle) title.value = ''
-      if (body.value === originalBody) body.value = ''
-      if (!body.value && !title.value && selectedAnchor.value === originalAnchor) selectedAnchor.value = null
-      saved.value = true
-      savedTimer = setTimeout(() => (saved.value = false), 1800)
+      if (current.anchor === originalAnchor) {
+        if (current.title === originalTitle) current.title = ''
+        if (current.body === originalBody) current.body = ''
+        if (!current.body && !current.title) current.anchor = null
+      }
+      current.lastCreated = created
     } catch (cause) {
-      error.value = `Could not create note: ${(cause as Error).message}`
+      current.error = `Could not create note: ${(cause as Error).message}`
     } finally {
-      saving.value = false
+      current.saving = false
     }
+  }
+
+  function discard() {
+    if (saving.value) return
+    title.value = ''
+    body.value = ''
+    selectedAnchor.value = null
+    error.value = null
+    draft.value.lastCreated = null
   }
 
   function openNote(id: string) {
@@ -156,5 +185,5 @@ export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
     return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
   }
 
-  return { title, body, bodyEl, saved, savedNote, error, saving, anchor, anchorPassage, anchorSelection, passageNotes, noteVerses, save, openNote, focusComposer, relDate }
+  return { title, body, bodyEl, saved, savedNote, error, saving, hasDraft, discard, anchor, anchorPassage, anchorSelection, passageNotes, noteVerses, save, openNote, focusComposer, relDate }
 }
