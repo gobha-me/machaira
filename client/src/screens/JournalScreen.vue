@@ -485,7 +485,7 @@ onMounted(async () => {
 .tagchip {
   font-size: 10px;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--ink);
   background: color-mix(in oklab, var(--accent) 8%, transparent);
   border-radius: 4px;
   padding: 2px 6px;
