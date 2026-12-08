@@ -11,7 +11,6 @@ import { useCompare } from '../composables/useCompare'
 import { useWordStudy } from '../composables/useWordStudy'
 import { useNotes } from '../composables/useNotes'
 import { useNotes as useNotesStore } from '../stores/notes'
-import { inlineNoteVerses } from '../utils/inlineNotes'
 import { selectedScripture } from '../utils/textSelection'
 import { moduleAccessibleName, moduleFullName, moduleLabel, moduleShortCode } from '../utils/moduleLabel'
 import InlineNote from '../components/InlineNote.vue'
@@ -511,7 +510,7 @@ const notes = useNotesStore()
 const {
   anchor: noteAnchor, anchorPassage, anchorSelection: anchorNoteSelection,
   title: noteTitle, body: noteBody, savedNote, error: noteError, saving: noteSaving,
-  save: saveNote, openNote
+  save: saveNote, openNote, noteVerses
 } = useNotes({ retainAnchorWhileEmpty: true })
 const composerOpen = ref(false)
 const composer = ref<InstanceType<typeof NoteComposer> | null>(null)
@@ -525,9 +524,6 @@ const expandedNotes = ref<string[]>([])
 const inlineError = ref<string | null>(null)
 const verseNumbers = computed(() => reader.loadedPassage?.verses.map((verse) => verse.n) ?? [])
 const filedNote = computed(() => notes.list.find((note) => note.id === savedNote.value?.id))
-function noteVerses(note: Pick<Note, 'refs'>) {
-  return inlineNoteVerses(note.refs, reader.bookName, reader.chapter, verseNumbers.value)
-}
 const noteLocations = computed(() => new Map(
   [...notes.list, ...notes.deleted].map((note) => [note.id, noteVerses(note)])
 ))

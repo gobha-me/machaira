@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 // node-sword-interface is a CommonJS native addon.
 import NodeSwordInterface from 'node-sword-interface'
 import { bookInfo } from './books.js'
+import type { ChapterVerseMapping } from '@machaira/scripture'
 import { stripMarkup, parseVerseMarkup, parseCommentaryMarkup, type VerseNote, type VerseSegment } from './text.js'
 import { parseOsisTargets, type ScriptureTarget } from './scripture-reference.js'
 import { auditedCoverage } from './catalog-audit.js'
@@ -839,6 +840,48 @@ export function searchModules(
       }
     }
     return results
+  })
+}
+
+/** Map a chapter into the numbering of each requested installed note-source Bible, without reading text. */
+export function mapChapterReferences(
+  module: string, book: string, chapter: number, requested: readonly string[]
+): Promise<ChapterVerseMapping[]> {
+  return withSword(() => {
+    const nsi = sword()
+    const metadata = (name: string) => {
+      const local = nsi.getLocalModule(name)
+      if (!local || local.locked || String(local.type) !== 'Biblical Texts') return null
+      const books = new Set(nsi.getBookList(name) ?? [])
+      const counts = new Map<string, number>()
+      const count = (book: string, chapter: number) => {
+        const key = `${book}.${chapter}`
+        let verses = counts.get(key)
+        if (verses === undefined) {
+          verses = books.has(book) && chapter >= 1 && chapter <= nsi.getBookChapterCount(name, book)
+            ? nsi.getChapterVerseCount(name, book, chapter) : 0
+          counts.set(key, verses)
+        }
+        return verses
+      }
+      return { system: String(local.versification || 'KJV'), count }
+    }
+    const source = metadata(module)
+    const verseCount = source?.count(book, chapter) ?? 0
+    if (!source || verseCount < 1) return []
+    return [...new Set(requested)].flatMap((name): ChapterVerseMapping[] => {
+      const target = name === module ? source : metadata(name)
+      if (!target) return []
+      return [{ module: name, verses: Array.from({ length: verseCount }, (_, index) => {
+        const verse = index + 1
+        const mapped = source.system === target.system
+          ? [{ book, chapter, verseStart: verse, verseEnd: verse }]
+          : parseOsisTargets(nsi.mapVersificationReference(`${book}.${chapter}.${verse}`, source.system, target.system))
+        const targets = mapped.filter(ref => ref.verseStart !== null && ref.verseEnd !== null &&
+          ref.verseStart >= 1 && ref.verseEnd <= target.count(ref.book, ref.chapter))
+        return { verse, targets }
+      }) }]
+    })
   })
 }
 
