@@ -146,7 +146,9 @@ onMounted(async () => {
     <!-- list -->
     <div class="list-col">
       <div class="list-head">
-        <span class="jtitle">Journal</span>
+        <h1 class="jtitle">
+          Journal
+        </h1>
         <div class="spacer" />
         <button
           class="new hover-accent"
@@ -419,6 +421,7 @@ onMounted(async () => {
   margin-bottom: 18px;
 }
 .jtitle {
+  margin: 0;
   font-size: 14px;
   font-weight: 700;
 }
