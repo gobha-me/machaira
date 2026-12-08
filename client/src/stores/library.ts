@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { api, type ModuleInfo, type RepositoryDiagnostic } from '../services/api'
 
+const latestCatalogLoads = new WeakMap<object, { generation: number; promise: Promise<boolean>; error: string | null }>()
+
 export type LibraryCategory = 'all' | 'installed' | 'scripture' | 'deuterocanon' | 'ancient-writings' | 'commentary' | 'lexicon'
 
 const displayNames = typeof Intl !== 'undefined' && 'DisplayNames' in Intl
@@ -37,6 +39,7 @@ export function catalogSearchText(module: ModuleInfo): string {
 export const useLibrary = defineStore('library', {
   state: () => ({
     generation: 0,
+    catalogRevision: 0,
     modules: [] as ModuleInfo[],
     diagnostics: [] as RepositoryDiagnostic[],
     usedCachedCatalog: false,
@@ -86,29 +89,43 @@ export const useLibrary = defineStore('library', {
     async load(force = false, refreshRepositories = force): Promise<boolean> {
       if (this.loaded && !force) return true
       const generation = this.generation
+      const pending = latestCatalogLoads.get(this)
+      if (!force && this.loading && pending?.generation === generation) return pending.promise
+      const revision = ++this.catalogRevision
+      const current = () => generation === this.generation && revision === this.catalogRevision
+      // Superseded callers (including source operations) need the authoritative
+      // reload's result, not a spurious error from their own obsolete response.
+      const latestResult = () => generation === this.generation
+        ? latestCatalogLoads.get(this)?.promise ?? false : false
       this.loading = true
       this.error = null
-      try {
-        const [catalog, preferences] = await Promise.all([api.catalog(refreshRepositories), api.corpusPreferences()])
-        if (generation !== this.generation) return false
-        this.modules = catalog.modules
-        this.diagnostics = catalog.diagnostics.repositories
-        this.usedCachedCatalog = catalog.diagnostics.usedCachedCatalog
-        this.refreshedAt = catalog.diagnostics.refreshedAt
-        this.preferences = preferences
-        this.loaded = true
-        // A successful fresh catalog resolves a failed post-install refresh.
-        // It also supersedes any installation failure for a now-installed source.
-        this.installIssues = Object.fromEntries(Object.entries(this.installIssues).filter(([id, issue]) =>
-          !issue.refreshRequired && !catalog.modules.some(module => module.id === id && module.installed)))
-        return true
-      } catch (error) {
-        if (generation !== this.generation) return false
-        this.error = (error as Error).message
-        return false
-      } finally {
-        if (generation === this.generation) this.loading = false
-      }
+      let failure: string | null = null
+      const promise = (async () => {
+        try {
+          const [catalog, preferences] = await Promise.all([api.catalog(refreshRepositories), api.corpusPreferences()])
+          if (!current()) return latestResult()
+          this.modules = catalog.modules
+          this.diagnostics = catalog.diagnostics.repositories
+          this.usedCachedCatalog = catalog.diagnostics.usedCachedCatalog
+          this.refreshedAt = catalog.diagnostics.refreshedAt
+          this.preferences = preferences
+          this.loaded = true
+          // A successful fresh catalog resolves a failed post-install refresh.
+          // It also supersedes any installation failure for a now-installed source.
+          this.installIssues = Object.fromEntries(Object.entries(this.installIssues).filter(([id, issue]) =>
+            !issue.refreshRequired && !catalog.modules.some(module => module.id === id && module.installed)))
+          return true
+        } catch (error) {
+          if (!current()) return latestResult()
+          failure = error instanceof Error ? error.message : 'Could not refresh catalog'
+          this.error = failure
+          return false
+        } finally {
+          if (current()) this.loading = false
+        }
+      })()
+      latestCatalogLoads.set(this, { generation, promise, get error() { return failure } })
+      return promise
     },
     async refreshInstalled(): Promise<void> { await this.load(true, false) },
     async install(module: ModuleInfo): Promise<void> {
@@ -130,9 +147,12 @@ export const useLibrary = defineStore('library', {
         const refreshed = await this.load(true, false)
         if (generation !== this.generation) return
         if (!refreshed) {
-          const message = `Installed ${module.name}, but the catalog refresh failed: ${this.error ?? 'Try refreshing again'}`
+          const failure = latestCatalogLoads.get(this)?.error ?? 'Try refreshing again'
+          const message = `Installed ${module.name}, but the catalog refresh failed: ${failure}`
           this.installIssues[module.id] = { message, refreshRequired: true }
-          this.error = message
+          // Another operation may already have presented the applicable error.
+          // Do not overwrite or wrap that message when an older load settles.
+          if (this.error === failure || this.error === null) this.error = message
         }
       } catch (error) {
         if (generation !== this.generation) return
@@ -183,6 +203,7 @@ export const useLibrary = defineStore('library', {
     },
     resetPersonalData(): void {
       this.generation += 1
+      latestCatalogLoads.delete(this)
       this.preferences = {}
       this.progress = {}
       this.installing.clear()

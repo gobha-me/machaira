@@ -172,6 +172,40 @@ describe('library installation from details', () => {
     return document.body.querySelector<HTMLElement>('[role="dialog"]')!
   }
 
+  it.each(['success', 'failure'] as const)('keeps both installed rows after concurrent installs and an obsolete reload %s', async (outcome) => {
+    const library = useLibrary()
+    const other = { ...available, id: 'Other:source', name: 'OtherSource', description: 'Other source' }
+    library.modules = [available, other]
+    await nextTick()
+    const installA = deferred<void>(), installB = deferred<void>()
+    const reloadA = deferred<ReturnType<typeof catalog>>(), reloadB = deferred<ReturnType<typeof catalog>>()
+    const install = vi.spyOn(api, 'install').mockReturnValueOnce(installA.promise).mockReturnValueOnce(installB.promise)
+    const load = vi.spyOn(api, 'catalog').mockReturnValueOnce(reloadA.promise).mockReturnValueOnce(reloadB.promise)
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValue({})
+    const row = (description: string) => within(wrapper.findAll('article').find(row => row.text().includes(description))!.element)
+    await userEvent.click(row(available.description).getByRole('button', { name: 'Install' }))
+    await userEvent.click(row(other.description).getByRole('button', { name: 'Install' }))
+    expect(install).toHaveBeenCalledTimes(2)
+    installA.resolve()
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(1)
+    installB.resolve()
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(2)
+    reloadB.resolve(catalog([{ ...available, installed: true }, { ...other, installed: true }]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('2 installed')
+    if (outcome === 'success') reloadA.resolve(catalog([{ ...available, installed: true }, other]))
+    else reloadA.reject(new Error('Obsolete catalog error'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('2 installed')
+    expect(row(available.description).getByRole('button', { name: 'Remove' })).toBeDefined()
+    expect(row(other.description).getByRole('button', { name: 'Remove' })).toBeDefined()
+    expect(row(other.description).queryByRole('button', { name: 'Install' })).toBeNull()
+    expect(library.installIssues).toEqual({})
+    expect(library.error).toBeNull()
+  })
+
   it('shows drawer-first install progress, exposes failure and retry, and updates live installed actions after refresh', async () => {
     const library = useLibrary()
     library.modules = [available]
