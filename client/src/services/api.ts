@@ -1,6 +1,6 @@
 // Typed client for the local SWORD backend (proxied at /api in dev).
 
-import type { CrossReferenceMapScope, CrossReferenceMapPayload, CrossReferenceMapSimilarity, ReadingCursor, UserPreferences, ScriptureTarget } from '@machaira/scripture'
+import type { ChapterVerseMapping, CrossReferenceMapScope, CrossReferenceMapPayload, CrossReferenceMapSimilarity, ReadingCursor, UserPreferences, ScriptureTarget } from '@machaira/scripture'
 export type { ScriptureTarget } from '@machaira/scripture'
 export type SearchScope = 'all' | 'scripture' | 'apocrypha' | 'ancient-writings'
 
@@ -681,6 +681,10 @@ export const api = {
     return getJson<ChapterPayload>(
       `/api/read/${encodeURIComponent(module)}/${encodeURIComponent(book)}/${chapter}`
     )
+  },
+
+  async verseMappings(module: string, book: string, chapter: number, modules: string[]): Promise<ChapterVerseMapping[]> {
+    return (await requestJson<{ mappings: ChapterVerseMapping[] }>('/api/verse-mappings', json('POST', { module, book, chapter, modules }))).mappings
   },
 
   // The first module is the source translation: book/chapter/lo..hi are in its numbering, and

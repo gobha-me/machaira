@@ -2,8 +2,10 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
 import { useNotes as useNotesStore } from '../stores/notes'
 import { useUi } from '../stores/ui'
-import { passageRefMatchesSelection } from '../utils/passageRef'
-import type { Note } from '../services/api'
+import { parsePassageRef } from '../utils/passageRef'
+import { inlineNoteVerses, noteMatchesSelection } from '../utils/inlineNotes'
+import { api, type Note } from '../services/api'
+import type { ChapterVerseMapping } from '@machaira/scripture'
 
 // Note-taking capability shared by Read and Study: a quick-capture composer anchored to the
 // current passage (verse, range, or chapter) plus the list of notes on that passage. Extracted
@@ -38,19 +40,54 @@ export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
   let savedTimer: ReturnType<typeof setTimeout> | undefined
   onScopeDispose(() => clearTimeout(savedTimer))
 
-  // Notes anchored to the current passage: any selected verse (range-aware) or, when nothing
-  // is selected, every note in the current chapter.
+  const passage = computed(() => {
+    const loaded = reader.loadedPassage
+    return loaded && { module: loaded.module, book: loaded.book, chapter: loaded.chapter, verses: loaded.verses.map(verse => verse.n) }
+  })
+  // The mapping depends on the chapter and the set of recorded source modules,
+  // not on note count, title/body edits, or the selected verse.
+  const mappingRequest = computed(() => {
+    const current = passage.value
+    if (!current) return null
+    const modules = new Set<string>()
+    for (const note of [...notes.list, ...notes.deleted]) {
+      for (const ref of note.refs) {
+        const name = parsePassageRef(ref)?.moduleName
+        if (name && name !== current.module && name !== '.' && name !== '..' && /^[A-Za-z0-9_.-]{1,80}$/.test(name)) modules.add(name)
+      }
+    }
+    if (!modules.size) return null
+    return { module: current.module, book: current.book, chapter: current.chapter, modules: [...modules].sort() }
+  })
+  const mappingKey = computed(() => mappingRequest.value ? JSON.stringify([notes.userId, reader.installedBibles.map(module => module.name).sort(), mappingRequest.value]) : null)
+  const mapped = ref<{ key: string; mappings: ChapterVerseMapping[] } | null>(null)
+  watch(mappingKey, async (key, _oldKey, onCleanup) => {
+    mapped.value = null
+    const request = mappingRequest.value
+    if (!key || !request) return
+    let current = true
+    onCleanup(() => { current = false })
+    try {
+      // Bound each batch by the API's limit, independent of the number of notes.
+      const mappings: ChapterVerseMapping[] = []
+      for (let i = 0; i < request.modules.length; i += 128) {
+        const batch = await api.verseMappings(request.module, request.book, request.chapter, request.modules.slice(i, i + 128))
+        if (!current) return
+        mappings.push(...batch)
+      }
+      if (current) mapped.value = { key, mappings }
+    } catch {
+      // An unavailable mapping must never guess at another translation's coordinates.
+      // Same-module and legacy notes still work offline, and all notes remain in Journal.
+    }
+  }, { immediate: true })
+  const mappings = computed(() => mapped.value?.key === mappingKey.value ? mapped.value?.mappings ?? [] : [])
+  function noteVerses(note: Pick<Note, 'refs'>): number[] {
+    return passage.value ? inlineNoteVerses(note.refs, passage.value, mappings.value) : []
+  }
   const passageNotes = computed(() => {
-    const selected = reader.selectedVerses
-    return notes.list.filter((n) =>
-      n.refs.some((ref) =>
-        passageRefMatchesSelection(ref, {
-          book: reader.bookName,
-          chapter: reader.chapter,
-          verses: selected
-        })
-      )
-    )
+    const current = passage.value
+    return current ? notes.list.filter(note => noteMatchesSelection(note.refs, current, reader.selectedVerses, mappings.value)) : []
   })
 
   async function save() {
@@ -119,5 +156,5 @@ export function useNotes({ retainAnchorWhileEmpty = false } = {}) {
     return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
   }
 
-  return { title, body, bodyEl, saved, savedNote, error, saving, anchor, anchorPassage, anchorSelection, passageNotes, save, openNote, focusComposer, relDate }
+  return { title, body, bodyEl, saved, savedNote, error, saving, anchor, anchorPassage, anchorSelection, passageNotes, noteVerses, save, openNote, focusComposer, relDate }
 }

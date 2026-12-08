@@ -1610,6 +1610,7 @@ describe('inline verse notes', () => {
     expect(wrapper.find('.inline-note').exists()).toBe(false)
     vi.spyOn(api, 'books').mockResolvedValue(useReader().books)
     vi.spyOn(api, 'chapter').mockResolvedValue({ ...useReader().data!, module: 'WEB' })
+    vi.spyOn(api, 'verseMappings').mockResolvedValue([{ module: 'KJV', verses: [1, 2].map(verse => ({ verse, targets: [{ book: 'John', chapter: 1, verseStart: verse, verseEnd: verse }] })) }])
     await useReader().setModule('WEB')
     await flushPromises()
     expect(wrapper.findAll('.verse-note-marker')).toHaveLength(2)
@@ -1622,6 +1623,25 @@ describe('inline verse notes', () => {
     expect(entry.element.previousElementSibling?.getAttribute('data-verse')).toBe('2')
     expect(useReader().selectedVerses).toEqual([])
     expect(document.activeElement?.textContent?.trim()).toBe('Edit note')
+  })
+
+  it('maps a split verse, retains legacy coordinate fallback, and hides unsupported notes', async () => {
+    const reader = useReader()
+    const note = { ...rangeNote, refs: ['3 John 1:14 · KJV'] }
+    useNotes().list = [note, { ...note, id: 'unavailable', refs: ['3 John 1:15 · Missing'] }, { ...note, id: 'legacy', refs: ['3 John 1:13'] }]
+    const map = vi.spyOn(api, 'verseMappings').mockResolvedValue([{ module: 'KJV', verses: [14, 15].map(verse => ({ verse, targets: [{ book: '3John', chapter: 1, verseStart: 14, verseEnd: 14 }] })) }])
+    reader.$patch({ moduleName: 'Geneva1599', book: '3John', chapter: 1,
+      books: [{ code: '3John', name: '3 John', chapters: 1, section: 'nt' }],
+      data: { module: 'Geneva1599', book: '3John', bookName: '3 John', chapter: 1, verses: [13, 14, 15].map(n => ({ n, text: `Verse ${n}`, segments: [{ kind: 'text', text: `Verse ${n}` }], notes: [], crossReferences: [] })) }
+    })
+    await flushPromises()
+    expect(map).toHaveBeenCalledExactlyOnceWith('Geneva1599', '3John', 1, ['KJV', 'Missing'])
+    for (const verse of [13, 14, 15]) expect(wrapper.find(`[data-verse="${verse}"] .verse-note-marker`).exists()).toBe(true)
+    expect(wrapper.findAll('.verse-note-marker')).toHaveLength(3)
+    expect(useNotes().list[0]!.refs).toEqual(['3 John 1:14 · KJV'])
+    await wrapper.get('[data-verse="15"] .verse-note-marker').trigger('click')
+    expect(wrapper.findAll('.inline-note')).toHaveLength(1)
+    expect(wrapper.get('.inline-note').element.previousElementSibling?.getAttribute('data-verse')).toBe('15')
   })
 
   it('blocks whitespace, preserves a failed create and its verse anchor offline, then confirms its Journal destination', async () => {

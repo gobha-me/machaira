@@ -79,3 +79,45 @@ it('reads the same 3 John verse for translations sharing NRSV numbering', async 
   assert.equal(target.passages, undefined)
   assert.deepEqual(target.verses, [{ chapter: 1, n: 15, text: 'LSV greetings' }])
 })
+
+async function noteMappings(t: TestContext, payload: object) {
+  const binding = NodeSwordInterface.prototype
+  t.mock.method(binding, 'getLocalModule', (name: string) => {
+    const module = modules.find(candidate => candidate.name === name)
+    return module && { ...module, type: 'Biblical Texts', locked: false }
+  })
+  t.mock.method(binding, 'getBookList', () => ['3John', 'Ps'])
+  t.mock.method(binding, 'getBookChapterCount', (_module: string, book: string) => book === '3John' ? 1 : 150)
+  t.mock.method(binding, 'getChapterVerseCount', (module: string, book: string) => book === '3John' ? (module === 'KJV' ? 14 : 15) : 20)
+  const read = t.mock.method(binding, 'getChapterText', () => { throw new Error('Reference mappings must not read verse text') })
+  const app = Fastify()
+  t.after(() => app.close())
+  await registerStudy(app)
+  const response = await app.inject({ method: 'POST', url: '/api/verse-mappings', payload })
+  assert.equal(read.mock.callCount(), 0)
+  return response
+}
+
+it('maps an active chapter back to multiple note-source translations in one request', async (t) => {
+  const response = await noteMappings(t, { module: 'Geneva1599', book: '3John', chapter: 1, modules: ['KJV', 'LSV', 'Missing'] })
+  assert.equal(response.statusCode, 200)
+  const { mappings } = response.json()
+  const source = (module: string, verse: number) => mappings.find((row: { module: string }) => row.module === module)?.verses.find((row: { verse: number }) => row.verse === verse)?.targets
+  assert.deepEqual(source('KJV', 14), [{ book: '3John', chapter: 1, verseStart: 14, verseEnd: 14 }])
+  assert.deepEqual(source('KJV', 15), [{ book: '3John', chapter: 1, verseStart: 14, verseEnd: 14 }])
+  assert.deepEqual(source('LSV', 15), [{ book: '3John', chapter: 1, verseStart: 15, verseEnd: 15 }])
+  assert.equal(source('Missing', 15), undefined)
+})
+
+it('maps across chapters and leaves a verse without correspondence unmapped', async (t) => {
+  const response = await noteMappings(t, { module: 'RusSynodal', book: 'Ps', chapter: 50, modules: ['KJV'] })
+  assert.equal(response.statusCode, 200)
+  const { mappings } = response.json()
+  assert.deepEqual(mappings[0].verses.find((row: { verse: number }) => row.verse === 3).targets, [{ book: 'Ps', chapter: 51, verseStart: 1, verseEnd: 1 }])
+  assert.deepEqual(mappings[0].verses.find((row: { verse: number }) => row.verse === 1).targets, [])
+})
+
+it('rejects malformed chapter requests without reading verse text', async (t) => {
+  const response = await noteMappings(t, { module: 'KJV', book: '3John', chapter: 0, modules: ['Geneva1599'] })
+  assert.equal(response.statusCode, 400)
+})

@@ -107,6 +107,12 @@ export interface ScriptureTarget {
   verseEnd: number | null
 }
 
+/** Correspondences from each verse of the active chapter into a note's source module. */
+export interface ChapterVerseMapping {
+  module: string
+  verses: { verse: number; targets: ScriptureTarget[] }[]
+}
+
 export interface ScriptureReferenceMatch {
   start: number
   end: number

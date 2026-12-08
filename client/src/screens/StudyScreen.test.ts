@@ -463,6 +463,49 @@ describe('focused Study tools', () => {
 })
 
 describe('Study note references', () => {
+  it('lists corresponding notes on a cross-chapter verse and does not reuse stale mappings', async () => {
+    const reader = useReader()
+    const note = { id: 'mapped', title: 'Mapped Psalm note', body: 'Saved', refs: ['Psalms 51:1 · KJV'], tags: [], createdAt: 1, updatedAt: 1 }
+    const missing = { ...note, id: 'missing', title: 'No mapping', refs: ['Psalms 50:3 · Missing'] }
+    useNotes().list = [note, missing]
+    const map = vi.spyOn(api, 'verseMappings').mockResolvedValueOnce([{ module: 'KJV', verses: [{ verse: 3, targets: [{ book: 'Ps', chapter: 51, verseStart: 1, verseEnd: 1 }] }] }]).mockResolvedValue([])
+    const chapter = (n: number) => ({ module: 'RusSynodal', book: 'Ps', bookName: 'Psalms', chapter: n, verses: [1, 2, 3].map(n => ({ n, text: `Verse ${n}`, segments: [{ kind: 'text' as const, text: `Verse ${n}` }], notes: [], crossReferences: [] })) })
+    reader.$patch({ moduleName: 'RusSynodal', book: 'Ps', chapter: 50, books: [{ code: 'Ps', name: 'Psalms', chapters: 150, section: 'ot' }], data: chapter(50) })
+    await flushPromises()
+    await pick('3')
+    wrapper.get<HTMLElement>('.notes-disclosure summary').element.click()
+    expect(wrapper.findAll('.note-list-title').map(row => row.text())).toEqual(['Mapped Psalm note'])
+    expect(map).toHaveBeenCalledExactlyOnceWith('RusSynodal', 'Ps', 50, ['KJV', 'Missing'])
+    await pick('2')
+    expect(wrapper.findAll('.note-list-title')).toHaveLength(0)
+    await pick('3')
+    expect(wrapper.findAll('.note-list-title')).toHaveLength(1)
+    expect(map).toHaveBeenCalledTimes(1)
+    reader.$patch({ chapter: 51, data: chapter(51) })
+    await flushPromises()
+    expect(wrapper.findAll('.note-list-title')).toHaveLength(0)
+    expect(useNotes().list[0]!.refs).toEqual(['Psalms 51:1 · KJV'])
+  })
+
+  it('ignores a late chapter mapping after navigation and fails closed offline', async () => {
+    const reader = useReader()
+    const note = { id: 'mapped', title: 'Cross-translation', body: 'Saved', refs: ['John 1:1 · WEB'], tags: [], createdAt: 1, updatedAt: 1 }
+    useNotes().list = [note, { ...note, id: 'local', title: 'Current translation', refs: ['John 2:1 · KJV'] }]
+    let finish!: (mappings: Awaited<ReturnType<typeof api.verseMappings>>) => void
+    const map = vi.spyOn(api, 'verseMappings').mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockRejectedValueOnce(new Error('offline'))
+    await flushPromises()
+    expect(map).toHaveBeenCalledExactlyOnceWith('KJV', 'John', 1, ['WEB'])
+    reader.$patch({ chapter: 2, data: { ...reader.data!, chapter: 2 } })
+    await flushPromises()
+    await pick('1')
+    wrapper.get<HTMLElement>('.notes-disclosure summary').element.click()
+    expect(wrapper.findAll('.note-list-title').map(row => row.text())).toEqual(['Current translation'])
+    finish([{ module: 'WEB', verses: [{ verse: 1, targets: [{ book: 'John', chapter: 1, verseStart: 1, verseEnd: 1 }] }] }])
+    await flushPromises()
+    expect(wrapper.findAll('.note-list-title').map(row => row.text())).toEqual(['Current translation'])
+    expect(map).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ['verse actions', async () => {
       await wrapper.get('.cverse').trigger('contextmenu', { clientX: 20, clientY: 20 })
