@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 import { createSSRApp, defineComponent, h, ref } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
 import DiscoveryCombobox from './DiscoveryCombobox.vue'
 import { filterDiscoveryChoices, isStaleDiscoveryChoice, type DiscoveryChoice } from './discoveryChoices'
 
@@ -19,7 +20,7 @@ const voices: DiscoveryChoice[] = [
   { id: 'am_adam', name: 'Adam', compatibility: 'confirmed' }
 ]
 
-function mountHarness(options = voices, loaded = true) {
+function mountHarness(options = voices, loaded = true, attached = false) {
   const committed = vi.fn()
   const harness = defineComponent({
     components: { DiscoveryCombobox },
@@ -28,6 +29,7 @@ function mountHarness(options = voices, loaded = true) {
       return { committed, loaded, options, value }
     },
     template: `
+      <button id="before">Before</button>
       <DiscoveryCombobox
         id="tts-voice"
         v-model="value"
@@ -36,9 +38,10 @@ function mountHarness(options = voices, loaded = true) {
         label="TTS voice"
         @commit="committed"
       />
+      <button id="after">After</button>
     `
   })
-  return { committed, wrapper: mount(harness) }
+  return { committed, wrapper: mount(harness, attached ? { attachTo: document.body } : {}) }
 }
 
 describe('discovery choices', () => {
@@ -112,4 +115,33 @@ describe('discovery choices', () => {
     expect(manual.committed).toHaveBeenCalledWith('custom-voice')
     expect((manualInput.element as HTMLInputElement).value).toBe('custom-voice')
   })
+  it('keeps option groups out of the tab order and commits a manual ID exactly once on blur', async () => {
+    const { wrapper, committed } = mountHarness(choices, true, true)
+    const user = userEvent.setup()
+    const input = wrapper.get('input')
+    try {
+      await user.click(input.element)
+      expect(wrapper.findAll('[role="option"]').map(option => option.attributes('tabindex'))).toEqual(['-1', '-1', '-1'])
+      await user.keyboard('{ArrowDown}')
+      await user.tab()
+      expect(document.activeElement).toBe(wrapper.get('#after').element)
+      expect(input.attributes('aria-expanded')).toBe('false')
+      expect(committed).not.toHaveBeenCalled()
+      await user.tab({ shift: true })
+      expect(document.activeElement).toBe(input.element)
+      expect(input.attributes('aria-expanded')).toBe('true')
+      await input.setValue('  custom  ')
+      await user.tab({ shift: true })
+      expect(document.activeElement).toBe(wrapper.get('#before').element)
+      expect(input.attributes('aria-expanded')).toBe('false')
+      expect(input.element.value).toBe('custom')
+      expect(committed).toHaveBeenCalledExactlyOnceWith('custom')
+      await user.tab()
+      expect(input.attributes('aria-expanded')).toBe('true')
+      await user.keyboard('{Escape}')
+      expect(input.attributes('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(input.element)
+    } finally { wrapper.unmount() }
+  })
+
 })
