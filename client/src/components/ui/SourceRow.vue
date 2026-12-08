@@ -110,7 +110,7 @@ function kindLabel(module: ModuleInfo): string {
 .identity { min-width:0; flex:1; }
 h3 { margin:0; font:600 15px/1.35 inherit; }
 .code { margin-top:4px; color:var(--muted); font-size:11px; }
-.installed { padding:4px 7px; border-radius:999px; color:var(--accent); background:color-mix(in oklab,var(--accent) 10%,transparent); font-size:10px; font-weight:700; }
+.installed { padding:4px 7px; border-radius:999px; color:var(--ink); background:color-mix(in oklab,var(--accent) 10%,transparent); font-size:10px; font-weight:700; }
 .about { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; margin:10px 0 0; color:var(--muted); font-size:12px; line-height:1.45; }
 .badges { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0; }
 .badges span { padding:4px 7px; border-radius:6px; background:var(--soft); color:var(--muted); font-size:10px; }
