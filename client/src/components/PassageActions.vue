@@ -62,59 +62,61 @@ const style = computed<CSSProperties>(() => {
 
 <template>
   <Teleport to="body">
-    <div
-      ref="root"
-      class="passage-actions"
-      role="toolbar"
-      aria-label="Passage actions"
-      :style="style"
-    >
-      <span class="pa-ref">{{ refLabel }}</span>
-      <button
-        class="pa-act hover-soft"
-        @click="$emit('word-study')"
+    <section aria-label="Passage tools">
+      <div
+        ref="root"
+        class="passage-actions"
+        role="toolbar"
+        aria-label="Passage actions"
+        :style="style"
       >
-        Word study
-      </button>
-      <button
-        class="pa-act hover-soft"
-        @click="$emit('compare')"
-      >
-        Compare
-      </button>
-      <button
-        class="pa-act hover-soft"
-        @click="$emit('commentary')"
-      >
-        Commentary
-      </button>
-      <button
-        class="pa-act hover-soft"
-        :disabled="!crossReferencesAvailable"
-        :title="connections ? 'Show connections' : crossReferencesAvailable ? 'Show cross-references' : crossReferencesReason"
-        :aria-label="
-          connections ? 'Connections' : crossReferencesAvailable
-            ? 'Cross-references'
-            : `Cross-references unavailable. ${crossReferencesReason}`
-        "
-        @click="$emit('cross-refs')"
-      >
-        {{ connections ? 'Connections' : 'Cross-references' }}
-      </button>
-      <button
-        class="pa-act hover-soft"
-        :disabled="!highlightAvailable"
-        @click="$emit('highlight')"
-      >
-        {{ highlightLabel }}
-      </button>
-      <button
-        class="pa-act hover-soft"
-        @click="$emit('note')"
-      >
-        Note
-      </button>
-    </div>
+        <span class="pa-ref">{{ refLabel }}</span>
+        <button
+          class="pa-act hover-soft"
+          @click="$emit('word-study')"
+        >
+          Word study
+        </button>
+        <button
+          class="pa-act hover-soft"
+          @click="$emit('compare')"
+        >
+          Compare
+        </button>
+        <button
+          class="pa-act hover-soft"
+          @click="$emit('commentary')"
+        >
+          Commentary
+        </button>
+        <button
+          class="pa-act hover-soft"
+          :disabled="!crossReferencesAvailable"
+          :title="connections ? 'Show connections' : crossReferencesAvailable ? 'Show cross-references' : crossReferencesReason"
+          :aria-label="
+            connections ? 'Connections' : crossReferencesAvailable
+              ? 'Cross-references'
+              : `Cross-references unavailable. ${crossReferencesReason}`
+          "
+          @click="$emit('cross-refs')"
+        >
+          {{ connections ? 'Connections' : 'Cross-references' }}
+        </button>
+        <button
+          class="pa-act hover-soft"
+          :disabled="!highlightAvailable"
+          @click="$emit('highlight')"
+        >
+          {{ highlightLabel }}
+        </button>
+        <button
+          class="pa-act hover-soft"
+          @click="$emit('note')"
+        >
+          Note
+        </button>
+      </div>
+    </section>
   </Teleport>
 </template>
 
