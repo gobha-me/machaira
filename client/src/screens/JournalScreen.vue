@@ -12,6 +12,8 @@ const notes = useNotes()
 const reader = useReader()
 const ui = useUi()
 const tagDraft = ref('')
+// Unsubmitted tags belong to the selected note, not the editor's lifetime.
+watch(() => notes.currentId, () => { tagDraft.value = '' }, { flush: 'sync' })
 const connections = ref<ConnectionsPayload | null>(null)
 const connectionsLoading = ref(false)
 const connectionsError = ref<string | null>(null)
