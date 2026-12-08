@@ -108,10 +108,12 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     const repository = typeof req.body?.repository === 'string' ? req.body.repository.trim() : ''
     const moduleName = typeof req.body?.module === 'string' ? req.body.module.trim() : ''
     if (!repository || !moduleName) return reply.code(400).send({ error: 'repository and module are required' })
+    if (!validSwordModuleName(moduleName)) return reply.code(400).send({ error: 'Invalid module' })
     return streamInstall(repository, moduleName, reply)
   })
 
   app.get<{ Params: { module: string }; Querystring: { limit?: string } }>('/api/general-books/:module/entries', async (req, reply) => {
+    if (!validSwordModuleName(req.params.module)) return reply.code(400).send({ error: 'Invalid module' })
     const limit = req.query.limit === undefined ? 100000 : Number(req.query.limit)
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100000) return reply.code(400).send({ error: 'limit must be between 1 and 100000' })
     return { entries: await getGeneralBookEntries(req.params.module, limit) }
