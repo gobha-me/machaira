@@ -1,4 +1,5 @@
 import { expect, type BrowserContext } from '@playwright/test'
+import { READER_TYPOGRAPHY_FIELDS, type UserPreferences } from '@machaira/scripture'
 import type { ChapterPayload, ModuleInfo, SearchHit, ConnectionsPayload, SemanticIndexStatus } from '../../../services/api'
 
 export const themes = ['paper', 'ink', 'cream', 'softBlue'] as const
@@ -57,8 +58,9 @@ const connections: ConnectionsPayload = {
   semanticState: 'ready', warnings: []
 }
 
-export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false } = {}) {
-  const preferences = { preferences: { theme, accent: '#8A3B34', defaultModuleName: 'WEB' }, updated_at: now }
+export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false, readerFont }: { compare?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
+  const preferences = { preferences: { theme, accent: '#8A3B34', defaultModuleName: 'WEB', ...(readerFont ? { readerFont } : {}) }, updated_at: now }
+  let savedPreferences: UserPreferences = preferences
   const user = { id: 'audit', username: 'Audit reader', role: 'member', mustChangePassword: firstSignIn, setupCompleted: !firstSignIn }
   const unexpected: string[] = []
   const blocked = new Set<string>()
@@ -123,7 +125,20 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     } else if (key === 'POST /api/auth/setup-complete') {
       user.setupCompleted = true
       await route.fulfill({ status: 204 })
-    } else if (key === 'PUT /api/me/preferences' || key === 'PUT /api/me/reading-cursor') {
+    } else if (key === 'PUT /api/me/preferences') {
+      const input = request.postDataJSON() as UserPreferences
+      if (input.updated_at > savedPreferences.updated_at) {
+        // The real reader-state API preserves omitted typography/voice keys.
+        // Returning only the sent patch would incorrectly reset the active font
+        // whenever a user toggles an unrelated preference like the partner drawer.
+        const preserved = Object.fromEntries([...READER_TYPOGRAPHY_FIELDS, 'browserVoiceURI' as const]
+          .filter(field => input.preferences[field] === undefined && savedPreferences.preferences[field] !== undefined)
+          .map(field => [field, savedPreferences.preferences[field]]))
+        savedPreferences = { ...input, preferences: { ...input.preferences, ...preserved } }
+        responses['GET /api/me/preferences'] = savedPreferences
+      }
+      await route.fulfill({ json: savedPreferences })
+    } else if (key === 'PUT /api/me/reading-cursor') {
       await route.fulfill({ json: request.postDataJSON() as object })
     } else if (Object.hasOwn(responses, key)) {
       await route.fulfill({ json: responses[key] })

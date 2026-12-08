@@ -90,7 +90,7 @@ function openJournal() {
 </template>
 
 <style scoped>
-.inline-note { display: block; margin: 10px 0; padding: 12px; border-left: 2px solid var(--line); background: var(--card); font: 14px/1.5 'Instrument Sans', sans-serif; color: var(--ink); }
+.inline-note { display: block; margin: 10px 0; padding: 12px; border-left: 2px solid var(--line); background: var(--card); font: 14px/1.5 var(--font-ui); color: var(--ink); }
 button, a { margin-right: 12px; color: var(--accent); }
 input, textarea { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); font: inherit; }
 textarea { min-height: 100px; resize: vertical; }

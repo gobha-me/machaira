@@ -191,7 +191,7 @@ function shortLabel(label: string): string {
 }
 .node text {
   fill: var(--ink);
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
   font-size: 9.5px;
   pointer-events: none;
 }

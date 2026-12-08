@@ -209,3 +209,36 @@ it('round-trips an optional browser voice and rejects malformed writes without r
   assert.equal(read.statusCode, 200)
   assert.deepEqual(read.json(), voice)
 })
+
+it('keeps reader font choices per account, preserves them through older writes, and accepts an explicit reset', async (t) => {
+  const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
+  t.after(() => app.close())
+  const owner = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'owner bootstrap password' } })
+  const ownerCookie = String(owner.headers['set-cookie']).split(';')[0]
+  const created = await app.inject({ method: 'POST', url: '/api/users', headers: { cookie: ownerCookie }, payload: { username: 'Reader', password: 'reader temporary password', role: 'member' } })
+  assert.equal(created.statusCode, 201)
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'Reader', password: 'reader temporary password' } })
+  const changed = await app.inject({ method: 'POST', url: '/api/auth/password', headers: { cookie: String(login.headers['set-cookie']).split(';')[0] }, payload: { currentPassword: 'reader temporary password', newPassword: 'reader permanent password' } })
+  assert.equal(changed.statusCode, 204)
+  const memberCookie = String(changed.headers['set-cookie']).split(';')[0]
+  const put = (cookie: string, preferences: object, updated_at: number, url = typographyPreferencesUrl) => app.inject({ method: 'PUT', url, headers: { cookie }, payload: { preferences, updated_at } })
+  const get = (cookie: string, url = typographyPreferencesUrl) => app.inject({ url, headers: { cookie } })
+  for (const [cookie, readerFont] of [[ownerCookie, 'atkinson'], [memberCookie, 'opendyslexic']] as const) {
+    const response = await put(cookie, { readerFont }, 100)
+    assert.equal(response.statusCode, 200)
+    assert.deepEqual(response.json(), { preferences: { readerFont }, updated_at: 100 })
+  }
+  assert.deepEqual((await get(ownerCookie)).json(), { preferences: { readerFont: 'atkinson' }, updated_at: 100 })
+  assert.deepEqual((await get(memberCookie)).json(), { preferences: { readerFont: 'opendyslexic' }, updated_at: 100 })
+  assert.equal((await put(ownerCookie, { readerFont: 'not-a-font' }, 101)).statusCode, 400)
+  assert.deepEqual((await get(ownerCookie)).json(), { preferences: { readerFont: 'atkinson' }, updated_at: 100 })
+  const legacy = await get(ownerCookie, legacyPreferencesUrl)
+  assert.deepEqual(legacy.json(), { preferences: {}, updated_at: 100 })
+  assert.equal((await put(ownerCookie, { theme: 'ink' }, 102, legacyPreferencesUrl)).statusCode, 200)
+  assert.deepEqual((await get(ownerCookie)).json(), { preferences: { theme: 'ink', readerFont: 'atkinson' }, updated_at: 102 })
+  assert.equal((await put(ownerCookie, { theme: 'ink', readerFont: 'lexend' }, 103)).statusCode, 200)
+  assert.deepEqual((await get(ownerCookie)).json(), { preferences: { theme: 'ink', readerFont: 'lexend' }, updated_at: 103 })
+  assert.equal((await put(ownerCookie, { theme: 'ink', readerFont: null }, 104)).statusCode, 200)
+  assert.deepEqual((await get(ownerCookie)).json(), { preferences: { theme: 'ink', readerFont: null }, updated_at: 104 })
+  assert.deepEqual((await get(memberCookie)).json(), { preferences: { readerFont: 'opendyslexic' }, updated_at: 100 })
+})

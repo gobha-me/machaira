@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { toRaw } from 'vue'
 import {
-  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, type ReaderPreferences, type UserPreferences
+  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, type ReaderFont, type ReaderPreferences, type UserPreferences
 } from '@machaira/scripture'
 import { api } from '../services/api'
 import { AccountCache } from '../services/accountCache'
@@ -17,7 +17,7 @@ import {
 
 const KEY = 'sword.settings.v1'
 export type SetupPreferences = Pick<Partial<ReaderPreferences>,
-  'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI'>
+  'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI' | 'readerFont'>
 
 type TypographyField = typeof READER_TYPOGRAPHY_FIELDS[number]
 type PendingTypography = Partial<Record<TypographyField, number>>
@@ -82,6 +82,7 @@ function defaults(): ReaderPreferences {
     lineHeight: 1.85,
     maxLineWidth: 620,
     verseLayout: 'paragraph',
+    readerFont: null,
     followAlong: true,
     browserVoiceURI: null,
     drawApocrypha: true,
@@ -220,6 +221,10 @@ export const useSettings = defineStore('settings', {
     setMaxLineWidth(width: number) {
       this.maxLineWidth = width
       this.persist('maxLineWidth')
+    },
+    setReaderFont(font: ReaderFont | null) {
+      this.readerFont = font
+      this.persist('readerFont')
     },
     setVerseLayout(layout: ReaderPreferences['verseLayout']) {
       this.verseLayout = layout

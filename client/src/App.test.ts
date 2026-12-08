@@ -200,7 +200,7 @@ describe('first sign-in', () => {
   const forced = { ...user, mustChangePassword: true, setupCompleted: false }
   const voiceURI = 'device:English Voice'
   const headings = [
-    'Which Bible translation?', 'What text size is comfortable?', 'Which read-aloud voice?'
+    'Which Bible translation?', 'Text size and font', 'Which read-aloud voice?'
   ]
 
   beforeEach(() => {
@@ -329,6 +329,9 @@ describe('first sign-in', () => {
       expect(sample.element.style.fontSize).toBe('26px')
       expect(sample.element.style.letterSpacing).toBe('0.03em')
       expect(sample.element.style.wordSpacing).toBe('0.12em')
+      await clickButton(app, 'Atkinson Hyperlegible')
+      expect(getByRole(region, 'button', { name: 'Atkinson Hyperlegible' }).getAttribute('aria-pressed')).toBe('true')
+      expect(sample.element.style.fontFamily).toContain('Atkinson Hyperlegible')
 
       await clickButton(app, 'Back')
       expectStep(app, 1, true)
@@ -337,6 +340,7 @@ describe('first sign-in', () => {
       expectStep(app, 2, true)
       expect(control<HTMLInputElement>(app, 'Extra spacing between letters and words').element.checked).toBe(true)
       expect(control<HTMLInputElement>(app, 'Text size').element.value).toBe('1.3')
+      expect(getByRole(region, 'button', { name: 'Atkinson Hyperlegible' }).getAttribute('aria-pressed')).toBe('true')
       const displayNext = getByRole<HTMLButtonElement>(region, 'button', { name: 'Next' })
       expect(displayNext.disabled).toBe(false)
       displayNext.focus()
@@ -353,11 +357,12 @@ describe('first sign-in', () => {
       expect(completeSetup).not.toHaveBeenCalled()
       expectStep(app, 3)
       await clickButton(app, 'Finish and read')
-      const choices = { defaultModuleName: 'KJV', textScale: 1.3, extraSpacing: true, browserVoiceURI: voiceURI }
+      const choices = { defaultModuleName: 'KJV', textScale: 1.3, extraSpacing: true, readerFont: 'atkinson', browserVoiceURI: voiceURI }
       expect(savePreferences).toHaveBeenCalledTimes(2)
       expect(savePreferences).toHaveBeenLastCalledWith({ preferences: choices, updated_at: expect.any(Number) })
       expect(completeSetup).toHaveBeenCalledTimes(1)
       expect(useSettings().$state).toMatchObject(choices)
+      expect(document.documentElement.style.getPropertyValue('--font-ui')).toContain('Atkinson Hyperlegible')
       expect(router.currentRoute.value.name).toBe('read')
       expect(app.findComponent(ReadScreen).exists()).toBe(true)
       const nav = getByRole(region, 'navigation', { name: 'Main navigation' })
@@ -365,6 +370,7 @@ describe('first sign-in', () => {
 
       await navigate(app, 'Settings')
       await clickButton(app, 'Sign out')
+      expect(document.documentElement.style.getPropertyValue('--font-ui')).toBe('')
       await signIn(app, 'permanent reader password')
       expect(login).toHaveBeenCalledTimes(2)
       expect(login).toHaveBeenLastCalledWith(user.username, 'permanent reader password')
@@ -392,6 +398,7 @@ describe('first sign-in', () => {
     expectStep(app, 2)
     await control<HTMLInputElement>(app, 'Text size').setValue('1.4')
     await control<HTMLInputElement>(app, 'Extra spacing between letters and words').setValue(true)
+    await clickButton(app, 'Lexend')
     await clickButton(app, 'Skip')
     expectStep(app, 3)
     await control<HTMLSelectElement>(app, 'Read-aloud voice').setValue(voiceURI)
@@ -401,7 +408,7 @@ describe('first sign-in', () => {
     expect(savePreferences).not.toHaveBeenCalled()
     expect(completeSetup).toHaveBeenCalledTimes(1)
     expect(useSettings().$state).toMatchObject({
-      defaultModuleName: null, textScale: 1, extraSpacing: false, browserVoiceURI: null
+      defaultModuleName: null, textScale: 1, extraSpacing: false, readerFont: null, browserVoiceURI: null
     })
     expect(useReader().moduleName).toBe('WEB')
     expect(router.currentRoute.value.name).toBe('read')

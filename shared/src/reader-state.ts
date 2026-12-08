@@ -8,7 +8,9 @@ export interface ReadingCursor {
 
 export const READER_LINE_HEIGHTS: readonly number[] = [1.5, 1.7, 1.85, 2, 2.2]
 export const READER_LINE_WIDTHS: readonly number[] = [280, 360, 480, 620, 680, 760]
-export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout'] as const
+export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont'] as const
+
+export type ReaderFont = 'atkinson' | 'opendyslexic' | 'lexend'
 
 export interface ReaderPreferences {
   /** `cream` and `softBlue` are light reading-comfort tints; `paper` and `ink` are the base themes. */
@@ -19,6 +21,8 @@ export interface ReaderPreferences {
   lineHeight: number
   maxLineWidth: number
   verseLayout: 'paragraph' | 'verse-per-line'
+  /** Null/absent uses the default scripture and UI font pairing. */
+  readerFont?: ReaderFont | null
   followAlong: boolean
   browserVoiceURI?: string | null
   drawApocrypha: boolean
@@ -71,6 +75,7 @@ export function parsePreferences(value: unknown, includeTypography = true): Part
     lineHeight: (input) => typeof input === 'number' && READER_LINE_HEIGHTS.includes(input),
     maxLineWidth: (input) => typeof input === 'number' && READER_LINE_WIDTHS.includes(input),
     verseLayout: (input) => input === 'paragraph' || input === 'verse-per-line',
+    readerFont: (input) => input === null || input === 'atkinson' || input === 'opendyslexic' || input === 'lexend',
     followAlong: (input) => typeof input === 'boolean',
     browserVoiceURI: (input) => input === null ||
       (typeof input === 'string' && input.length > 0 && input.length <= 512 && input === input.trim()),

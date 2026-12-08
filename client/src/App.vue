@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { applyReaderFont } from './readerFonts'
 import { computed, onMounted, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
 import { RouterView, useRouter } from 'vue-router'
 import { useAuth } from './stores/auth'
@@ -90,6 +91,7 @@ watchEffect(() => {
     accent: settings.effectiveAccent,
     textScale: settings.textScale
   })
+  applyReaderFont(document.documentElement, settings.readerFont ?? null)
 })
 
 // Reduce motion lives on :root too so Teleported overlays are covered by the global rule.
@@ -348,7 +350,7 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
   height: 100dvh;
   background: var(--paper);
   color: var(--ink);
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
   overflow: hidden;
 }
 .app-main {

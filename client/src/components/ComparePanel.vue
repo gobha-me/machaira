@@ -143,7 +143,7 @@ function passageLabel(r: CompareRow): string | null {
   color: var(--muted);
 }
 .cp-vn {
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
   font-size: 0.62em;
   font-weight: 700;
   color: var(--accent);

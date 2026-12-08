@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
 
-export interface Scope { screen: string; theme: string; viewport: number }
+export interface Scope { screen: string; theme: string; viewport: number; readerFont?: string }
 export interface BaselineEntry {
   rule: string; node: string; reason: string; issue: string
   screens: string[]; themes: string[]; viewports: number[]
@@ -56,7 +56,7 @@ export function staleEntries(entries: BaselineEntry[], observations: Observation
 }
 
 export function scopeKey(scope: Scope): string {
-  return `${scope.theme}/${scope.viewport}/${scope.screen}`
+  return `${scope.readerFont ? scope.readerFont + '/' : ''}${scope.theme}/${scope.viewport}/${scope.screen}`
 }
 
 export function baselineCoverage(expected: readonly string[], observations: Observation[], entries: BaselineEntry[]) {

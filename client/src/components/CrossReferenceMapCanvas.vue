@@ -269,7 +269,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
 .map-viewport { position: relative; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
 .map-viewport.dragging { cursor: grabbing; }
 canvas { display: block; width: 100%; height: clamp(240px, 39vh, 380px); }
-.axis-node { position: absolute; box-sizing: border-box; height: 40px; padding: 12px 0 0; border: 0; border-top: 5px solid var(--node-color); border-radius: 0; background: transparent; color: var(--muted); font: 10px sans-serif; text-align: center; cursor: pointer; }
+.axis-node { position: absolute; box-sizing: border-box; height: 40px; padding: 12px 0 0; border: 0; border-top: 5px solid var(--node-color); border-radius: 0; background: transparent; color: var(--muted); font: 10px var(--member-font, sans-serif); text-align: center; cursor: pointer; }
 .axis-node span { display: block; white-space: nowrap; pointer-events: none; }
 .label-hidden { visibility: hidden; }
 .axis-node:hover, .axis-node:focus-visible { background: var(--paper); color: var(--ink); z-index: 1; }

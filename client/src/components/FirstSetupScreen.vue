@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ReaderFont } from '@machaira/scripture'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { availableBrowserVoices, createReadAloudController } from '../composables/useReadAloud'
 import { useAuth } from '../stores/auth'
@@ -7,8 +8,10 @@ import { useReader } from '../stores/reader'
 import { useSettings, type SetupPreferences } from '../stores/settings'
 import { TEXT_SCALE_MAX, TEXT_SCALE_MIN, TEXT_SCALE_STEP } from '../theme'
 import FirstSignInLayout from './FirstSignInLayout.vue'
+import ReaderFontPicker from './ui/ReaderFontPicker.vue'
+import { readerFontFamily } from '../readerFonts'
 
-const TITLES = ['Which Bible translation?', 'What text size is comfortable?', 'Which read-aloud voice?']
+const TITLES = ['Which Bible translation?', 'Text size and font', 'Which read-aloud voice?']
 const SAMPLE = 'Your word is a lamp to my feet, and a light for my path.'
 const auth = useAuth()
 const library = useLibrary()
@@ -20,6 +23,7 @@ const error = ref('')
 const translation = ref('')
 const chosenScale = ref<number | null>(null)
 const chosenSpacing = ref<boolean | null>(null)
+const chosenFont = ref<ReaderFont | null | undefined>(undefined)
 const voice = ref('')
 const voices = ref<SpeechSynthesisVoice[]>([])
 const textScale = computed({
@@ -29,6 +33,10 @@ const textScale = computed({
 const extraSpacing = computed({
   get: () => chosenSpacing.value ?? settings.extraSpacing,
   set: (value: boolean) => { chosenSpacing.value = value }
+})
+const font = computed({
+  get: () => chosenFont.value === undefined ? settings.readerFont ?? null : chosenFont.value,
+  set: (value: ReaderFont | null) => { chosenFont.value = value }
 })
 const sizeLabel = computed(() => `${Math.round(textScale.value * 100)}%`)
 const defaultTranslation = computed(() =>
@@ -70,6 +78,7 @@ async function next(skip = false) {
   if (step.value === 2 && skip) {
     chosenScale.value = null
     chosenSpacing.value = null
+    chosenFont.value = undefined
   }
   if (step.value < 3) {
     step.value += 1
@@ -81,6 +90,7 @@ async function next(skip = false) {
   if (translation.value) choices.defaultModuleName = translation.value
   if (chosenScale.value !== null) choices.textScale = chosenScale.value
   if (chosenSpacing.value !== null) choices.extraSpacing = chosenSpacing.value
+  if (chosenFont.value !== undefined) choices.readerFont = chosenFont.value
   if (voice.value) choices.browserVoiceURI = voice.value
 
   busy.value = true
@@ -172,6 +182,7 @@ async function next(skip = false) {
             class="serif"
             :style="{
               fontSize: `${20 * textScale}px`,
+              fontFamily: readerFontFamily(font),
               lineHeight: settings.lineHeight,
               letterSpacing: extraSpacing ? '0.03em' : undefined,
               wordSpacing: extraSpacing ? '0.12em' : undefined
@@ -181,6 +192,7 @@ async function next(skip = false) {
           </blockquote>
           <figcaption>Psalm 119:105</figcaption>
         </figure>
+        <ReaderFontPicker v-model="font" />
       </template>
 
       <template v-else>

@@ -172,6 +172,24 @@ it('places translation, reading plan and library controls before the advanced pr
   }
 })
 
+it('offers the four font options and previews the selected face without forcing a choice', async () => {
+  vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+  try {
+    const options = getByRole(wrapper.element, 'group', { name: 'Reader font' })
+    const user = userEvent.setup()
+    for (const [label, value] of [['Atkinson Hyperlegible', 'atkinson'], ['OpenDyslexic', 'opendyslexic'], ['Lexend', 'lexend'], ['Default', null]] as const) {
+      const button = getByRole(options, 'button', { name: label })
+      await user.click(button)
+      expect(settings.readerFont ?? null).toBe(value)
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+      expect(wrapper.get<HTMLElement>('.font-sample').element.style.fontFamily).toContain(value ? label : 'Newsreader')
+    }
+  } finally { wrapper.unmount(); vi.restoreAllMocks() }
+})
+
 describe('Settings theme controls', () => {
   it('updates the pressed state of both theme buttons after choosing Ink', async () => {
     vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})

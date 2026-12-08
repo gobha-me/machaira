@@ -247,7 +247,7 @@ watch(
   min-width: 18px;
   text-align: right;
   padding-top: 3px;
-  font-family: 'Instrument Sans', sans-serif;
+  font-family: var(--font-ui);
 }
 .cc-text {
   font-size: 14px;

@@ -64,7 +64,7 @@ defineExpose({
 </template>
 
 <style scoped>
-.note-composer { display: block; margin: 12px 0; padding: 12px; background: var(--card); border-left: 2px solid var(--accent); font: 14px/1.5 'Instrument Sans', sans-serif; }
+.note-composer { display: block; margin: 12px 0; padding: 12px; background: var(--card); border-left: 2px solid var(--accent); font: 14px/1.5 var(--font-ui); }
 .note-anchor { color: var(--muted); margin-bottom: 8px; }
 input, textarea { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); font: inherit; }
 textarea { min-height: 100px; resize: vertical; }
