@@ -8,6 +8,7 @@ const origin = 'http://127.0.0.1:4178'
 const web = { code: 'WEB', name: 'World English Bible' }
 const nasb = { code: 'NASB95', name: 'New American Standard Bible 1995' }
 const eight = { code: 'ABCDEFGH', name: 'Eight Character Fixture Bible' }
+const geneva = { code: 'Gen1599', name: 'Geneva 1599' }
 const translations = [web, nasb]
 type Translation = typeof web
 const chipSelector = '[aria-controls="reader-translation-picker"]'
@@ -33,6 +34,15 @@ async function addTranslation(context: BrowserContext, installed = translations)
     } }))
     await context.route(origin + '/api/read/ABCDEFGH/Gen/1', route => route.fulfill({ json: {
       module: 'ABCDEFGH', book: 'Gen', bookName: 'Genesis', chapter: 1,
+      verses: [{ n: 1, text: 'Fixture verse', segments: [], notes: [], crossReferences: [] }]
+    } }))
+  }
+  if (installed.includes(geneva)) {
+    await context.route(origin + '/api/modules/Gen1599/books', route => route.fulfill({ json: {
+      books: [{ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 }]
+    } }))
+    await context.route(origin + '/api/read/Gen1599/Gen/1', route => route.fulfill({ json: {
+      module: 'Gen1599', book: 'Gen', bookName: 'Genesis', chapter: 1,
       verses: [{ n: 1, text: 'Fixture verse', segments: [], notes: [], crossReferences: [] }]
     } }))
   }
@@ -120,9 +130,33 @@ async function checkReader(page: Page, width: number, translation: Translation, 
   expect(await chipViolations(page, width, translation)).toEqual([])
   await expect(chip.and(page.getByRole('button', { name: accessibleName(translation), exact: true }))).toBeVisible()
   expect(accessibleName(translation)).toContain(await visible.innerText())
+  const chapter = page.locator('[aria-controls="reader-book-picker"]')
+  await expect(chapter.locator('.chip-label')).toHaveText('Genesis 1')
+  const geometry = await page.locator('.topbar .chip').evaluateAll(chips => chips.map(element => {
+    const box = element.getBoundingClientRect()
+    const style = getComputedStyle(element)
+    const label = [...element.querySelectorAll('.chip-label')].find(node => getComputedStyle(node).display !== 'none')!
+    const labelBox = label.getBoundingClientRect()
+    return { width: box.width, height: box.height, radius: style.borderRadius, padding: style.padding,
+      labelCenter: (labelBox.top + labelBox.bottom) / 2, chipCenter: (box.top + box.bottom) / 2 }
+  }))
+  expect(geometry).toHaveLength(2)
+  expect(geometry[0]!.width).toBeGreaterThanOrEqual(44)
+  expect(geometry[0]!.height).toBeGreaterThanOrEqual(44)
+  expect(geometry[0]!.height).toBe(geometry[1]!.height)
+  expect(geometry[0]!.radius).toBe(geometry[1]!.radius)
+  expect(geometry[0]!.padding).toBe(geometry[1]!.padding)
+  for (const chip of geometry) expect(Math.abs(chip.labelCenter - chip.chipCenter)).toBeLessThan(1)
+  if (width < 480) {
+    const typography = await code.evaluate(element => {
+      const style = getComputedStyle(element)
+      return { numeric: style.fontVariantNumeric, spacing: parseFloat(style.letterSpacing), fontSize: parseFloat(style.fontSize) }
+    })
+    expect(typography.numeric).toBe('tabular-nums')
+    expect(typography.spacing / typography.fontSize).toBeCloseTo(0.01, 3)
+  }
   if (width === 320 || width === 375) {
-    const chapter = page.locator('.topbar .chip').first()
-    await expect(chapter.locator('.chip-label')).toHaveText('Genesis 1')
+    expect(Math.abs(geometry[0]!.labelCenter - geometry[1]!.labelCenter)).toBeLessThan(1)
     const lines = await chapter.locator('.chip-label').evaluate(element => {
       const range = document.createRange()
       range.selectNodeContents(element)
@@ -130,11 +164,13 @@ async function checkReader(page: Page, width: number, translation: Translation, 
     })
     expect(lines.length).toBeGreaterThan(0)
     expect(Math.max(...lines) - Math.min(...lines)).toBeLessThan(1)
-    expect((await chapter.boundingBox())!.height).toBeLessThan(40)
     const chapterLabel = await chapter.locator('.chip-label').evaluate(element => ({
       scrollWidth: element.scrollWidth, clientWidth: element.clientWidth
     }))
     expect(chapterLabel.scrollWidth, 'Chapter title must not be ellipsized').toBeLessThanOrEqual(chapterLabel.clientWidth)
+    await test.info().attach(`header-${width}px-${translation.code}`, {
+      body: await page.locator('.topbar').screenshot({ animations: 'disabled' }), contentType: 'image/png'
+    })
   }
   await expectNoOverflow(page)
   await chip.click()
@@ -205,6 +241,21 @@ for (const width of [320, 375]) {
     }
   })
 }
+
+test('paper 320px Gen1599 code spacing and chapter chip geometry', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce' })
+  try {
+    const mock = await mockApp(context, 'paper')
+    const installed = [...translations, geneva]
+    await addTranslation(context, installed)
+    const page = await context.newPage()
+    await loadReader(page, 'paper', geneva)
+    await checkReader(page, 320, geneva, installed)
+    mock.assertMocked()
+  } finally {
+    await context.close()
+  }
+})
 
 // Keep the axe check independent of the DOM-text assertion so both regressions
 // are observable even if the compiler drops the separating text node.
