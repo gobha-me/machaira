@@ -510,9 +510,9 @@ const notes = useNotesStore()
 const {
   anchor: noteAnchor, anchorPassage, anchorSelection: anchorNoteSelection,
   title: noteTitle, body: noteBody, savedNote, error: noteError, saving: noteSaving,
-  save: saveNote, openNote, noteVerses
-} = useNotes({ retainAnchorWhileEmpty: true })
-const composerOpen = ref(false)
+  save: saveNote, discard: discardDraft, hasDraft: hasNoteDraft, openNote, noteVerses
+} = useNotes({ surface: 'read', retainAnchorWhileEmpty: true })
+const composerOpen = ref(hasNoteDraft.value || noteSaving.value)
 const composer = ref<InstanceType<typeof NoteComposer> | null>(null)
 // Keep one editor mounted in a detached Teleport host. Moving this host into the
 // passage lets the Note gesture focus it synchronously, without private Vue flush
@@ -540,7 +540,7 @@ function placeNoteComposer() {
   // Avoid reinserting a focused editor when only its props have changed.
   if (verse.nextElementSibling !== host) verse.after(host)
 }
-watch([composerOpen, composerVerse, () => reader.data], placeNoteComposer, { flush: 'post' })
+watch([composerOpen, composerHost, composerVerse, () => reader.data], placeNoteComposer, { flush: 'post' })
 
 function noteDeleted(note: Note) {
   const verses = noteVerses(note)
@@ -593,6 +593,14 @@ watch(savedNote, (note) => {
   if (note) expandedNotes.value.push(note.id)
   if (!noteBody.value && !noteTitle.value) composerOpen.value = false
 })
+
+function discardNote() {
+  if (noteSaving.value) return
+  const verse = composerVerse.value
+  discardDraft()
+  composerOpen.value = false
+  readingEl.value?.querySelector<HTMLButtonElement>(`[data-verse="${verse}"] .vnum`)?.focus()
+}
 
 const selectionRoot = ref<HTMLElement | null>(null)
 function selectionNote(reference: string, quote: string) {
@@ -1324,7 +1332,9 @@ function menuNote() {
         :anchor="noteAnchor"
         :saving="noteSaving"
         :error="noteError"
+        :discardable="hasNoteDraft"
         @save="saveNote"
+        @discard="discardNote"
       />
     </Teleport>
     <TextSelectionActions

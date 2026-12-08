@@ -56,10 +56,18 @@ const {
   saving: noteSaving,
   passageNotes,
   save: saveNote,
+  discard: discardDraft,
+  hasDraft: hasNoteDraft,
   openNote,
   focusComposer,
   relDate: noteRelDate
-} = useNotes()
+} = useNotes({ surface: 'study' })
+
+function discardNote() {
+  if (noteSaving.value) return
+  discardDraft()
+  focusComposer()
+}
 
 const selectionRoot = ref<HTMLElement | null>(null)
 const textActions = ref<InstanceType<typeof TextSelectionActions> | null>(null)
@@ -79,7 +87,7 @@ const tabs = [
 ] as const
 type StudyTab = typeof tabs[number]['id']
 const activeTab = ref<StudyTab>('compare')
-const notesOpen = ref(false)
+const notesOpen = ref(hasNoteDraft.value || noteSaving.value)
 const notesDisclosure = ref<HTMLDetailsElement | null>(null)
 const passage = computed(() => ({ verseStart: focus.value, verseEnd: focusEnd.value }))
 const focusedVerses = computed(() => reader.loadedPassage?.verses.filter(
@@ -485,6 +493,15 @@ function menuNote() {
               class="note-saved"
             >Saved ✓</span>
             <button
+              v-if="hasNoteDraft"
+              type="button"
+              class="note-discard"
+              :disabled="noteSaving"
+              @click="discardNote"
+            >
+              Discard draft
+            </button>
+            <button
               class="note-save"
               :disabled="!noteBody.trim() || noteSaving"
               @click="saveNote"
@@ -758,6 +775,7 @@ function menuNote() {
   text-transform: uppercase;
   color: var(--gold);
 }
+.note-discard { color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; min-height: 44px; font: inherit; }
 .note-save {
   background: var(--accent);
   color: var(--on-accent);
