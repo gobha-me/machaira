@@ -4,6 +4,8 @@ import { register } from 'node:module'
 import { text } from 'node:stream/consumers'
 import { after, before, beforeEach, describe, it, type Mock } from 'node:test'
 import Fastify, { type FastifyInstance } from 'fastify'
+import { openDatabase } from '../src/database.ts'
+import { TranslationVisibilityService } from '../src/translation-visibility.ts'
 
 // Isolate the route validation and record calls without opening a SWORD home
 // or contacting a module repository. No native install is performed.
@@ -49,6 +51,17 @@ describe('SWORD module name validation (issue #311)', () => {
     ;({ ensureRepoConfig, installModule, getGeneralBookEntries } = sword)
     const { registerSources } = await import('../src/routes/sources.js')
     app = Fastify({ logger: false })
+    // Route-isolated validation tests supply the same account metadata and
+    // visibility service as buildApp, without opening a native SWORD home.
+    const db = openDatabase(':memory:')
+    db.prepare(`INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
+      VALUES ('fixture', 'Fixture', 'fixture', 'hash', 'member', 1)`).run()
+    app.decorate('translationVisibility', new TranslationVisibilityService(db))
+    app.decorateRequest('authUser', null)
+    app.addHook('onRequest', async request => {
+      request.authUser = { id: 'fixture', username: 'Fixture', role: 'member', mustChangePassword: false, setupCompleted: true }
+    })
+    app.addHook('onClose', async () => { db.close() })
     await registerSources(app)
     address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }))
   })

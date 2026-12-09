@@ -158,6 +158,8 @@ const discovery = reactive<Record<DiscoveryTarget, DiscoveryUiState>>({
 })
 const embeddingBatchSizeValid = computed(() => Number.isSafeInteger(embeddingBatchSize.value)
   && embeddingBatchSize.value >= 1 && embeddingBatchSize.value <= 64)
+const visibleDefaultModule = computed(() =>
+  reader.installedBibles.some(module => module.name === settings.defaultModuleName) ? settings.defaultModuleName ?? '' : '')
 const defaultModuleLabel = computed(() => {
   if (!settings.defaultModuleName) return 'Automatic (WEB)'
   const module = reader.installedBibles.find((item) => item.name === settings.defaultModuleName)
@@ -1117,12 +1119,13 @@ async function cancelSemanticIndex(): Promise<void> {
             </div>
             <div class="row-sub">
               Opens on a fresh start when no reading position is saved
+              <span v-if="settings.defaultModuleName && !visibleDefaultModule">. Your saved default is not visible or installed; automatic selection is in use until you add it or choose another translation.</span>
             </div>
           </div>
           <div class="spacer" />
           <select
             class="setting-select"
-            :value="settings.defaultModuleName ?? ''"
+            :value="visibleDefaultModule"
             :title="defaultModuleLabel"
             aria-label="Default translation"
             @change="settings.setDefaultModule(($event.target as HTMLSelectElement).value || null)"

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { ModuleInfo } from '../../services/api'
 
-defineProps<{ module: ModuleInfo; installing: boolean; progress: number; canRemove?: boolean; removing?: boolean; refreshRequired?: boolean; refreshing?: boolean }>()
+defineProps<{ module: ModuleInfo; installing: boolean; progress: number; canRemove?: boolean; canChangeVisibility?: boolean; changingVisibility?: boolean; removing?: boolean; refreshRequired?: boolean; refreshing?: boolean }>()
 const emit = defineEmits<{
   (event: 'install', module: ModuleInfo): void
   (event: 'refresh'): void
   (event: 'uninstall', name: string): void
+  (event: 'visibility', module: ModuleInfo, visible: boolean): void
   (event: 'details', module: ModuleInfo): void
   (event: 'read', name: string): void
 }>()
@@ -45,6 +46,7 @@ function kindLabel(module: ModuleInfo): string {
     </p>
     <div class="badges">
       <span>{{ kindLabel(module) }}</span>
+      <span v-if="module.installed && module.visible === false">Hidden from your reader</span>
       <span v-if="module.coverage.length">{{ module.coverage.length }} additional books</span>
       <span>{{ module.repository || 'Local import' }}</span>
       <span
@@ -75,6 +77,15 @@ function kindLabel(module: ModuleInfo): string {
           @click="emit('read', module.name)"
         >
           Read
+        </button>
+        <button
+          v-if="canChangeVisibility && module.kind === 'scripture' && module.visible !== undefined"
+          class="secondary"
+          :aria-disabled="!!changingVisibility"
+          :aria-busy="!!changingVisibility"
+          @click="!changingVisibility && emit('visibility', module, module.visible === false)"
+        >
+          {{ module.visible === false ? 'Add' : canRemove ? 'Hide from my library' : 'Remove' }}
         </button>
         <button
           v-if="canRemove"
@@ -125,7 +136,7 @@ h3 { margin:0; font:600 15px/1.35 inherit; }
 .badges { display:flex; flex-wrap:wrap; gap:6px; margin:12px 0; }
 .badges span { padding:4px 7px; border-radius:6px; background:var(--soft); color:var(--muted); font-size:10px; }
 .badges .caution { color:var(--gold); }
-.actions { display:flex; align-items:center; gap:8px; margin-top:auto; }
+.actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:auto; }
 button { border-radius:7px; padding:7px 11px; cursor:pointer; font:600 11px inherit; }
 .primary { border:1px solid var(--accent); background:var(--accent); color:var(--on-accent); }
 .secondary,.details { border:1px solid var(--line); background:transparent; color:var(--muted); }

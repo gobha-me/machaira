@@ -59,7 +59,7 @@ const connections: ConnectionsPayload = {
   semanticState: 'ready', warnings: []
 }
 
-export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false, readerFont, startAnonymous = false }: { compare?: boolean; startAnonymous?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
+export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false, readerFont, startAnonymous = false, visibility = false }: { compare?: boolean; startAnonymous?: boolean; visibility?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
   const preferences = { preferences: { theme, accent: '#8A3B34', defaultModuleName: 'WEB', ...(readerFont ? { readerFont } : {}) }, updated_at: now }
   let savedPreferences: UserPreferences = preferences
   const user = { id: 'audit', username: 'Audit reader', role: 'member', mustChangePassword: firstSignIn, setupCompleted: !firstSignIn }
@@ -72,11 +72,13 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
       value: () => [{ voiceURI: 'fixture-voice', name: 'Fixture voice', lang: 'en-US', localService: true, default: true }]
     })
   }, { preferences })
+  const catalogModules = (compare ? modules.map(module => module.name === 'KJV' ? { ...module, installed: true } : module) : modules)
+    .map(module => module.installed && module.kind === 'scripture' ? { ...module, visible: true } : module)
   const responses: Record<string, unknown> = {
     'GET /api/auth/status': startAnonymous ? { state: 'anonymous' } : { state: 'authenticated', user },
     'GET /api/me/preferences': preferences,
     'GET /api/me/reading-cursor': null,
-    'GET /api/catalog': { modules: compare ? modules.map(module => module.name === 'KJV' ? { ...module, installed: true } : module) : modules, diagnostics: { refreshedAt: now, usedCachedCatalog: false,
+    'GET /api/catalog': { modules: catalogModules, diagnostics: { refreshedAt: now, usedCachedCatalog: false,
       repositories: [{ name: 'Fixture', status: 'healthy', moduleCount: modules.length }] } },
     'GET /api/corpus/preferences': { preferences: {} },
     'GET /api/modules/WEB/books': { books: [{ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 }] },
@@ -127,6 +129,16 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     } else if (key === 'POST /api/auth/setup-complete') {
       user.setupCompleted = true
       await route.fulfill({ status: 204 })
+    } else if (visibility && key === 'PUT /api/sources/KJV/visibility') {
+      const input = request.postDataJSON() as { visible: boolean }
+      const module = catalogModules.find(module => module.name === 'KJV' && module.installed)
+      if (!module || typeof input.visible !== 'boolean') {
+        unexpected.push(key)
+        await route.abort()
+        return
+      }
+      module.visible = input.visible
+      await route.fulfill({ json: { visible: input.visible } })
     } else if (key === 'PUT /api/me/preferences') {
       const input = request.postDataJSON() as UserPreferences
       if (input.updated_at > savedPreferences.updated_at) {

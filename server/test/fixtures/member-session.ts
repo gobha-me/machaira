@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import type { FastifyInstance } from 'fastify'
 import { SESSION_COOKIE } from '../../src/auth.ts'
 
-export async function provisionMemberSession(app: FastifyInstance, ownerCookie: string): Promise<string> {
-  const credentials = { username: 'Reader', password: 'reader secure password' }
+export async function provisionMemberSession(app: FastifyInstance, ownerCookie: string, username = 'Reader'): Promise<string> {
+  const credentials = { username, password: 'reader secure password' }
   const provisioned = await app.inject({
     method: 'POST', url: '/api/users', headers: { cookie: ownerCookie },
     payload: { ...credentials, role: 'member' }

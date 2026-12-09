@@ -1240,7 +1240,7 @@ describe('semantic provider migration', () => {
       const provider = db.prepare(`
         SELECT batch_size FROM embedding_provider_configs WHERE user_id = 'user-1'
       `).get() as { batch_size: number }
-      assert.equal(version.version, 18)
+      assert.equal(version.version, 19)
       assert.equal(provider.batch_size, 32)
     } finally {
       db.close()
@@ -1418,7 +1418,7 @@ describe('semantic provider error redaction (#349)', () => {
       if (columns.some(column => column.name === 'checkpoint_json')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN checkpoint_json')
       if (columns.some(column => column.name === 'restart_status')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN restart_status')
       if (columns.some(column => column.name === 'error_code')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN error_code')
-      old.exec('DELETE FROM schema_migrations WHERE version > 16')
+      old.exec('DROP TABLE hidden_scripture_translations; DROP TABLE pinned_scripture_translations; DELETE FROM schema_migrations WHERE version > 16')
       const insert = old.prepare(`INSERT INTO semantic_index_runs
         (id, user_id, provider_signature, module_signature, status, created_at, completed_at, error)
         VALUES (?, 'user-1', 'provider', 'modules', 'failed', 1, 2, ?)`)
@@ -2542,7 +2542,7 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     db.close()
     db = openDatabase(filename)
     index = new SemanticIndexService(db, new EmbeddingProviderService(db, new SecretStore(db, key)), sources)
-    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 18 })
+    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
     assert.deepEqual(snapshot(), previous)
     assert.equal((await index.status('user-1')).summary, null)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])

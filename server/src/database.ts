@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { storedFailure } from './semantic-errors.js'
 
-const SCHEMA_VERSION = 18
+const SCHEMA_VERSION = 19
 
 export type MachairaDatabase = Database.Database
 
@@ -429,6 +429,25 @@ export function openDatabase(filename: string): MachairaDatabase {
       `)
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(18, Date.now())
+    })()
+  }
+
+  if (current.version < 19) {
+    db.transaction(() => {
+      // Visibility defaults to all installed scripture for existing and new
+      // accounts. Empty metadata tables require no data or file changes.
+      db.exec(`
+        CREATE TABLE hidden_scripture_translations (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          module TEXT NOT NULL,
+          PRIMARY KEY (user_id, module)
+        );
+        CREATE TABLE pinned_scripture_translations (
+          module TEXT PRIMARY KEY NOT NULL
+        );
+      `)
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(19, Date.now())
     })()
   }
 
