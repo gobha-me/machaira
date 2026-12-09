@@ -22,9 +22,11 @@ QUERIES = [
     ('love your enemies', ['Matt.5.44', 'Luke.6.27']),
 ]
 
-# Fixed, literal orthographic replacements, chosen from common spellings in
-# this edition before measuring ranks. No synonyms, phrase rewrites or verse
-# special cases. Apply to passage text only, not the reference prefix.
+# Hand-curated demonstration map, fixed before measuring ranks. It includes
+# known spellings in the acceptance verses as well as frequent corpus forms;
+# it is NOT a query-independent normalizer. There are no verse-conditional
+# replacements or synonym expansions. Apply to passage text only, not the
+# reference prefix. Preserve this map for reproduction, not production use.
 SPELLINGS = dict(pair.split(':') for pair in '''
 vnto:unto haue:have vpon:upon vp:up sonne:son sonnes:sons hee:he shalbe:shall_be
 euen:even vs:us euery:every goe:go dauid:david downe:down doe:do saide:said

@@ -29,10 +29,15 @@ local Geneva-only run.
   no search instruction prefix, max 512 tokens (model limit). All corpus
   inputs fit the application's 18,000-character staging bound.
 - Baseline: cosine ranking, as in main's `vec0` and `vec_distance_cosine`.
-- Candidate A: the fixed Early Modern **spelling** map in `generate.py`, applied
-  only to body text before embedding. Literal whole-word replacements chosen
-  from common corpus spellings before measuring ranks; no synonym expansion
-  or verse-specific substitutions. Original display text is retained.
+- Candidate A: a hand-curated Early Modern **spelling** demonstration map in
+  `generate.py`, fixed before the ranking run and applied only to body text
+  before embedding. It contains both frequent corpus forms and known
+  spellings from all four acceptance verses, including rare forms. All
+  replacements are literal whole-word rules, with no verse-conditional
+  substitutions or synonym expansion; however, **selection of the map was
+  not query-independent**. Original display text is retained. These ranks
+  measure what this exact map can do, not an unbiased estimate of a general
+  spelling normalizer.
 - Candidate B: raw baseline embeddings plus normalized-text BM25
   (k1=1.2, b=0.75, specified stopword list, negation retained). Fixed score
   `0.8 * cosine + 0.2 * BM25 / maxBM25`, with corpus-wide IDF and average
@@ -97,12 +102,81 @@ Geneva-only scope. Normalization changes 25,993 verses; its first-query
 top five is Matthew 24:20, Mark 13:18, Psalm 91:5, Galatians 6:9 and
 Proverbs 27:1. No approach meets all acceptance thresholds yet.
 
-**Recommendation for PO review:** choose the normalization-before-embedding
-direction for the next slice. It materially improves the failing queries
-(24→6 and 46→1), retains the successful query, and adds no calls during
-search. The tested hybrid regresses Matthew 6:34 (24→69); do not ship it
-based on this measurement. Normalization would require an opt-in rebuild
-when implemented; the main fix still needs Matthew 6:34 to move into the
-top five and validation with additional held-out queries. Do not tune the
-normalizer to these three acceptance verses or change production ranking
-before the PO chooses the approach.
+## Independent review: coverage, ablation and held-out queries
+
+The [review of 5408fbb](https://github.com/gobha-me/machaira/pull/445#issuecomment-7564243397)
+independently verified the public module/model/tokenizer hashes, re-embedded
+the three queries and 48 random verses, and reproduced the full-corpus ranks
+and CI test. The reviewer found that the map includes target-verse spellings,
+so the headline improvements overstate what can be inferred about a general,
+query-independent normalizer.
+
+Frequency is the number of distinct corpus verses containing the
+case-insensitive whole word. There are 183 map entries; the median across
+all entries (including absent ones) is 139 verses. Rank is one plus the
+number of entries with strictly greater frequency. The following counts
+and filter sizes were also confirmed against the local extracted corpus:
+
+| Entry | Target | Verses | Frequency rank (of 183) |
+| --- | --- | ---: | ---: |
+| `griefe` | Matthew 6:34 | 22 | 144 |
+| `shepheard` | Psalm 23:1 | 32 | 133 |
+| `ynough` | Matthew 6:34 | 34 | 131 |
+| `morowe` | Matthew 6:34 | 71 | 114 |
+
+The reviewer fixed the frequency thresholds before re-embedding and kept
+only map entries present in at least the specified number of verses. These
+are the reviewer's independently measured ablation ranks, not a second
+inference run performed by this PR's author:
+
+| Target | Baseline | Full curated map | ≥50 verses (121 entries) | ≥100 verses (103 entries) |
+| --- | ---: | ---: | ---: | ---: |
+| Matthew 6:34 | 24 | 6 | 11 | 18 |
+| Psalm 23:1 | 46 | 1 | 37 | 38 |
+| Matthew 5:44 | 1 | 1 | 1 | 1 |
+| Luke 6:27 | 4 | 2 | 2 | 2 |
+
+Without the rare target forms, the two failing queries improve much less.
+In particular, Psalm 23:1's 46→1 result depends almost entirely on covering
+`shepheard`. The spelling is legitimate; that dependency is precisely why
+the full map's measured gains do not establish generalization.
+
+The reviewer also selected twelve well-known modern-phrasing queries
+in advance, none from #351, and measured them with the exact committed map:
+
+| Held-out query | Baseline rank | Normalized rank |
+| --- | ---: | ---: |
+| love is patient, love is kind (1 Cor 13:4) | 1066 | 1 |
+| for God so loved the world that he gave his only Son (John 3:16) | 3 | 1 |
+| I am the way, the truth, and the life (John 14:6) | 1 | 2 |
+| do not worry about your life, what you will eat | 2 | 2 |
+| come to me, all who are weary and burdened | 1 | 1 |
+| I can do all things through Christ who strengthens me | 1 | 1 |
+| the wages of sin is death | 1 | 1 |
+| trust in the Lord with all your heart | 3 | 3 |
+| be still and know that I am God | 1 | 1 |
+| faith is the assurance of things hoped for | 1 | 1 |
+| blessed are the poor in spirit | 1 | 1 |
+| your word is a lamp to my feet | 1 | 1 |
+
+The held-out rankings were identical for the ≥50 and ≥100 maps: the large
+1 Corinthians 13:4 gain comes from the common spelling `loue` (301 verses).
+This is encouraging evidence for the direction, but coverage matters and
+the small held-out set is not a broad quality guarantee. The ablation
+and held-out results are attributed review evidence; the committed
+143-candidate CI fixture remains the original measurement record, unchanged.
+
+## Recommendation for PO review
+
+Evaluate **query-independent normalization before embedding** in the
+next slice; do not ship the hand-curated demonstration map. A rule-based
+Early Modern orthographic approach (u/v, i/j, final -e, -nesse and doubled
+consonants, with an exception list), or a map derived mechanically from
+corpus statistics, should be selected in review and tested against a
+larger held-out query set fixed before choosing rules. The results support
+that direction but do not establish its production quality; the curated map
+still misses Matthew 6:34's ≤5 acceptance threshold (rank 6). It would
+require an opt-in rebuild, with no additional calls at search time.
+The tested hybrid regresses Matthew 6:34 (24→69); do not ship it based on
+this measurement. No production ranking changes until the PO chooses the
+approach and the acceptance criteria are met.
