@@ -396,44 +396,67 @@ describe('AI provider streaming', () => {
     }
   })
 
-  it('surfaces upstream HTTP and stream errors without crashing the route', async () => {
+  it('redacts HTTP and stream provider diagnostics from SSE and persisted replies', async (t) => {
+    const marker = 'fixture-chat-provider-diagnostic'
     let mode: 'http' | 'stream' = 'http'
+    let kind: 'anthropic' | 'openai-compatible' = 'anthropic'
     const upstream = await listen((_request, response) => {
       if (mode === 'http') {
         response.writeHead(429, { 'content-type': 'application/json' })
-        response.end('{"error":"slow down"}')
+        response.end(JSON.stringify({ error: marker }))
       } else {
         response.writeHead(200, { 'content-type': 'text/event-stream' })
-        response.end('event: error\ndata: {"type":"error","error":{"message":"provider exploded"}}\n\n')
+        const event = kind === 'anthropic' ? { type: 'error', error: { message: marker } } : { error: { message: marker } }
+        response.end(`event: error\ndata: ${JSON.stringify(event)}\n\n`)
       }
     })
     const app = await buildApp({
       databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
     })
+    const diagnostics: unknown[] = []
+    t.mock.method(app.log, 'warn', (value: unknown) => { diagnostics.push(value) })
     await app.ready()
     try {
       const session = cookie(await app.inject({
         method: 'POST', url: '/api/auth/bootstrap',
         payload: { username: 'Owner', password: 'correct horse battery staple' }
       }))
-      await app.inject({
-        method: 'PUT', url: '/api/ai/provider', headers: { cookie: session },
-        payload: { kind: 'anthropic', baseUrl: upstream.baseUrl, model: 'claude-test', apiKey: 'key' }
-      })
-      const conversation = (await app.inject({
-        method: 'POST', url: '/api/ai/conversations', headers: { cookie: session }
-      })).json().conversation
-      const chatUrl = `/api/ai/conversations/${conversation.id}/messages`
-      const rejected = await app.inject({
-        method: 'POST', url: chatUrl, headers: { cookie: session }, payload: chatPayload
-      })
-      assert.match(rejected.body, /event: error/)
-      assert.match(rejected.body, /429/)
-      mode = 'stream'
-      const failed = await app.inject({
-        method: 'POST', url: chatUrl, headers: { cookie: session }, payload: chatPayload
-      })
-      assert.match(failed.body, /provider exploded/)
+      for (kind of ['anthropic', 'openai-compatible'] as const) {
+        const configured = await app.inject({
+          method: 'PUT', url: '/api/ai/provider', headers: { cookie: session },
+          payload: { kind, baseUrl: upstream.baseUrl, model: 'test', apiKey: 'key' }
+        })
+        assert.equal(configured.statusCode, 200)
+        const conversation = (await app.inject({
+          method: 'POST', url: '/api/ai/conversations', headers: { cookie: session }
+        })).json().conversation
+        for (mode of ['http', 'stream'] as const) {
+          const status = mode === 'http' ? 429 : 200
+          const message = mode === 'http'
+            ? 'The chat provider rejected the request. Check the provider settings and try again. (HTTP 429)'
+            : 'The chat provider returned a stream error. Check the provider settings and try again. (HTTP 200)'
+          const previousLogs = diagnostics.length
+          const failed = await app.inject({
+            method: 'POST', url: `/api/ai/conversations/${conversation.id}/messages`, headers: { cookie: session }, payload: chatPayload
+          })
+          assert.equal(failed.statusCode, 200, 'accepted chat remains an SSE response')
+          const event = /event: error\ndata: (.*)\n/.exec(failed.body)
+          assert.ok(event, failed.body)
+          const payload = JSON.parse(event[1])
+          assert.equal(payload.message, message)
+          assert.equal(payload.providerStatus, status)
+          assert.equal(payload.assistantMessage.status, 'failed')
+          assert.equal(payload.assistantMessage.error, message)
+          assert.doesNotMatch(failed.body, new RegExp(marker))
+          assert.doesNotMatch(failed.body, /event: done/)
+          const saved = await app.inject({
+            method: 'GET', url: `/api/ai/conversations/${conversation.id}`, headers: { cookie: session }
+          })
+          assert.equal(saved.json().conversation.messages.at(-1).error, message)
+          assert.doesNotMatch(saved.body, new RegExp(marker))
+          assert.match(JSON.stringify(diagnostics.slice(previousLogs)), new RegExp(marker), 'diagnostic is server-only')
+        }
+      }
     } finally {
       await app.close()
       await upstream.close()

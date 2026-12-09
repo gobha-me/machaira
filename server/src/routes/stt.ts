@@ -16,7 +16,10 @@ function knownError(reply: FastifyReply, error: unknown): FastifyReply | null {
   if (error instanceof SttBusyError) {
     return reply.header('retry-after', '2').code(429).send({ error: error.message })
   }
-  if (error instanceof SttProviderError) return reply.code(502).send({ error: error.message })
+  if (error instanceof SttProviderError) {
+    reply.log.warn({ providerStatus: error.status, providerDiagnostic: error.diagnostic }, 'STT provider call failed')
+    return reply.code(502).send({ error: error.message, providerStatus: error.status })
+  }
   return null
 }
 

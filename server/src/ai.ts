@@ -1,6 +1,7 @@
 import { localProviderEndpoint } from '@machaira/scripture'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
+import { ProviderCallError, providerRejectionMessage, errorDiagnostic } from './provider-errors.js'
 
 export type AiProviderKind = 'openai-compatible' | 'anthropic' | 'local'
 export type ChatRole = 'user' | 'assistant'
@@ -33,7 +34,7 @@ const DEFAULT_URLS: Record<AiProviderKind, string> = {
 const PROVIDER_KINDS = new Set<AiProviderKind>(['openai-compatible', 'anthropic', 'local'])
 
 export class AiInputError extends Error {}
-export class AiProviderError extends Error {}
+export class AiProviderError extends ProviderCallError {}
 
 function stringField(value: unknown, name: string, max: number): string {
   if (typeof value !== 'string' || !value.trim()) throw new AiInputError(`${name} is required`)
@@ -268,11 +269,17 @@ export async function* streamProviderChat(
     }
   } catch (error) {
     if (combinedSignal.aborted) throw new AiProviderError('Provider request timed out or was cancelled')
-    throw new AiProviderError(`Could not reach provider: ${(error as Error).message}`)
+    throw new AiProviderError('Could not reach provider: check the provider settings and try again.', undefined, errorDiagnostic(error))
   }
 
   if (!response.ok) {
-    throw new AiProviderError(`Provider rejected the request (${response.status}): ${await limitedError(response)}`)
+    let diagnostic: string
+    try { diagnostic = await limitedError(response) }
+    catch (error) {
+      if (combinedSignal.aborted) throw new AiProviderError('Provider request timed out or was cancelled')
+      diagnostic = errorDiagnostic(error)
+    }
+    throw new AiProviderError(providerRejectionMessage('chat', response.status), response.status, diagnostic)
   }
   if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
     await response.body?.cancel().catch(() => undefined)
@@ -296,7 +303,10 @@ export async function* streamProviderChat(
       if (!payload || typeof payload !== 'object') throw new AiProviderError('Provider sent a malformed stream event')
       if (config.kind === 'anthropic') {
         const event = payload as { type?: string; delta?: { type?: string; text?: string }; error?: { message?: string } }
-        if (event.type === 'error') throw new AiProviderError(event.error?.message ?? 'Anthropic stream failed')
+        if (event.type === 'error') throw new AiProviderError(
+          `The chat provider returned a stream error. Check the provider settings and try again. (HTTP ${response.status})`,
+          response.status, data
+        )
         if (event.type === 'message_stop') {
           if (!emitted) throw new AiProviderError('Provider returned no response text')
           return
@@ -313,7 +323,10 @@ export async function* streamProviderChat(
         }
       } else {
         const providerError = (payload as { error?: { message?: string } })?.error
-        if (providerError) throw new AiProviderError(providerError.message ?? 'Provider stream failed')
+        if (providerError) throw new AiProviderError(
+          `The chat provider returned a stream error. Check the provider settings and try again. (HTTP ${response.status})`,
+          response.status, data
+        )
         const text = openAiText(payload)
         if (text) {
           emitted = true
@@ -332,6 +345,6 @@ export async function* streamProviderChat(
   } catch (error) {
     if (error instanceof AiProviderError) throw error
     if (combinedSignal.aborted) throw new AiProviderError('Provider request timed out or was cancelled')
-    throw new AiProviderError(`Provider stream failed: ${(error as Error).message}`)
+    throw new AiProviderError('Provider stream failed: try again.', response.status, errorDiagnostic(error))
   }
 }
