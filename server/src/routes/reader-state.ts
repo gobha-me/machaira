@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import {
-  parseReadingCursor, parseUserPreferences, READER_TYPOGRAPHY_FIELDS,
+  parseReadingCursor, parseUserPreferences, READER_TYPOGRAPHY_FIELDS, dyslexiaPresetValues,
   type ReaderPreferences, type ReadingCursor, type UserPreferences
 } from '@machaira/scripture'
 import type { MachairaDatabase } from '../database.js'
@@ -53,7 +53,23 @@ export async function registerReaderState(app: FastifyInstance, db: MachairaData
     const value = parseUserPreferences(request.body, includeTypography)
     if (!value) return reply.code(400).send({ error: 'Invalid preferences' })
     const userId = request.authUser!.id
-    savePreferences.run(userId, JSON.stringify(value.preferences), value.updated_at)
+    // Older clients omit the snapshot. Preserve it on compatible writes, but
+    // dismiss it if any controlled preference changed, even from an older app.
+    const previous = getPreferences(userId, true)?.preferences
+    const incoming = value.preferences
+    const snapshot = incoming.dyslexiaPresetSnapshot === undefined
+      ? previous?.dyslexiaPresetSnapshot : incoming.dyslexiaPresetSnapshot
+    if (snapshot !== undefined) {
+      if (!snapshot) incoming.dyslexiaPresetSnapshot = null
+      else {
+        const expected = dyslexiaPresetValues(snapshot.theme)
+        const font = incoming.readerFont === undefined ? previous?.readerFont ?? null : incoming.readerFont
+        const lineHeight = incoming.lineHeight ?? previous?.lineHeight ?? 1.85
+        incoming.dyslexiaPresetSnapshot = incoming.theme === expected.theme && incoming.extraSpacing === expected.extraSpacing
+          && font === expected.readerFont && lineHeight === expected.lineHeight ? snapshot : null
+      }
+    }
+    savePreferences.run(userId, JSON.stringify(incoming), value.updated_at)
     return getPreferences(userId, includeTypography)
   })
 }

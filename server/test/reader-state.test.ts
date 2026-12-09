@@ -242,3 +242,37 @@ it('keeps reader font choices per account, preserves them through older writes, 
   assert.deepEqual((await get(ownerCookie)).json(), { preferences: { theme: 'ink', readerFont: null }, updated_at: 104 })
   assert.deepEqual((await get(memberCookie)).json(), { preferences: { readerFont: 'opendyslexic' }, updated_at: 100 })
 })
+
+
+it('round-trips the preset snapshot, preserves compatible legacy writes and clears manual overrides', async (t) => {
+  const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
+  t.after(() => app.close())
+  const owner = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'owner bootstrap password' } })
+  const ownerCookie = String(owner.headers['set-cookie']).split(';')[0]
+  const created = await app.inject({ method: 'POST', url: '/api/users', headers: { cookie: ownerCookie }, payload: { username: 'Reader', password: 'reader temporary password', role: 'member' } })
+  assert.equal(created.statusCode, 201)
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'Reader', password: 'reader temporary password' } })
+  const changed = await app.inject({ method: 'POST', url: '/api/auth/password', headers: { cookie: String(login.headers['set-cookie']).split(';')[0] }, payload: { currentPassword: 'reader temporary password', newPassword: 'reader permanent password' } })
+  assert.equal(changed.statusCode, 204)
+  const memberCookie = String(changed.headers['set-cookie']).split(';')[0]
+  const snapshot = { theme: 'softBlue', extraSpacing: false, lineHeight: 1.7, readerFont: 'lexend' }
+  const applied = { theme: 'cream', extraSpacing: true, lineHeight: 2, readerFont: 'atkinson', dyslexiaPresetSnapshot: snapshot }
+  const put = (preferences: object, updated_at: number, url = typographyPreferencesUrl) => app.inject({
+    method: 'PUT', url, headers: { cookie: ownerCookie }, payload: { preferences, updated_at }
+  })
+  const read = (cookie = ownerCookie) => app.inject({ url: typographyPreferencesUrl, headers: { cookie } })
+  assert.deepEqual((await put(applied, 100)).json(), { preferences: applied, updated_at: 100 })
+  assert.equal((await read(memberCookie)).body, 'null')
+  assert.equal((await put({ ...applied, dyslexiaPresetSnapshot: { ...snapshot, lineHeight: 99 } }, 101)).statusCode, 400)
+  assert.deepEqual((await read()).json(), { preferences: applied, updated_at: 100 })
+  const legacy = { theme: 'cream', extraSpacing: true, followAlong: false }
+  const saved = await put(legacy, 102, legacyPreferencesUrl)
+  assert.deepEqual(saved.json(), { preferences: legacy, updated_at: 102 })
+  assert.deepEqual((await read()).json(), { preferences: { ...applied, ...legacy }, updated_at: 102 })
+  const manual = { theme: 'ink', extraSpacing: true, followAlong: false }
+  assert.equal((await put(manual, 103, legacyPreferencesUrl)).statusCode, 200)
+  assert.deepEqual((await read()).json(), { preferences: { ...applied, ...manual, dyslexiaPresetSnapshot: null }, updated_at: 103 })
+  assert.deepEqual((await put({ ...snapshot, dyslexiaPresetSnapshot: null }, 104)).json(), {
+    preferences: { ...snapshot, dyslexiaPresetSnapshot: null }, updated_at: 104
+  })
+})

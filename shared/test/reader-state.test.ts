@@ -210,3 +210,17 @@ it('round-trips each reader font and explicit default while rejecting arbitrary 
   }
   assert.deepEqual(parsePreferences({ theme: 'paper' }), { theme: 'paper' })
 })
+
+
+it('validates complete dyslexia preset snapshots and hides them from legacy clients', () => {
+  const dyslexiaPresetSnapshot = { theme: 'ink', extraSpacing: false, lineHeight: 1.7, readerFont: null }
+  assert.deepEqual(parsePreferences({ dyslexiaPresetSnapshot }), { dyslexiaPresetSnapshot })
+  assert.deepEqual(parsePreferences({ dyslexiaPresetSnapshot: null }), { dyslexiaPresetSnapshot: null })
+  assert.deepEqual(parsePreferences({ theme: 'ink', dyslexiaPresetSnapshot }, false), { theme: 'ink' })
+  for (const bad of [
+    {}, [], true, { ...dyslexiaPresetSnapshot, readerFont: 'unknown' },
+    { ...dyslexiaPresetSnapshot, theme: 'invalid' }, { ...dyslexiaPresetSnapshot, extraSpacing: 'true' },
+    { ...dyslexiaPresetSnapshot, lineHeight: 3 }, { ...dyslexiaPresetSnapshot, unexpected: 1 },
+    { theme: 'ink', extraSpacing: true, lineHeight: 2 }
+  ]) assert.equal(parsePreferences({ dyslexiaPresetSnapshot: bad }), null)
+})

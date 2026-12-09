@@ -113,6 +113,96 @@ describe('account reader sync', () => {
     expect(settings.readerFont).toBeNull()
   })
 
+  it('applies and restores a per-account dyslexia preset across reload and account switches', async () => {
+    const { settings } = await login('first')
+    settings.setTheme('softBlue')
+    settings.setReaderFont('lexend')
+    settings.setLineHeight(1.7)
+    const before = { theme: 'softBlue', readerFont: 'lexend', extraSpacing: false, lineHeight: 1.7 }
+    settings.setDyslexiaFriendly(true)
+    expect(settings.$state).toMatchObject({ theme: 'cream', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2,
+      dyslexiaPresetSnapshot: before })
+    expect(settings.dyslexiaFriendly).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ theme: 'cream', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2,
+        dyslexiaPresetSnapshot: before })
+    }))
+    await login('second')
+    expect(settings.dyslexiaFriendly).toBe(false)
+    expect(settings.$state).toMatchObject({ theme: 'paper', readerFont: null, extraSpacing: false, lineHeight: 1.85 })
+    await login('first')
+    expect(settings.dyslexiaFriendly).toBe(true)
+    settings.setDyslexiaFriendly(false)
+    expect(settings.$state).toMatchObject({ ...before, dyslexiaPresetSnapshot: null })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ ...before, dyslexiaPresetSnapshot: null })
+    }))
+    await login('second')
+    expect(settings.$state).toMatchObject({ theme: 'paper', readerFont: null, extraSpacing: false, lineHeight: 1.85 })
+  })
+
+  it('preserves Ink and turns the preset off on each individual change without restoring old values', async () => {
+    const { settings } = await login('reader')
+    settings.setTheme('ink')
+    for (const [change, expected] of [
+      [() => settings.setTheme('softBlue'), { theme: 'softBlue', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 }],
+      [() => settings.setReaderFont('lexend'), { theme: 'ink', readerFont: 'lexend', extraSpacing: true, lineHeight: 2 }],
+      [() => settings.toggle('extraSpacing'), { theme: 'ink', readerFont: 'atkinson', extraSpacing: false, lineHeight: 2 }],
+      [() => settings.setLineHeight(2.2), { theme: 'ink', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2.2 }]
+    ] as const) {
+      settings.setTheme('ink')
+      settings.setDyslexiaFriendly(true)
+      expect(settings.$state).toMatchObject({ theme: 'ink', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 })
+      settings.setReaderFont('atkinson')
+      expect(settings.dyslexiaFriendly).toBe(true)
+      settings.toggle('showFootnotes')
+      expect(settings.dyslexiaFriendly).toBe(true)
+      change()
+      expect(settings.dyslexiaFriendly).toBe(false)
+      expect(settings.$state).toMatchObject({ ...expected, dyslexiaPresetSnapshot: null })
+      settings.setDyslexiaFriendly(false)
+      expect(settings.$state).toMatchObject(expected)
+    }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ dyslexiaPresetSnapshot: null, lineHeight: 2.2 })
+    }))
+  })
+
+  it('acknowledges a preset snapshot from the server without losing a later unrelated edit', async () => {
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: {
+      theme: 'paper', extraSpacing: false, lineHeight: 1.85, readerFont: null
+    }, updated_at: 50 })
+    const { settings } = await login('reader')
+    const first = deferred<UserPreferences>()
+    const second = deferred<UserPreferences>()
+    const save = vi.mocked(api.savePreferences).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    vi.setSystemTime(100)
+    settings.setDyslexiaFriendly(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    const applied = save.mock.calls[0][0]
+    expect(applied.preferences.dyslexiaPresetSnapshot).toEqual({ theme: 'paper', readerFont: null, extraSpacing: false, lineHeight: 1.85 })
+    vi.setSystemTime(200)
+    settings.bumpTextScale(0.05)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(save).toHaveBeenCalledTimes(1)
+    first.resolve(JSON.parse(JSON.stringify(applied)) as UserPreferences)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(save).toHaveBeenCalledTimes(2)
+    const queued = save.mock.calls[1][0]
+    expect(queued.preferences).not.toHaveProperty('dyslexiaPresetSnapshot')
+    expect(queued.preferences).not.toHaveProperty('lineHeight')
+    expect(queued.preferences).not.toHaveProperty('readerFont')
+    expect(queued.preferences.textScale).toBe(1.05)
+    second.resolve({ ...queued, preferences: { ...applied.preferences, ...queued.preferences } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settings.dyslexiaFriendly).toBe(true)
+    settings.setDyslexiaFriendly(false)
+    expect(settings.$state).toMatchObject({ theme: 'paper', readerFont: null, extraSpacing: false, lineHeight: 1.85, textScale: 1.05 })
+  })
+
   it('restores the newest server translation, chapter and settings in a second browser', async () => {
     let remoteCursor: ReadingCursor | null = null
     let remotePreferences: UserPreferences | null = null
