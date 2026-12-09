@@ -1174,7 +1174,7 @@ describe('semantic provider migration', () => {
       const provider = db.prepare(`
         SELECT batch_size FROM embedding_provider_configs WHERE user_id = 'user-1'
       `).get() as { batch_size: number }
-      assert.equal(version.version, 17)
+      assert.equal(version.version, 18)
       assert.equal(provider.batch_size, 32)
     } finally {
       db.close()
@@ -1349,6 +1349,8 @@ describe('semantic provider error redaction (#349)', () => {
       const old = openDatabase(filename)
       seedUser(old)
       const columns = old.prepare('PRAGMA table_info(semantic_index_runs)').all() as { name: string }[]
+      if (columns.some(column => column.name === 'checkpoint_json')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN checkpoint_json')
+      if (columns.some(column => column.name === 'restart_status')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN restart_status')
       if (columns.some(column => column.name === 'error_code')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN error_code')
       old.exec('DELETE FROM schema_migrations WHERE version > 16')
       const insert = old.prepare(`INSERT INTO semantic_index_runs
@@ -1997,49 +1999,96 @@ describe('durable rebuild regressions', () => {
     assert.ok(hits.every((hit) => hit.content.startsWith('New ')))
   })
 
-  for (const outcome of ['ready', 'unconfigured', 'error'] as const) {
-    it(`R5 restarts a partial job from scratch, terminal ${outcome}`, async (t) => {
+  for (const outcome of ['ready', 'provider-changed', 'modules-changed', 'legacy', 'corpus-changed', 'vectors-missing', 'corrupt-checkpoint', 'unconfigured', 'error'] as const) {
+    it(`R5 resumes a committed batch or discards incompatible work, terminal ${outcome}`, async (t) => {
       const held: { inputs: string[]; response: ServerResponse }[] = []
       let eligible = true
+      let version = '1'
+      let changedContent = false
       const f = await jobFixture(t, (inputs, response) => {
         if (held.length === 0) { held.push({ inputs, response }); sendVectors(response, inputs) }
         else held.push({ inputs, response })
-      }, { ...sources, async installed() { return eligible ? sources.installed() : [] } })
+      }, {
+        ...sources,
+        async installed() { return eligible ? (await sources.installed()).map(module => ({ ...module, version })) : [] },
+        async chapter(module, book, chapter) {
+          return (await sources.chapter(module, book, chapter)).map(verse => ({
+            ...verse, content: changedContent ? 'Changed ' + verse.content : verse.content
+          }))
+        }
+      })
       const original = f.service()
       await original.rebuild('user-1')
       await until(() => held.length === 2, 'partial second batch not reached')
       const partial = f.building()
+      const committed = f.db.prepare('SELECT * FROM semantic_chunks WHERE run_id = ? ORDER BY id').all(partial)
       assert.equal(f.count('semantic_chunks', partial), 2)
       assert.equal(f.count('semantic_vectors_d2', partial), 2)
       await original.stop()
       assert.equal(f.building(), partial, 'shutdown must leave durable building row')
       if (outcome === 'unconfigured') f.providers.remove('user-1')
       if (outcome === 'error') eligible = false
+      if (outcome === 'provider-changed') f.providers.save('user-1', { kind: 'local', baseUrl: f.upstream.baseUrl, model: 'new', batchSize: 2 })
+      if (outcome === 'modules-changed') version = '2'
+      if (outcome === 'corpus-changed') changedContent = true
+      if (outcome === 'legacy') f.db.prepare('UPDATE semantic_index_runs SET checkpoint_json = NULL WHERE id = ?').run(partial)
+      if (outcome === 'vectors-missing') {
+        const chunk = committed[0] as { id: number }
+        f.db.prepare('DELETE FROM semantic_vectors_d2 WHERE chunk_id = ?').run(BigInt(chunk.id))
+      }
+      if (outcome === 'corrupt-checkpoint') f.db.prepare('UPDATE semantic_index_runs SET checkpoint_json = ? WHERE id = ?').run('{broken', partial)
       const restarted = f.service()
       restarted.startInterruptedJobs()
       const app = await f.routes(restarted)
       if (outcome === 'ready') {
-        await until(() => held.length === 3, 'restart did not issue a fresh first batch')
+        await until(() => held.length === 3, 'resume did not issue outstanding batch')
         const status = await f.get(app)
         assert.equal(status.state, 'building')
         assert.equal(status.job?.restarted, true)
+        assert.equal(status.job?.restartStatus, 'resumed')
+        assert.equal(status.job?.processed, 2)
+        assert.equal(status.job?.planned, 3)
+        assert.deepEqual(f.db.prepare('SELECT * FROM semantic_chunks WHERE run_id = ? ORDER BY id').all(partial), committed)
+        assert.equal(f.count('semantic_vectors_d2', partial), 2)
+        assert.deepEqual(held[2].inputs, held[1].inputs, 'committed verses must not be sent again')
+        held[2].response.writeHead(503)
+        held[2].response.end('temporary failure')
+        await until(() => held.length === 4, 'resume did not retry transient provider failure')
+        assert.deepEqual(held[3].inputs, held[1].inputs)
+        assert.equal((await f.get(app)).job?.retries, 1)
+        sendVectors(held[3].response, held[3].inputs)
+      } else if (outcome !== 'unconfigured' && outcome !== 'error') {
+        await until(() => held.length === 3, 'fallback did not issue a fresh first batch')
+        const status = await f.get(app)
+        assert.equal(status.state, 'building')
+        assert.equal(status.job?.restarted, true)
+        assert.equal(status.job?.restartStatus, outcome === 'provider-changed' || outcome === 'modules-changed' ? outcome : 'checkpoint-invalid')
         assert.equal(status.job?.processed, 0)
         assert.equal(status.job?.planned, 3)
         assert.equal(f.count('semantic_chunks', partial), 0)
         assert.equal(f.count('semantic_vectors_d2', partial), 0)
-        assert.deepEqual(held[2].inputs, held[0].inputs)
+        assert.deepEqual(held[2].inputs, outcome === 'corpus-changed' ? [
+          'John 1:1\nChanged Love one another.', 'John 1:2\nChanged Grace and truth.'
+        ] : held[0].inputs)
         sendVectors(held[2].response, held[2].inputs)
-        await until(() => held.length === 4, 'restart did not issue second batch')
+        await until(() => held.length === 4, 'fallback did not issue second batch')
         sendVectors(held[3].response, held[3].inputs)
       }
       await waitForTerminal(restarted)
       const done = await f.get(app)
-      assert.equal(done.state, outcome)
+      assert.equal(done.state, outcome === 'unconfigured' || outcome === 'error' ? outcome : 'ready')
       assert.equal(done.job, null)
-      if (outcome === 'ready') {
+      assert.deepEqual(f.db.prepare('SELECT count(*) AS n FROM semantic_manual_starts').get(), { n: 1 })
+      assert.equal(done.nextManualRebuildAt, null)
+      if (done.state === 'ready') {
         assert.equal(done.chunkCount, 3)
         assert.equal(done.lastError, null)
-        assert.deepEqual(f.db.prepare('SELECT status FROM semantic_index_runs').all(), [{ status: 'ready' }])
+        assert.deepEqual(done.summary, {
+          indexedSourceCount: 3, skippedEmptyCount: 0, skippedTooLongCount: 0, splitCount: 0, truncatedCount: 0
+        })
+        assert.equal(f.count('semantic_chunks', partial), 3)
+        assert.equal(f.count('semantic_vectors_d2', partial), 3)
+        assert.deepEqual(f.db.prepare('SELECT status, checkpoint_json FROM semantic_index_runs').all(), [{ status: 'ready', checkpoint_json: null }])
       } else {
         if (outcome === 'unconfigured') {
           assert.equal(done.lastError, 'Rebuild stopped: the embedding provider was removed. Add one above to rebuild.')
@@ -2056,6 +2105,119 @@ describe('durable rebuild regressions', () => {
       }
     })
   }
+
+  it('R5 resumes across split parts of one verse and retains summary and contiguous parts', async (t) => {
+    const requests: string[][] = []
+    let hold = true
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (inputs.some(input => input.length > 10_000)) {
+        response.writeHead(413)
+        response.end('Input is too large')
+        return
+      }
+      if (hold && requests.length === 4) return
+      sendVectors(response, inputs)
+    }, {
+      ...sources,
+      async chapter(module, book, chapter) {
+        return [
+          { module, book, bookName: 'John', chapter, verse: 1, content: 'A'.repeat(20_500) },
+          { module, book, bookName: 'John', chapter, verse: 2, content: 'Second.' }
+        ]
+      }
+    })
+    f.providers.save('user-1', { kind: 'local', baseUrl: f.upstream.baseUrl, model: 'tiny', batchSize: 1 })
+    const first = f.service()
+    await first.rebuild('user-1')
+    await until(() => requests.length === 4, 'second staged part not reached after adaptive split')
+    const runId = f.building()
+    assert.equal(f.count('semantic_chunks', runId), 2)
+    await first.stop()
+    hold = false
+    const next = f.service()
+    next.startInterruptedJobs()
+    const done = await waitForTerminal(next)
+    assert.equal(done.state, 'ready')
+    assert.deepEqual(requests.slice(4), [requests[3], ['John 1:2\nSecond.']])
+    assert.deepEqual(done.summary, {
+      indexedSourceCount: 2, skippedEmptyCount: 0, skippedTooLongCount: 0, splitCount: 1, truncatedCount: 0
+    })
+    assert.deepEqual(f.db.prepare('SELECT verse, part FROM semantic_chunks WHERE run_id = ? ORDER BY verse, part').all(runId), [
+      { verse: 1, part: 0 }, { verse: 1, part: 1 }, { verse: 1, part: 2 }, { verse: 2, part: 0 }
+    ])
+    assert.equal(f.count('semantic_vectors_d2', runId), 4)
+  })
+
+  it('R5 resumes after an entire skipped batch without retrying the skipped source', async (t) => {
+    const requests: string[][] = []
+    let hold = true
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (inputs[0].includes('Love one another')) {
+        response.writeHead(413)
+        response.end('Input is too large')
+      } else if (!hold || requests.length !== 2) sendVectors(response, inputs)
+    })
+    f.providers.save('user-1', { kind: 'local', baseUrl: f.upstream.baseUrl, model: 'tiny', batchSize: 1 })
+    const original = f.service()
+    await original.rebuild('user-1')
+    await until(() => requests.length === 2, 'batch after skipped source not reached')
+    const id = f.building()
+    assert.equal(f.count('semantic_chunks', id), 0)
+    assert.equal((await original.status('user-1')).job?.planned, 2)
+    await original.stop()
+    hold = false
+    const resumed = f.service()
+    resumed.startInterruptedJobs()
+    const done = await waitForTerminal(resumed)
+    assert.equal(done.state, 'ready')
+    assert.deepEqual(requests.slice(2), [requests[1], ['John 1:3\nA lamp in darkness.']])
+    assert.deepEqual(done.summary, { indexedSourceCount: 2, skippedEmptyCount: 0, skippedTooLongCount: 1, splitCount: 0, truncatedCount: 0 })
+    assert.equal(f.count('semantic_chunks', id), 2)
+  })
+
+  it('R5 continues committed batches across a real database close and reopen', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'semantic-resume-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const filename = join(dir, 'test.sqlite')
+    const key = randomBytes(32)
+    const requests: string[][] = []
+    let hold = true
+    const upstream = await listen(async (request, response) => {
+      const inputs = (await requestBody(request)).input
+      requests.push(inputs)
+      if (!hold || requests.length === 1) sendVectors(response, inputs)
+    })
+    t.after(() => upstream.close())
+    let db = openDatabase(filename)
+    let providers = new EmbeddingProviderService(db, new SecretStore(db, key))
+    seedUser(db)
+    providers.save('user-1', { kind: 'local', baseUrl: upstream.baseUrl, model: 'tiny', batchSize: 2 })
+    let index = new SemanticIndexService(db, providers, sources)
+    try {
+      await index.rebuild('user-1')
+      await until(() => requests.length === 2, 'partial job did not reach second batch')
+      const committed = db.prepare('SELECT id, content FROM semantic_chunks ORDER BY id').all()
+      assert.equal(committed.length, 2)
+      await index.stop()
+      db.close()
+      db = openDatabase(filename)
+      providers = new EmbeddingProviderService(db, new SecretStore(db, key))
+      index = new SemanticIndexService(db, providers, sources)
+      hold = false
+      index.startInterruptedJobs()
+      const done = await waitForTerminal(index)
+      assert.equal(done.state, 'ready')
+      assert.equal(done.chunkCount, 3)
+      assert.deepEqual(requests.slice(2), [requests[1]])
+      assert.deepEqual(db.prepare('SELECT id, content FROM semantic_chunks ORDER BY id LIMIT 2').all(), committed)
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+    } finally {
+      await index.stop()
+      db.close()
+    }
+  })
 
   for (const previous of [true, false]) {
     it(`R6 cancellation discards staged data, previous index: ${previous}`, async (t) => {
@@ -2314,7 +2476,7 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     db.close()
     db = openDatabase(filename)
     index = new SemanticIndexService(db, new EmbeddingProviderService(db, new SecretStore(db, key)), sources)
-    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 17 })
+    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 18 })
     assert.deepEqual(snapshot(), previous)
     assert.equal((await index.status('user-1')).summary, null)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])

@@ -106,7 +106,16 @@ function statusLine(status: SemanticIndexStatus, announce = false, search = fals
   }
   const summary = readySummary(status)
   if (summary) parts.push(summary)
-  if (status.job?.restarted) parts.push('Restarted after server restart')
+  if (status.job?.restarted) {
+    const restart = status.job.restartStatus
+    if (restart === 'resumed') parts.push('Resumed after server restart')
+    else {
+      const reason = restart === 'provider-changed' ? 'embedding provider changed'
+        : restart === 'modules-changed' ? 'library changed'
+          : restart === 'checkpoint-invalid' ? 'checkpoint unavailable or incompatible' : null
+      parts.push(reason ? `Restarted after server restart: ${reason}` : 'Restarted after server restart')
+    }
+  }
   const cap = capText(status)
   if (cap) parts.push(cap)
   return parts.join(' · ')

@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { storedFailure } from './semantic-errors.js'
 
-const SCHEMA_VERSION = 17
+const SCHEMA_VERSION = 18
 
 export type MachairaDatabase = Database.Database
 
@@ -415,6 +415,20 @@ export function openDatabase(filename: string): MachairaDatabase {
       }
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(17, Date.now())
+    })()
+  }
+
+  if (current.version < 18) {
+    db.transaction(() => {
+      // Old building runs have no checkpoint and retain restart-from-scratch
+      // behavior. Existing ready runs and their vector tables remain unchanged.
+      db.exec(`
+        ALTER TABLE semantic_index_runs ADD COLUMN checkpoint_json TEXT;
+        ALTER TABLE semantic_index_runs ADD COLUMN restart_status TEXT
+          CHECK (restart_status IN ('resumed', 'provider-changed', 'modules-changed', 'checkpoint-invalid'));
+      `)
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(18, Date.now())
     })()
   }
 
