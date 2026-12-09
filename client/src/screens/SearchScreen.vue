@@ -321,7 +321,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
       </p>
 
       <div
-        class="semantic-live"
+        class="semantic-live sr-only"
         aria-live="polite"
       >
         {{ semantic.announcedSearchStatus }}
@@ -484,7 +484,7 @@ watch(() => route.name === 'search' ? route.query.related : undefined, async (ph
 </template>
 
 <style scoped>
-.semantic-live {
+.sr-only {
   position: absolute;
   width: 1px;
   height: 1px;

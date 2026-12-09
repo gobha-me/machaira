@@ -289,7 +289,7 @@ h1 { margin: 0 0 6px; font-size: 34px; font-weight: 500; line-height: 1.2; overf
 .steps { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--paper); }
 .steps button { flex: 1 1 0; min-width: 0; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); cursor: pointer; font: inherit; font-size: 13px; }
 .steps button:disabled { opacity: 0.5; cursor: default; }
-.step-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 768px) {
   .book-screen { --reader-font-base: 18px; }
   .bar { padding: 8px 12px; }
