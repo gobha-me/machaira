@@ -170,6 +170,19 @@ function wheel(event: WheelEvent) {
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size.value.height : 1)
   zoom(Math.exp(-Math.max(-600, Math.min(600, delta)) * 0.002), localPoint(event))
 }
+function panWithKeyboard(event: KeyboardEvent) {
+  if (view.value.scale === 1) return
+  const step = 48
+  const direction = event.key === 'ArrowLeft' ? [step, 0]
+    : event.key === 'ArrowRight' ? [-step, 0]
+      : event.key === 'ArrowUp' ? [0, step]
+        : event.key === 'ArrowDown' ? [0, -step] : null
+  if (!direction) return
+  event.preventDefault()
+  view.value = panMap(view.value, view.value.x + direction[0]!, view.value.y + direction[1]!, size.value.width, size.value.height)
+  clearHover()
+  schedule()
+}
 function reset() { releaseGesture(); view.value = initialMapViewport(); clearHover(); schedule() }
 watch(() => [props.payload, props.distances, props.similarity, props.maximum], reset)
 onMounted(() => {
@@ -182,7 +195,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
 
 <template>
   <div class="map-tools">
-    <span>Wheel to zoom · drag to pan · choose an axis label to explore</span>
+    <span>Wheel or buttons to zoom · drag or focus the map and use arrow keys to pan · choose an axis label to explore</span>
     <button
       aria-label="Zoom out"
       :disabled="view.scale === 1"
@@ -191,7 +204,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
       −
     </button>
     <button
-      aria-label="Reset map view"
+      :aria-label="`Reset ${Math.round(view.scale * 100)}% map view`"
       @click="reset"
     >
       Reset {{ Math.round(view.scale * 100) }}%
@@ -204,10 +217,15 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
       +
     </button>
   </div>
+  <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Named keyboard-pannable region; arrow keys only when zoomed. -->
   <div
     ref="viewport"
     class="map-viewport"
+    role="region"
+    aria-label="Map viewport"
+    tabindex="0"
     :class="{ dragging }"
+    @keydown.self="panWithKeyboard"
     @wheel="wheel"
     @pointerdown="start"
     @pointermove="move"
@@ -219,7 +237,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
     <canvas
       ref="canvas"
       role="img"
-      aria-label="Cross-reference arcs in canonical book order. Wheel to zoom and drag to pan. Use the list view for keyboard access to every connection."
+      aria-label="Cross-reference arcs in canonical book order. Use the zoom buttons and arrow keys on the map viewport to pan when zoomed. Use the list view for keyboard access to every connection."
     >
       Cross-reference arcs. Use the list view to explore every connection.
     </canvas>
@@ -228,7 +246,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
       :key="item.node.id"
       class="axis-node"
       :data-node="item.node.id"
-      :aria-label="`Explore ${item.node.label}`"
+      :aria-label="`${item.node.verse ?? item.node.chapter ?? item.node.book} — Explore ${item.node.label}`"
       :title="item.node.label"
       :disabled="item.node.verse !== null && !canOpen"
       :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px`, '--node-color': item.color }"
@@ -268,6 +286,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
 .map-tools button:disabled { opacity: .5; cursor: default; }
 .map-viewport { position: relative; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
 .map-viewport.dragging { cursor: grabbing; }
+.map-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 canvas { display: block; width: 100%; height: clamp(240px, 39vh, 380px); }
 .axis-node { position: absolute; box-sizing: border-box; height: 40px; padding: 12px 0 0; border: 0; border-top: 5px solid var(--node-color); border-radius: 0; background: transparent; color: var(--muted); font: 10px var(--member-font, sans-serif); text-align: center; cursor: pointer; }
 .axis-node span { display: block; white-space: nowrap; pointer-events: none; }
