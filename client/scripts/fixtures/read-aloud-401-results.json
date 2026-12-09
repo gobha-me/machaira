@@ -1,0 +1,233 @@
+{
+  "main": "a071b9631a121ca96266fe93a368b8f25eef47ed",
+  "date": "2026-12-09",
+  "module": "Geneva1599",
+  "chapter": "Ps.23",
+  "fixtureSha256": "179c470c0a2300eb1ec880799335955204a473719e79eabfe8d3fa0e144d2305",
+  "initialBrowserVoicesAvailable": 0,
+  "serverVoiceConfiguredInDisposableBuild": false,
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+  "backend": {
+    "speechDispatcher": "0.11.4-2",
+    "espeakNg": "1.51+dfsg-10+deb12u2",
+    "pulseAudio": "16.1+dfsg1-2+b1",
+    "sink": "isolated realtime null sink"
+  },
+  "timingMethod": "performance.now at actual Listen click and native SpeechSynthesisUtterance start/end events",
+  "summary": {
+    "completedRuns": 8,
+    "firstAudioMs": {
+      "min": 61,
+      "median": 62.5,
+      "max": 64
+    },
+    "gapMs": {
+      "min": 56,
+      "median": 58.5,
+      "max": 68,
+      "observations": 40
+    }
+  },
+  "measurements": [
+    {
+      "type": "measurement",
+      "width": 320,
+      "height": 844,
+      "repeat": 1,
+      "provider": "browser speechSynthesis",
+      "voice": "English (America) espeak-ng",
+      "voiceURI": "English (America) espeak-ng",
+      "firstAudioMs": 61,
+      "gapsMs": [
+        59,
+        60,
+        59,
+        68,
+        65
+      ],
+      "verseDurationsMs": [
+        3959,
+        4214,
+        4825,
+        8635,
+        7432,
+        6604
+      ]
+    },
+    {
+      "type": "measurement",
+      "width": 320,
+      "height": 844,
+      "repeat": 2,
+      "provider": "browser speechSynthesis",
+      "voice": "English (America) espeak-ng",
+      "voiceURI": "English (America) espeak-ng",
+      "firstAudioMs": 63,
+      "gapsMs": [
+        60,
+        60,
+        60,
+        61,
+        58
+      ],
+      "verseDurationsMs": [
+        3949,
+        4214,
+        4825,
+        8626,
+        7444,
+        6612
+      ]
+    },
+    {
+      "type": "measurement",
+      "width": 390,
+      "height": 844,
+      "repeat": 1,
+      "provider": "browser speechSynthesis",
+      "voice": "English (America) espeak-ng",
+      "voiceURI": "English (America) espeak-ng",
+      "firstAudioMs": 64,
+      "gapsMs": [
+        58,
+        60,
+        61,
+        58,
+        57
+      ],
+      "verseDurationsMs": [
+        3958,
+        4214,
+        4824,
+        8624,
+        7434,
+        6603
+      ]
+    },
+    {
+      "type": "measurement",
+      "width": 390,
+      "height": 844,
+      "repeat": 2,
+      "provider": "browser speechSynthesis",
+      "voice": "English (America) espeak-ng",
+      "voiceURI": "English (America) espeak-ng",
+      "firstAudioMs": 62,
+      "gapsMs": [
+        60,
+        57,
+        60,
+        57,
+        57
+      ],
+      "verseDurationsMs": [
+        3950,
+        4202,
+        4824,
+        8638,
+        7433,
+        6613
+      ]
+    },
+    {
+      "type": "measurement",
+      "width": 320,
+      "height": 844,
+      "repeat": 1,
+      "provider": "browser speechSynthesis",
+      "voice": "English (Great Britain) espeak-ng",
+      "voiceURI": "English (Great Britain) espeak-ng",
+      "firstAudioMs": 64,
+      "gapsMs": [
+        57,
+        60,
+        57,
+        58,
+        57
+      ],
+      "verseDurationsMs": [
+        3887,
+        4241,
+        4828,
+        8571,
+        7302,
+        6619
+      ]
+    },
+    {
+      "type": "measurement",
+      "width": 320,
+      "height": 844,
+      "repeat": 2,
+      "provider": "browser speechSynthesis",
+      "voice": "English (Great Britain) espeak-ng",
+      "voiceURI": "English (Great Britain) espeak-ng",
+      "firstAudioMs": 62,
+      "gapsMs": [
+        59,
+        57,
+        61,
+        57,
+        56
+      ],
+      "verseDurationsMs": [
+        3884,
+        4243,
+        4838,
+        8571,
+        7302,
+        6619
+      ]
+    },
+    {
+      "type": "measurement",
+      "width": 390,
+      "height": 844,
+      "repeat": 1,
+      "provider": "browser speechSynthesis",
+      "voice": "English (Great Britain) espeak-ng",
+      "voiceURI": "English (Great Britain) espeak-ng",
+      "firstAudioMs": 64,
+      "gapsMs": [
+        60,
+        57,
+        59,
+        57,
+        58
+      ],
+      "verseDurationsMs": [
+        3873,
+        4253,
+        4827,
+        8572,
+        7301,
+        6617
+      ]
+    },
+    {
+      "type": "measurement",
+      "width": 390,
+      "height": 844,
+      "repeat": 2,
+      "provider": "browser speechSynthesis",
+      "voice": "English (Great Britain) espeak-ng",
+      "voiceURI": "English (Great Britain) espeak-ng",
+      "firstAudioMs": 62,
+      "gapsMs": [
+        59,
+        57,
+        59,
+        58,
+        57
+      ],
+      "verseDurationsMs": [
+        3884,
+        4242,
+        4838,
+        8573,
+        7299,
+        6619
+      ]
+    }
+  ]
+}
