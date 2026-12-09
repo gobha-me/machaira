@@ -8,9 +8,21 @@ export interface ReadingCursor {
 
 export const READER_LINE_HEIGHTS: readonly number[] = [1.5, 1.7, 1.85, 2, 2.2]
 export const READER_LINE_WIDTHS: readonly number[] = [280, 360, 480, 620, 680, 760]
-export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont'] as const
+export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont', 'dyslexiaPresetSnapshot'] as const
 
 export type ReaderFont = 'atkinson' | 'opendyslexic' | 'lexend'
+
+export interface DyslexiaPresetSnapshot {
+  theme: ReaderPreferences['theme']
+  readerFont: ReaderFont | null
+  extraSpacing: boolean
+  lineHeight: number
+}
+
+/** One coordinated preset; Ink is never changed to a light page. */
+export function dyslexiaPresetValues(theme: ReaderPreferences['theme']): DyslexiaPresetSnapshot {
+  return { theme: theme === 'ink' ? 'ink' : 'cream', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 }
+}
 
 export interface ReaderPreferences {
   /** `cream` and `softBlue` are light reading-comfort tints; `paper` and `ink` are the base themes. */
@@ -23,6 +35,8 @@ export interface ReaderPreferences {
   verseLayout: 'paragraph' | 'verse-per-line'
   /** Null/absent uses the default scripture and UI font pairing. */
   readerFont?: ReaderFont | null
+  /** Present and non-null only while the preset is active; null explicitly dismisses it. */
+  dyslexiaPresetSnapshot?: DyslexiaPresetSnapshot | null
   followAlong: boolean
   browserVoiceURI?: string | null
   drawApocrypha: boolean
@@ -44,6 +58,26 @@ export interface UserPreferences {
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validTheme(value: unknown): boolean {
+  return value === 'paper' || value === 'ink' || value === 'cream' || value === 'softBlue'
+}
+
+function validReaderFont(value: unknown): boolean {
+  return value === null || value === 'atkinson' || value === 'opendyslexic' || value === 'lexend'
+}
+
+function validLineHeight(value: unknown): boolean {
+  return typeof value === 'number' && READER_LINE_HEIGHTS.includes(value)
+}
+
+function validDyslexiaSnapshot(value: unknown): boolean {
+  if (value === null) return true
+  if (!record(value) || Object.keys(value).length !== 4) return false
+  return ['theme', 'readerFont', 'extraSpacing', 'lineHeight'].every(key => Object.hasOwn(value, key))
+    && validTheme(value.theme) && validReaderFont(value.readerFont)
+    && typeof value.extraSpacing === 'boolean' && validLineHeight(value.lineHeight)
 }
 
 function timestamp(value: unknown): value is number {
@@ -68,14 +102,15 @@ export function parsePreferences(value: unknown, includeTypography = true): Part
   if (!record(value)) return null
   const result: Record<string, unknown> = {}
   const validators: Record<keyof ReaderPreferences, (input: unknown) => boolean> = {
-    theme: (input) => input === 'paper' || input === 'ink' || input === 'cream' || input === 'softBlue',
+    theme: validTheme,
     accent: (input) => typeof input === 'string' && (input === '' || /^#[0-9a-fA-F]{6}$/.test(input)),
     textScale: (input) => typeof input === 'number' && Number.isFinite(input) && input >= 0.9 && input <= 1.4,
     extraSpacing: (input) => typeof input === 'boolean',
-    lineHeight: (input) => typeof input === 'number' && READER_LINE_HEIGHTS.includes(input),
+    lineHeight: validLineHeight,
     maxLineWidth: (input) => typeof input === 'number' && READER_LINE_WIDTHS.includes(input),
     verseLayout: (input) => input === 'paragraph' || input === 'verse-per-line',
-    readerFont: (input) => input === null || input === 'atkinson' || input === 'opendyslexic' || input === 'lexend',
+    readerFont: validReaderFont,
+    dyslexiaPresetSnapshot: validDyslexiaSnapshot,
     followAlong: (input) => typeof input === 'boolean',
     browserVoiceURI: (input) => input === null ||
       (typeof input === 'string' && input.length > 0 && input.length <= 512 && input === input.trim()),

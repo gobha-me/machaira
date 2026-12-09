@@ -263,7 +263,7 @@ it('names all Settings switches, including the disabled primary comparison trans
   const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
   try {
     await flushPromises()
-    const names = ['Extra letter and word spacing', 'Footnotes', 'Strong’s numbers',
+    const names = ['Dyslexia-friendly', 'Extra letter and word spacing', 'Footnotes', 'Strong’s numbers',
       'Compare WEB', 'Compare Geneva 1599', 'Follow along', 'Bible in a year', 'Draw on the apocrypha', 'Always cite']
     expect(getAllByRole(document.body, 'switch')).toHaveLength(names.length)
     for (const name of names) expect(getByRole(document.body, 'switch', { name })).toBeDefined()

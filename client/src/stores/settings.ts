@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { toRaw } from 'vue'
 import {
-  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, type ReaderFont, type ReaderPreferences, type UserPreferences
+  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, dyslexiaPresetValues, type ReaderFont, type ReaderPreferences, type UserPreferences
 } from '@machaira/scripture'
 import { api } from '../services/api'
 import { AccountCache } from '../services/accountCache'
@@ -54,6 +54,15 @@ function savePreferences(value: CachedPreferences): Promise<UserPreferences> {
   return api.savePreferences({ preferences, updated_at: value.updated_at })
 }
 
+function sameTypography(a: UserPreferences['preferences'], b: UserPreferences['preferences'], field: TypographyField): boolean {
+  if (field !== 'dyslexiaPresetSnapshot') return a[field] === b[field]
+  const left = a.dyslexiaPresetSnapshot
+  const right = b.dyslexiaPresetSnapshot
+  if (!left || !right) return left === right
+  return left.theme === right.theme && left.readerFont === right.readerFont
+    && left.extraSpacing === right.extraSpacing && left.lineHeight === right.lineHeight
+}
+
 function acknowledgeTypography(
   current: CachedPreferences, submitted: CachedPreferences, remote: UserPreferences
 ): CachedPreferences {
@@ -63,7 +72,7 @@ function acknowledgeTypography(
   for (const field of READER_TYPOGRAPHY_FIELDS) {
     const revision = submitted.preferences.pendingTypography[field]
     if (revision !== undefined && remaining[field] === revision &&
-        remote.preferences[field] === submitted.preferences[field]) {
+        sameTypography(remote.preferences, submitted.preferences, field)) {
       delete remaining[field]
     }
   }
@@ -83,6 +92,7 @@ function defaults(): ReaderPreferences {
     maxLineWidth: 620,
     verseLayout: 'paragraph',
     readerFont: null,
+    dyslexiaPresetSnapshot: null,
     followAlong: true,
     browserVoiceURI: null,
     drawApocrypha: true,
@@ -105,6 +115,7 @@ export const useSettings = defineStore('settings', {
       if (state.accent) return state.accent
       return state.theme === 'ink' ? DEFAULT_ACCENT_DARK : DEFAULT_ACCENT_LIGHT
     },
+    dyslexiaFriendly: (state): boolean => state.dyslexiaPresetSnapshot != null,
     textScalePct(state): string {
       return `${Math.round(state.textScale * 100)}%`
     }
@@ -166,25 +177,47 @@ export const useSettings = defineStore('settings', {
       }
       return true
     },
-    persist(changedTypography?: TypographyField) {
+    persist(...changedTypography: TypographyField[]) {
       const sync = syncs.get(toRaw(this))
       if (!sync) return
       const preferences: CachedPreferences['preferences'] = { ...this.$state }
       if (preferences.browserVoiceURI === null) delete preferences.browserVoiceURI
       // An absent typography field in the account snapshot only has a display default.
       for (const field of READER_TYPOGRAPHY_FIELDS) {
-        if (field !== changedTypography && sync.current?.preferences[field] === undefined) {
+        if (!changedTypography.includes(field) && sync.current?.preferences[field] === undefined) {
           delete preferences[field]
         }
       }
       const pendingTypography = { ...sync.current?.preferences.pendingTypography }
-      if (changedTypography) pendingTypography[changedTypography] = (sync.current?.updated_at ?? 0) + 1
+      for (const field of changedTypography) pendingTypography[field] = (sync.current?.updated_at ?? 0) + 1
       if (Object.keys(pendingTypography).length) preferences.pendingTypography = pendingTypography
       sync.update({ preferences })
     },
+    // A manual adjustment dismisses the preset without restoring the snapshot.
+    dismissDyslexiaPresetIf(changed: boolean): TypographyField[] {
+      if (!changed || !this.dyslexiaPresetSnapshot) return []
+      this.dyslexiaPresetSnapshot = null
+      return ['dyslexiaPresetSnapshot']
+    },
+    setDyslexiaFriendly(enabled: boolean) {
+      if (enabled === this.dyslexiaFriendly) return
+      if (enabled) {
+        this.dyslexiaPresetSnapshot = {
+          theme: this.theme, readerFont: this.readerFont ?? null, extraSpacing: this.extraSpacing, lineHeight: this.lineHeight
+        }
+        this.$patch(dyslexiaPresetValues(this.theme))
+      } else {
+        const snapshot = this.dyslexiaPresetSnapshot
+        if (snapshot) this.$patch(snapshot)
+        this.dyslexiaPresetSnapshot = null
+      }
+      // Both typography edits and the snapshot must share one persisted revision.
+      this.persist('readerFont', 'lineHeight', 'dyslexiaPresetSnapshot')
+    },
     setTheme(theme: ThemeId) {
+      const dismissed = this.dismissDyslexiaPresetIf(this.theme !== theme)
       this.theme = theme
-      this.persist()
+      this.persist(...dismissed)
     },
     setReduceMotion(reduceMotion: ReduceMotion) {
       this.reduceMotion = reduceMotion
@@ -215,16 +248,18 @@ export const useSettings = defineStore('settings', {
       this.persist()
     },
     setLineHeight(height: number) {
+      const dismissed = this.dismissDyslexiaPresetIf(this.lineHeight !== height)
       this.lineHeight = height
-      this.persist('lineHeight')
+      this.persist('lineHeight', ...dismissed)
     },
     setMaxLineWidth(width: number) {
       this.maxLineWidth = width
       this.persist('maxLineWidth')
     },
     setReaderFont(font: ReaderFont | null) {
+      const dismissed = this.dismissDyslexiaPresetIf((this.readerFont ?? null) !== font)
       this.readerFont = font
-      this.persist('readerFont')
+      this.persist('readerFont', ...dismissed)
     },
     setVerseLayout(layout: ReaderPreferences['verseLayout']) {
       this.verseLayout = layout
@@ -240,8 +275,9 @@ export const useSettings = defineStore('settings', {
         | 'showStrongs'
         | 'studyPartnerOpen'
     ) {
+      const dismissed = this.dismissDyslexiaPresetIf(key === 'extraSpacing')
       this[key] = !this[key]
-      this.persist()
+      this.persist(...dismissed)
     }
   }
 })

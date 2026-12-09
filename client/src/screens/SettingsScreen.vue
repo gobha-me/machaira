@@ -971,6 +971,22 @@ async function cancelSemanticIndex(): Promise<void> {
         <div class="row bordered">
           <div class="row-text">
             <div class="row-title">
+              Dyslexia-friendly
+            </div>
+            <div class="row-sub">
+              Atkinson Hyperlegible, extra spacing, taller lines and Cream tint (keeps Ink). Turn off to restore your previous choices, or change any of these settings separately.
+            </div>
+          </div>
+          <div class="spacer" />
+          <Toggle
+            label="Dyslexia-friendly"
+            :model-value="settings.dyslexiaFriendly"
+            @update:model-value="settings.setDyslexiaFriendly"
+          />
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <div class="row-title">
               Scripture text size
             </div>
             <div class="row-sub">
