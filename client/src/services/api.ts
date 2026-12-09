@@ -4,6 +4,18 @@ import type { ChapterVerseMapping, CrossReferenceMapScope, CrossReferenceMapPayl
 export type { ScriptureTarget } from '@machaira/scripture'
 export type SearchScope = 'all' | 'scripture' | 'apocrypha' | 'ancient-writings'
 
+export interface TranslationReferences {
+  visibleAccounts: number
+  memberPins: number
+  adminPinned: boolean
+  total: number
+}
+
+export interface TranslationAccess {
+  visible: boolean
+  references?: TranslationReferences
+}
+
 export interface ModuleInfo {
   id: string
   name: string
@@ -26,6 +38,9 @@ export interface ModuleInfo {
   hasCrossReferences: boolean
   locked: boolean
   installed: boolean
+  /** Personal visibility for installed scripture; absent on legacy catalogs. */
+  visible?: boolean
+  references?: TranslationReferences
   kind: 'scripture' | 'general-book' | 'lexicon' | 'commentary'
   collection: 'bible' | 'deuterocanon' | 'ancient-writings' | 'reference'
   tradition?: string
@@ -638,6 +653,14 @@ export const api = {
 
   async installed(): Promise<ModuleInfo[]> {
     return (await getJson<{ modules: ModuleInfo[] }>('/api/sources/installed')).modules
+  },
+
+  async setTranslationVisibility(module: string, visible: boolean): Promise<TranslationAccess> {
+    return requestJson<TranslationAccess>(`/api/sources/${encodeURIComponent(module)}/visibility`, json('PUT', { visible }))
+  },
+
+  async setTranslationPin(module: string, pinned: boolean): Promise<TranslationAccess> {
+    return requestJson<TranslationAccess>(`/api/sources/${encodeURIComponent(module)}/pin`, json('PUT', { pinned }))
   },
 
   async uninstall(module: string): Promise<void> {

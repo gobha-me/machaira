@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, before, describe, it } from 'node:test'
 import type { FastifyInstance } from 'fastify'
-import { cp, mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SESSION_COOKIE } from '../src/auth.ts'
 import { installStudySwordFixtures } from './fixtures/study-sword.ts'
+import { provisionMemberSession } from './fixtures/member-session.ts'
 
 const repeatedQueries = [
   ['/api/search?q=light&q=dark', 'q'],
@@ -115,4 +116,62 @@ describe('study route query parameters', () => {
       })
     }
   })
+
+  it('keeps translation visibility account-local, counts pins, and never removes the native files', async (t) => {
+    const [{ module, content }] = await installStudySwordFixtures(t, sword)
+    const a = await provisionMemberSession(app, cookie, 'VisibilityReaderA')
+    const b = await provisionMemberSession(app, cookie, 'VisibilityReaderB')
+    const path = `/api/sources/${encodeURIComponent(module)}`
+    const configuration = join(sword.SWORD_DATA_DIR, 'mods.d', `${module}.conf`)
+    const before = await readFile(configuration)
+    const installed = async (account: string) => {
+      const result = await app.inject({ url: '/api/sources/installed', headers: { cookie: account } })
+      assert.equal(result.statusCode, 200)
+      const found = result.json().modules.find((row: { name: string }) => row.name === module)
+      assert.ok(found)
+      return found
+    }
+    const visibility = (account: string, visible: boolean) => app.inject({
+      method: 'PUT', url: path + '/visibility', headers: { cookie: account }, payload: { visible }
+    })
+    const pin = (account: string, pinned: boolean) => app.inject({
+      method: 'PUT', url: path + '/pin', headers: { cookie: account }, payload: { pinned }
+    })
+    const count = async (visibleAccounts: number, memberPins: number, adminPinned: boolean) => {
+      assert.deepEqual((await installed(cookie)).references, {
+        visibleAccounts, memberPins, adminPinned, total: visibleAccounts + memberPins + Number(adminPinned)
+      })
+    }
+    assert.equal((await installed(a)).visible, true)
+    assert.equal((await installed(b)).visible, true)
+    assert.equal((await installed(a)).references, undefined)
+    await count(3, 0, false)
+
+    const saved = await app.inject({
+      method: 'PUT', url: '/api/me/preferences?readerTypography=1', headers: { cookie: a },
+      payload: { preferences: { defaultModuleName: module, compareModuleNames: [module] }, updated_at: 100 }
+    })
+    assert.equal(saved.statusCode, 200)
+    await count(3, 1, false)
+    assert.deepEqual((await visibility(a, false)).json(), { visible: false })
+    assert.equal((await installed(a)).visible, false)
+    assert.equal((await installed(b)).visible, true)
+    assert.equal((await installed(cookie)).visible, true)
+    await count(2, 1, false)
+    const read = await app.inject({ url: `/api/read/${encodeURIComponent(module)}/John/1`, headers: { cookie: b } })
+    assert.equal(read.statusCode, 200, read.body)
+    assert.equal(read.json().verses[0].text, content)
+    assert.deepEqual(await readFile(configuration), before)
+    assert.equal((await app.inject({ method: 'DELETE', url: path, headers: { cookie: a } })).statusCode, 403)
+    assert.equal((await pin(a, true)).statusCode, 403)
+    assert.equal((await pin(cookie, true)).statusCode, 200)
+    await count(2, 1, true)
+    assert.deepEqual((await visibility(a, true)).json(), { visible: true })
+    assert.equal((await installed(a)).visible, true)
+    await count(3, 1, true)
+    assert.equal((await pin(cookie, false)).statusCode, 200)
+    await count(3, 1, false)
+    assert.deepEqual(await readFile(configuration), before)
+  })
+
 })

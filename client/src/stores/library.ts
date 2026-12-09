@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { api, type ModuleInfo, type RepositoryDiagnostic } from '../services/api'
+import { api, type ModuleInfo, type RepositoryDiagnostic, type TranslationAccess } from '../services/api'
 
 const latestCatalogLoads = new WeakMap<object, { generation: number; promise: Promise<boolean>; error: string | null }>()
 
@@ -49,6 +49,7 @@ export const useLibrary = defineStore('library', {
     installing: new Set<string>(),
     installIssues: {} as Record<string, { message: string; refreshRequired: boolean }>,
     removing: new Set<string>(),
+    changingVisibility: new Set<string>(),
     loaded: false,
     loading: false,
     importing: false,
@@ -59,7 +60,7 @@ export const useLibrary = defineStore('library', {
   }),
   getters: {
     installedModules(state): ModuleInfo[] { return uniqueInstalled(state.modules) },
-    installedBibles(): ModuleInfo[] { return this.installedModules.filter((module) => module.kind === 'scripture') },
+    installedBibles(): ModuleInfo[] { return this.installedModules.filter((module) => module.kind === 'scripture' && module.visible !== false) },
     installedGeneralBooks(): ModuleInfo[] { return this.installedModules.filter((module) => module.kind === 'general-book') },
     installedDicts(): ModuleInfo[] { return this.installedModules.filter((module) => module.kind === 'lexicon') },
     installedCommentaries(): ModuleInfo[] { return this.installedModules.filter((module) => module.kind === 'commentary') },
@@ -167,6 +168,31 @@ export const useLibrary = defineStore('library', {
         }
       }
     },
+    async setTranslationVisibility(name: string, visible: boolean): Promise<void> {
+      await this.updateTranslationAccess(name, () => api.setTranslationVisibility(name, visible))
+    },
+    async setTranslationPin(name: string, pinned: boolean): Promise<void> {
+      await this.updateTranslationAccess(name, () => api.setTranslationPin(name, pinned))
+    },
+    async updateTranslationAccess(name: string, operation: () => Promise<TranslationAccess>): Promise<void> {
+      if (this.changingVisibility.has(name)) return
+      const generation = this.generation
+      this.changingVisibility.add(name)
+      try {
+        const result = await operation()
+        if (generation !== this.generation) return
+        // Apply the confirmed preference immediately; refresh the authoritative
+        // catalog to supersede any older in-flight catalog response.
+        this.modules = this.modules.map(module => module.installed && module.name === name
+          ? { ...module, ...result } : module)
+        await this.load(true, false)
+      } catch (error) {
+        if (generation !== this.generation) return
+        throw error
+      } finally {
+        if (generation === this.generation) this.changingVisibility.delete(name)
+      }
+    },
     async uninstall(name: string): Promise<void> {
       if (this.removing.has(name)) return
       const generation = this.generation
@@ -205,6 +231,10 @@ export const useLibrary = defineStore('library', {
       this.generation += 1
       latestCatalogLoads.delete(this)
       this.preferences = {}
+      this.changingVisibility.clear()
+      // Do not retain another account's visibility or admin-only counts in
+      // the otherwise reusable shared catalog while the new account loads.
+      this.modules = this.modules.map(({ visible: _visible, references: _references, ...module }) => module)
       this.progress = {}
       this.installing.clear()
       this.installIssues = {}

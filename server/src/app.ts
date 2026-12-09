@@ -13,6 +13,7 @@ import { AuthService, SESSION_COOKIE } from './auth.js'
 import { openDatabase } from './database.js'
 import { registerAuth } from './routes/auth.js'
 import { registerSources } from './routes/sources.js'
+import { TranslationVisibilityService } from './translation-visibility.js'
 import { registerReaderState } from './routes/reader-state.js'
 import { registerRead } from './routes/read.js'
 import { registerStudy } from './routes/study.js'
@@ -93,6 +94,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? true })
   const db = openDatabase(options.databasePath)
   const auth = new AuthService(db)
+  app.decorate('translationVisibility', new TranslationVisibilityService(db))
   const personalData = new PersonalDataService(db)
 
   const secrets = new SecretStore(db, options.secretKey)

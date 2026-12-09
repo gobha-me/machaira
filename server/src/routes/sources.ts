@@ -32,14 +32,14 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     return { repositories: await listRepositories(), refresh }
   })
 
-  app.get('/api/catalog', async () => {
+  app.get('/api/catalog', async (req) => {
     await ensureRepoConfig()
-    return { modules: await listCatalog(), diagnostics: await repositoryDiagnostics() }
+    return { modules: app.translationVisibility.describe(await listCatalog(), req.authUser!), diagnostics: await repositoryDiagnostics() }
   })
 
-  app.post('/api/catalog/refresh', async () => {
+  app.post('/api/catalog/refresh', async (req) => {
     const diagnostics = await refreshRepoConfig()
-    return { modules: await listCatalog(), diagnostics }
+    return { modules: app.translationVisibility.describe(await listCatalog(), req.authUser!), diagnostics }
   })
 
   app.get<{ Querystring: { type?: unknown } }>('/api/sources', async (req, reply) => {
@@ -55,8 +55,36 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
     return { modules: await listAvailableModules(type) }
   })
 
-  app.get('/api/sources/installed', async () => {
-    return { modules: await listInstalledModules() }
+  app.get('/api/sources/installed', async (req) => {
+    return { modules: app.translationVisibility.describe(await listInstalledModules(), req.authUser!) }
+  })
+
+  const installedScripture = async (name: string) =>
+    (await listInstalledModules()).find(module => module.name === name && module.kind === 'scripture')
+
+  app.put<{ Params: { module: string }; Body: { visible?: unknown } }>('/api/sources/:module/visibility', async (req, reply) => {
+    const name = req.params.module
+    if (!validSwordModuleName(name) || name === '.' || name === '..' || typeof req.body?.visible !== 'boolean') {
+      return reply.code(400).send({ error: 'Module and visible boolean are required' })
+    }
+    const module = await installedScripture(name)
+    if (!module) return reply.code(404).send({ error: 'Translation is not installed' })
+    app.translationVisibility.setVisible(req.authUser!.id, name, req.body.visible)
+    const [personal] = app.translationVisibility.describe([module], req.authUser!)
+    return { visible: personal.visible, references: personal.references }
+  })
+
+  app.put<{ Params: { module: string }; Body: { pinned?: unknown } }>('/api/sources/:module/pin', async (req, reply) => {
+    if (req.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
+    const name = req.params.module
+    if (!validSwordModuleName(name) || name === '.' || name === '..' || typeof req.body?.pinned !== 'boolean') {
+      return reply.code(400).send({ error: 'Module and pinned boolean are required' })
+    }
+    const module = await installedScripture(name)
+    if (!module) return reply.code(404).send({ error: 'Translation is not installed' })
+    app.translationVisibility.setPinned(name, req.body.pinned)
+    const [personal] = app.translationVisibility.describe([module], req.authUser)
+    return { visible: personal.visible, references: personal.references }
   })
 
   app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req, reply) => {
@@ -94,6 +122,9 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
           send('progress', { module: moduleName, pct })
         }
       })
+      // An explicit install also makes a previously hidden translation visible
+      // to the requesting account. It does not change other accounts.
+      app.translationVisibility.setVisible(reply.request.authUser!.id, moduleName, true)
       send('done', { module: moduleName })
     } catch (err) {
       send('error', { module: moduleName, message: (err as Error).message })

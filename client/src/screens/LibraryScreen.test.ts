@@ -54,6 +54,67 @@ describe('library removal permissions', () => {
     expect(dialog.queryByRole('button', { name: /^Install from / })).toBeNull()
   })
 
+  it('hides and re-shows a member translation without uninstalling it', async () => {
+    setLibraryRole('member')
+    const library = useLibrary()
+    let visible = true
+    const module = { ...pathologicalModule, installed: true, kind: 'scripture' as const, visible }
+    library.modules = [module]
+    const uninstall = vi.spyOn(api, 'uninstall')
+    const setVisibility = vi.spyOn(api, 'setTranslationVisibility').mockImplementation(async (_name, value) => {
+      visible = value
+      return { visible }
+    })
+    vi.spyOn(api, 'catalog').mockImplementation(async () => ({
+      modules: [{ ...module, visible }], diagnostics: { refreshedAt: 1, usedCachedCatalog: false, repositories: [] }
+    }))
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValue({})
+    await nextTick()
+    const row = within(wrapper.get('article').element)
+    expect(library.installedBibles.map(item => item.name)).toEqual([module.name])
+    await userEvent.click(row.getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    expect(setVisibility).toHaveBeenCalledExactlyOnceWith(module.name, false)
+    expect(uninstall).not.toHaveBeenCalled()
+    expect(library.installedBibles).toEqual([])
+    expect(library.installedCount).toBe(1)
+    expect(row.getByText('Hidden from your reader')).toBeDefined()
+    await userEvent.click(row.getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
+    await userEvent.click(dialog.getByRole('button', { name: 'Add' }))
+    await flushPromises()
+    expect(setVisibility).toHaveBeenLastCalledWith(module.name, true)
+    expect(library.installedBibles.map(item => item.name)).toEqual([module.name])
+    expect(uninstall).not.toHaveBeenCalled()
+  })
+
+  it('shows counts and pin controls only to admins', async () => {
+    const library = useLibrary()
+    const references = { visibleAccounts: 2, memberPins: 1, adminPinned: false, total: 3 }
+    const module = { ...pathologicalModule, installed: true, kind: 'scripture' as const, visible: true, references }
+    library.modules = [module]
+    const pin = vi.spyOn(api, 'setTranslationPin').mockResolvedValue({ visible: true,
+      references: { ...references, adminPinned: true, total: 4 } })
+    vi.spyOn(api, 'catalog').mockResolvedValue({
+      modules: [{ ...module, references: { ...references, adminPinned: true, total: 4 } }],
+      diagnostics: { refreshedAt: 1, usedCachedCatalog: false, repositories: [] }
+    })
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValue({})
+    await nextTick()
+    const row = within(wrapper.get('article').element)
+    await userEvent.click(row.getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
+    expect(dialog.getByText('3 references')).toBeDefined()
+    await userEvent.click(dialog.getByRole('button', { name: 'Pin translation' }))
+    await flushPromises()
+    expect(pin).toHaveBeenCalledExactlyOnceWith(module.name, true)
+    expect(dialog.getByText('4 references')).toBeDefined()
+    setLibraryRole('member')
+    await nextTick()
+    expect(dialog.queryByText('4 references')).toBeNull()
+    expect(dialog.queryByRole('button', { name: 'Unpin translation' })).toBeNull()
+  })
+
   it.each(roles)('offers Install for an available translation for the %s role', async (role) => {
     setLibraryRole(role)
     useLibrary().modules = [pathologicalModule]

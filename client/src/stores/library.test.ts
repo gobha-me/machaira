@@ -210,3 +210,28 @@ describe('Library catalog reload ownership', () => {
     expect(library.loading).toBe(false)
   })
 })
+
+
+it('drops personal catalog fields and ignores delayed visibility changes after account switch', async () => {
+  setActivePinia(createPinia())
+  const library = useLibrary()
+  const module = { ...pathologicalModule, installed: true, kind: 'scripture' as const, visible: false,
+    references: { visibleAccounts: 1, memberPins: 0, adminPinned: false, total: 1 } }
+  library.modules = [module]
+  library.loaded = true
+  let complete!: (value: { visible: boolean }) => void
+  vi.spyOn(api, 'setTranslationVisibility').mockReturnValue(new Promise(resolve => { complete = resolve }))
+  const catalog = vi.spyOn(api, 'catalog')
+  try {
+    const inFlight = library.setTranslationVisibility(module.name, true)
+    expect(library.changingVisibility.has(module.name)).toBe(true)
+    library.resetPersonalData()
+    expect(library.modules[0]).not.toHaveProperty('visible')
+    expect(library.modules[0]).not.toHaveProperty('references')
+    expect(library.changingVisibility.size).toBe(0)
+    complete({ visible: true })
+    await inFlight
+    expect(catalog).not.toHaveBeenCalled()
+    expect(library.modules[0]).not.toHaveProperty('visible')
+  } finally { vi.restoreAllMocks() }
+})
