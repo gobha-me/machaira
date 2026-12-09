@@ -31,6 +31,12 @@ a:hover { filter: brightness(0.85); }
   outline: 2px solid var(--accent, #8A3B34);
   outline-offset: 3px;
 }
+/* Component form styles sometimes suppress the browser outline to paint a
+   border on focus. Keep the shared keyboard indicator even in scoped styles;
+   the first-sign-in card already supplies its own high-contrast ink outline. */
+#app :where(input, textarea, select, button.reveal, button.voice-button, svg .node[tabindex]):focus-visible:not(:where(.first-sign-in-card *)) {
+  outline: 2px solid var(--accent, #8A3B34);
+}
 button { font-family: var(--font-ui); }
 input, textarea { font-family: var(--font-ui); }
 :root[data-reader-font] select { font-family: var(--font-ui); }
