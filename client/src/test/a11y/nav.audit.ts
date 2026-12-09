@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
-import { readFileSync } from 'node:fs'
-import { audit, type BaselineEntry } from './audit'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { audit, scopeKey, type BaselineEntry } from './audit'
+import { renderReportOnly } from './reportOnly'
 import { mockApp, themes } from './fixtures/app'
 
 const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.url), 'utf8')) as BaselineEntry[]
@@ -140,6 +141,10 @@ for (const theme of themes) for (const width of [320, 375, 390]) {
         await checkSheet(page)
         const observation = await audit(page, { screen: 'More sheet', theme, viewport: width }, baseline)
         await info.attach('More sheet axe findings', { body: JSON.stringify(observation), contentType: 'application/json' })
+        mkdirSync('a11y-report', { recursive: true })
+        const reportPath = `a11y-report/report-only-more-sheet-${theme}-${width}.md`
+        writeFileSync(reportPath, renderReportOnly([observation], [scopeKey(observation)]))
+        await info.attach('More sheet report-only findings', { path: reportPath, contentType: 'text/markdown' })
         expect(observation.findings.filter(f => f.disposition === 'new'), 'New accessibility violations').toEqual([])
       }
       expect([...mock.blocked]).toEqual([])

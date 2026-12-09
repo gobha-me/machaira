@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
+import { renderReportOnly } from './reportOnly'
 import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
@@ -199,6 +200,43 @@ for (const { file, rule } of [
   })
 }
 
+test('report-only roll-up includes AAA and best-practice groups but not gated findings', () => {
+  const scope = { screen: 'Sample', viewport: 320, theme: 'ink', readerFont: 'lexend' }
+  const finding = { impact: 'minor', target: ['.example'], html: '<p>Example</p>' }
+  const observations: Observation[] = [
+    { ...scope, findings: [
+      { ...finding, rule: 'color-contrast-enhanced', disposition: 'aaa' },
+      { ...finding, rule: 'color-contrast-enhanced', disposition: 'aaa' },
+      { ...finding, rule: 'some-best-practice', disposition: 'best-practice' },
+      { ...finding, rule: 'gated-rule', disposition: 'new' },
+      { ...finding, rule: 'known-rule', disposition: 'baselined' }
+    ] },
+    { ...scope, viewport: 1280, findings: [{ ...finding, rule: 'color-contrast-enhanced', disposition: 'aaa' }] }
+  ]
+  const expected = [...observations.map(scopeKey), 'paper/320/missing']
+  const rollup = renderReportOnly(observations, expected)
+  expect(rollup).toContain('2 of 3 scopes audited')
+  expect(rollup).toContain('| Sample | 320 | ink | lexend | AAA | color-contrast-enhanced | 2 |')
+  expect(rollup).toContain('| Sample | 1280 | ink | lexend | AAA | color-contrast-enhanced | 1 |')
+  expect(rollup).toContain('| Sample | 320 | ink | lexend | Best practice | some-best-practice | 1 |')
+  expect(rollup).not.toContain('gated-rule')
+  expect(rollup).not.toContain('known-rule')
+  expect(renderReportOnly([], expected)).toContain('No report-only findings in audited scopes.')
+})
+
+test('AAA-only contrast fixture remains green and is visible in the roll-up', async ({ page }, info) => {
+  const scope = { screen: 'AAA-only fixture', viewport: 1280, theme: 'paper' }
+  await page.setContent(readFileSync(new URL('./fixtures/aaa-only.html', import.meta.url), 'utf8'))
+  const observation = await audit(page, scope, baseline)
+  expect(matrixFailures([scopeKey(scope)], [observation], baseline).newFailures).toEqual([])
+  expect(observation.findings).toEqual(expect.arrayContaining([
+    expect.objectContaining({ rule: 'color-contrast-enhanced', disposition: 'aaa', target: ['#aaa-only'] })
+  ]))
+  const report = renderReportOnly([observation], [scopeKey(scope)])
+  expect(report).toContain('| AAA-only fixture | 1280 | paper | default | AAA | color-contrast-enhanced | 1 |')
+  await info.attach('AAA-only synthetic fixture report', { body: report, contentType: 'text/markdown' })
+})
+
 test('screen matrix: new violations and stale baseline entries fail', async ({ browser }, info) => {
   test.setTimeout(20 * 60_000)
   const observations: Observation[] = []
@@ -211,6 +249,11 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
     return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
   }
+  const writeReports = () => {
+    writeFileSync('a11y-report/axe-summary.json', summary())
+    writeFileSync('a11y-report/report-only.md', renderReportOnly(observations, expectedScopes))
+  }
+  writeReports()
   try {
     for (const readerFont of readerFonts) for (const theme of themes) for (const viewport of widths) {
       await test.step(`${readerFont ?? 'default'} / ${theme} / ${viewport}px`, async () => {
@@ -231,7 +274,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
               .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
             `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
             observations.push(await audit(page, { screen, theme, viewport, readerFont }, readerFont ? [] : baseline))
-            writeFileSync('a11y-report/axe-summary.json', summary())
+            writeReports()
             mock.assertMocked()
           })
         }
@@ -355,7 +398,8 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
       })
     }
   } finally {
-    writeFileSync('a11y-report/axe-summary.json', summary())
+    writeReports()
+    await info.attach('report-only.md', { path: 'a11y-report/report-only.md', contentType: 'text/markdown' })
     await info.attach('axe-summary.json', { path: 'a11y-report/axe-summary.json', contentType: 'application/json' })
   }
   const { missing, stale, actualScopes, newFailures } = matrixFailures(expectedScopes, observations, baseline)
