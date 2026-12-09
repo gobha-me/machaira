@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { addAbortListener } from 'node:events'
 import timers from 'node:timers/promises'
 import type { CrossReferenceMapNode, CrossReferenceMapEdge, CrossReferenceMapSimilarity } from '@machaira/scripture'
 import type { MachairaDatabase } from './database.js'
@@ -429,19 +430,39 @@ function ensureVectorTable(db: MachairaDatabase, dimension: number): string {
   return table
 }
 
-async function limitedBody(response: Response, max = 8 * 1024 * 1024): Promise<string> {
-  if (!response.body) return ''
+async function limitedBody(response: Response, signals: readonly AbortSignal[], max = 8 * 1024 * 1024): Promise<string> {
+  const checkAborted = () => {
+    for (const signal of signals) signal.throwIfAborted()
+  }
+  if (!response.body) {
+    checkAborted()
+    return ''
+  }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let result = ''
+  let cancelling = false
+  const cancel = () => {
+    if (cancelling) return
+    cancelling = true
+    // Closing the reader settles pending reads immediately. Do not await an
+    // underlying source's own asynchronous cleanup during shutdown or timeout.
+    void reader.cancel().catch(() => undefined)
+  }
+  // Observe the original signals directly, independently of fetch's composite
+  // signal wiring after headers. Keep the deadline observed throughout the read.
+  const listeners = signals.map(signal => addAbortListener(signal, cancel))
   try {
+    checkAborted()
     while (result.length <= max) {
       const { done, value } = await reader.read()
+      checkAborted()
       result += decoder.decode(value, { stream: !done })
       if (done) break
     }
   } finally {
-    if (result.length > max) await reader.cancel().catch(() => undefined)
+    for (const listener of listeners) listener[Symbol.dispose]()
+    if (result.length > max || signals.some(signal => signal.aborted)) cancel()
     reader.releaseLock()
   }
   if (result.length > max) throw new EmbeddingProviderError(fixedFailure('response_oversized'))
@@ -581,7 +602,7 @@ export async function requestEmbeddings(
       body: JSON.stringify({ model: credentials.config.model, input: inputs })
     })
     // Reading a streamed response can time out after fetch has received its headers.
-    raw = await limitedBody(response)
+    raw = await limitedBody(response, signal ? [signal, timeout] : [timeout])
   } catch (error) {
     if (signal?.aborted) throw new EmbeddingProviderError(fixedFailure('request_cancelled'))
     if (timeout.aborted) throw new EmbeddingProviderError(fixedFailure('request_timeout'), undefined, undefined, true)
