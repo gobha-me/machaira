@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Manual audit negative fixture</title>
+<style>
+body { margin: 20px; }
+button { display: block; margin-bottom: 12px; }
+#covered { position: relative; }
+#cover { position: absolute; top: 20px; left: 20px; width: 150px; height: 25px; background: white; z-index: 2; }
+#no-indicator:focus { outline: none; box-shadow: none; }
+#clipped { width: 8rem; height: 1.5rem; overflow: hidden; white-space: nowrap; }
+.overlap { position: relative; height: 70px; }
+#overlap-one, #overlap-two { position: absolute; left: 0; top: 0; margin: 0; }
+#ordinary:focus { outline: 2px solid blue; }
+</style>
+</head>
+<body>
+<main>
+<button id="covered">Covered button</button>
+<div id="cover" aria-hidden="true"></div>
+<button id="no-indicator">Invisible focus</button>
+<button id="ordinary">Ordinary focus</button>
+<p id="clipped">This text cannot fit its fixed width.</p>
+<div class="overlap"><p id="overlap-one">Overlapping text</p><p id="overlap-two">Other overlapping text</p></div>
+</main>
+</body>
+</html>

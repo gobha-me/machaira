@@ -4,6 +4,7 @@ import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
 import { renderReportOnly } from './reportOnly'
+import { auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
 import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
@@ -16,6 +17,7 @@ const screens = [
   'library available details', 'library installed details', 'search exact',
   'search meaning', 'general book reader', 'journal', 'plan', 'study'
 ]
+const manualBaseline = JSON.parse(readFileSync(new URL('./manual-baseline.json', import.meta.url), 'utf8')) as ManualBaseline[]
 const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.url), 'utf8')) as BaselineEntry[]
 
 async function assertSignInReady(page: Page, timeout = 5_000) {
@@ -240,17 +242,20 @@ test('AAA-only contrast fixture remains green and is visible in the roll-up', as
 test('screen matrix: new violations and stale baseline entries fail', async ({ browser }, info) => {
   test.setTimeout(20 * 60_000)
   const observations: Observation[] = []
+  const manualObservations: ManualObservation[] = []
   const errors: string[] = []
   const blocked = new Set<string>()
   mkdirSync('a11y-report', { recursive: true })
   const expectedScopes = readerFonts.flatMap(readerFont => themes.flatMap(theme => widths.flatMap(viewport =>
     screens.map(screen => scopeKey({ screen, theme, viewport, readerFont }))))).sort()
+  const manualScopes = themes.flatMap(theme => widths.flatMap(viewport => screens.map(screen => scopeKey({ screen, theme, viewport })))).sort()
   const summary = () => {
     const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
     return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
   }
   const writeReports = () => {
     writeFileSync('a11y-report/axe-summary.json', summary())
+    writeFileSync('a11y-report/manual-summary.json', JSON.stringify({ observations: manualObservations, ...manualFailures(manualScopes, manualObservations, manualBaseline) }, null, 2))
     writeFileSync('a11y-report/report-only.md', renderReportOnly(observations, expectedScopes))
   }
   writeReports()
@@ -274,6 +279,13 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
               .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
             `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
             observations.push(await audit(page, { screen, theme, viewport, readerFont }, readerFont ? [] : baseline))
+            // #312 first slice is the theme/viewport matrix at the default
+            // font; the original axe checks still cover every font variant.
+            if (!readerFont) {
+              const spacing = await auditSpacing(page)
+              const focus = await auditFocus(page)
+              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...spacing, ...focus] })
+            }
             writeReports()
             mock.assertMocked()
           })
@@ -320,6 +332,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           })
           await page.locator('[aria-controls="reader-book-picker"]').click()
           await capture('book picker', () => expect(page.locator('.chapter-cell.active')).toBeVisible())
+          if (!await page.locator('.chapter-cell.active').isVisible()) await page.locator('[aria-controls="reader-book-picker"]').click()
           await page.locator('.chapter-cell.active').hover()
           await capture('active chapter hover', () => expect(page.locator('.chapter-cell.active:hover')).toBeVisible())
           await page.keyboard.press('Escape')
@@ -328,6 +341,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           await page.keyboard.press('Escape')
           await openPassage()
           await capture('passage actions', () => expect(toolbar).toBeVisible())
+          if (!await toolbar.isVisible()) await openPassage()
           await toolbar.getByRole('button', { name: 'Connections' }).click()
           await capture('connections', () => expect(page.locator('.connections-panel')).toContainText('Genesis 1:3'))
           await go('read/WEB/Gen/1')
@@ -400,11 +414,16 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   } finally {
     writeReports()
     await info.attach('report-only.md', { path: 'a11y-report/report-only.md', contentType: 'text/markdown' })
+    await info.attach('manual-summary.json', { path: 'a11y-report/manual-summary.json', contentType: 'application/json' })
     await info.attach('axe-summary.json', { path: 'a11y-report/axe-summary.json', contentType: 'application/json' })
   }
   const { missing, stale, actualScopes, newFailures } = matrixFailures(expectedScopes, observations, baseline)
   const coverageMessage = `All ${screens.length} states × ${readerFonts.length * themes.length * widths.length} combinations must be audited exactly once`
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
+  const manual = manualFailures(manualScopes, manualObservations, manualBaseline)
+  expect.soft(manualObservations.map(o => o.scope).sort(), 'Manual audit scope coverage').toEqual(manualScopes)
+  expect.soft(manual.newFailures, 'New focus and text-spacing violations').toEqual([])
+  if (manual.stale !== null) expect.soft(manual.stale, 'Resolved manual baseline findings must be removed').toEqual([])
   expect.soft(actualScopes, coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])
   expect.soft([...blocked].sort(), 'Third-party hosts requested during the audit').toEqual([])
