@@ -166,6 +166,72 @@ describe('embedding response validation', () => {
     })
   }
 
+  for (const trigger of ['caller', 'deadline'] as const) {
+    it(`releases a response reader promptly on ${trigger} cancellation`, async (t) => {
+      const caller = new AbortController()
+      const deadline = new AbortController()
+      t.mock.method(AbortSignal, 'timeout', () => deadline.signal)
+      let readStarted!: () => void
+      const reading = new Promise<void>(resolve => { readStarted = resolve })
+      let finishCancel!: () => void
+      const cancellation = new Promise<void>(resolve => { finishCancel = resolve })
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      let cancelCount = 0
+      const body = new ReadableStream<Uint8Array>({
+        start(value) { controller = value },
+        pull() { readStarted() },
+        cancel() { cancelCount++; return cancellation }
+      }, { highWaterMark: 0 })
+      t.mock.method(globalThis, 'fetch', async () => new Response(body))
+      const { providers } = configuredProvider(t, 'http://127.0.0.1/v1')
+      const result = requestEmbeddings(providers.credentials('user-1'), ['fixture text'], caller.signal)
+        .then(value => ({ value }), error => ({ error: error as unknown }))
+      try {
+        await reading
+        if (trigger === 'caller') caller.abort()
+        else deadline.abort()
+        const settled = await Promise.race([result, delay(1000, null)])
+        assert.ok(settled, 'cancellation must not wait for the provider stream to close')
+        assert.ok('error' in settled && settled.error instanceof EmbeddingProviderError)
+        assert.equal(settled.error.code, trigger === 'caller' ? 'request_cancelled' : 'request_timeout')
+        assert.equal(settled.error.timedOut, trigger === 'deadline')
+        assert.equal(cancelCount, 1)
+        assert.equal(body.locked, false, 'the body reader must be released')
+      } finally {
+        if (!cancelCount) controller.close()
+        finishCancel()
+        await result
+      }
+    })
+  }
+
+  it('releases the rebuild job on stop during an in-memory response read', async (t) => {
+    let readStarted!: () => void
+    const reading = new Promise<void>(resolve => { readStarted = resolve })
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(value) { controller = value },
+      pull() { readStarted() },
+      cancel() { cancelled = true }
+    }, { highWaterMark: 0 })
+    t.mock.method(globalThis, 'fetch', async () => new Response(body))
+    const { db, providers } = configuredProvider(t, 'http://127.0.0.1/v1')
+    const index = new SemanticIndexService(db, providers, sources)
+    try {
+      await index.rebuild('user-1')
+      await reading
+      const stopped = index.stop().then(() => true)
+      assert.equal(await Promise.race([stopped, delay(1000, false)]), true, 'stop must release the pending reader')
+      assert.equal(cancelled, true)
+      assert.equal(body.locked, false)
+      assert.equal((await index.status('user-1')).state, 'building', 'shutdown retains the durable rebuild')
+    } finally {
+      if (!cancelled) controller.close()
+      await index.stop()
+    }
+  })
+
   it('orders all vectors by explicit index or response position when the index is absent', async (t) => {
     const credentials = await responseCredentials(t, [
       { index: 2, embedding: [3, 0] },
