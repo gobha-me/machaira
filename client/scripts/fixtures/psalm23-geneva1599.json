@@ -1,0 +1,484 @@
+{
+  "module": "Geneva1599",
+  "book": "Ps",
+  "bookName": "Psalms",
+  "chapter": 23,
+  "verses": [
+    {
+      "n": 1,
+      "text": "A Psalme of David. The Lord is my shepheard, I shall not want.",
+      "notes": [],
+      "segments": [
+        {
+          "kind": "text",
+          "text": "A Psalme of David. The Lord is my shepheard, I shall not want."
+        }
+      ],
+      "crossReferences": [],
+      "crossReferenceTargets": []
+    },
+    {
+      "n": 2,
+      "text": "He maketh me to rest in greene pasture, and leadeth me by the still waters.",
+      "notes": [],
+      "segments": [
+        {
+          "kind": "text",
+          "text": "He maketh me to rest in greene pasture, and leadeth me by the still waters."
+        }
+      ],
+      "crossReferences": [],
+      "crossReferenceTargets": []
+    },
+    {
+      "n": 3,
+      "text": "He restoreth my soule, and leadeth me in the paths of righteousnesse for his Names sake.",
+      "notes": [],
+      "segments": [
+        {
+          "kind": "text",
+          "text": "He restoreth my soule, and leadeth me in the paths of righteousnesse for his Names sake."
+        }
+      ],
+      "crossReferences": [],
+      "crossReferenceTargets": []
+    },
+    {
+      "n": 4,
+      "text": "Yea, though I should walke through the valley of the shadowe of death, I will feare no euill: for thou art with me: thy rod and thy staffe, they comfort me.",
+      "notes": [],
+      "segments": [
+        {
+          "kind": "text",
+          "text": "Yea, though I should walke through the valley of the shadowe of death, I will feare no euill: for thou art with me: thy rod and thy staffe, they comfort me."
+        }
+      ],
+      "crossReferences": [],
+      "crossReferenceTargets": []
+    },
+    {
+      "n": 5,
+      "text": "Thou doest prepare a table before me in the sight of mine aduersaries: thou doest anoynt mine head with oyle, and my cuppe runneth ouer.",
+      "notes": [],
+      "segments": [
+        {
+          "kind": "text",
+          "text": "Thou doest prepare a table before me in the sight of mine aduersaries: thou doest anoynt mine head with oyle, and my cuppe runneth ouer."
+        }
+      ],
+      "crossReferences": [],
+      "crossReferenceTargets": []
+    },
+    {
+      "n": 6,
+      "text": "Doubtlesse kindnesse and mercie shall follow me all the dayes of my life, and I shall remaine a long season in the house of the Lord.",
+      "notes": [],
+      "segments": [
+        {
+          "kind": "text",
+          "text": "Doubtlesse kindnesse and mercie shall follow me all the dayes of my life, and I shall remaine a long season in the house of the Lord."
+        }
+      ],
+      "crossReferences": [],
+      "crossReferenceTargets": []
+    }
+  ],
+  "books": [
+    {
+      "code": "Gen",
+      "name": "Genesis",
+      "section": "ot",
+      "chapters": 50
+    },
+    {
+      "code": "Exod",
+      "name": "Exodus",
+      "section": "ot",
+      "chapters": 40
+    },
+    {
+      "code": "Lev",
+      "name": "Leviticus",
+      "section": "ot",
+      "chapters": 27
+    },
+    {
+      "code": "Num",
+      "name": "Numbers",
+      "section": "ot",
+      "chapters": 36
+    },
+    {
+      "code": "Deut",
+      "name": "Deuteronomy",
+      "section": "ot",
+      "chapters": 34
+    },
+    {
+      "code": "Josh",
+      "name": "Joshua",
+      "section": "ot",
+      "chapters": 24
+    },
+    {
+      "code": "Judg",
+      "name": "Judges",
+      "section": "ot",
+      "chapters": 21
+    },
+    {
+      "code": "Ruth",
+      "name": "Ruth",
+      "section": "ot",
+      "chapters": 4
+    },
+    {
+      "code": "1Sam",
+      "name": "1 Samuel",
+      "section": "ot",
+      "chapters": 31
+    },
+    {
+      "code": "2Sam",
+      "name": "2 Samuel",
+      "section": "ot",
+      "chapters": 24
+    },
+    {
+      "code": "1Kgs",
+      "name": "1 Kings",
+      "section": "ot",
+      "chapters": 22
+    },
+    {
+      "code": "2Kgs",
+      "name": "2 Kings",
+      "section": "ot",
+      "chapters": 25
+    },
+    {
+      "code": "1Chr",
+      "name": "1 Chronicles",
+      "section": "ot",
+      "chapters": 29
+    },
+    {
+      "code": "2Chr",
+      "name": "2 Chronicles",
+      "section": "ot",
+      "chapters": 36
+    },
+    {
+      "code": "Ezra",
+      "name": "Ezra",
+      "section": "ot",
+      "chapters": 10
+    },
+    {
+      "code": "Neh",
+      "name": "Nehemiah",
+      "section": "ot",
+      "chapters": 13
+    },
+    {
+      "code": "Esth",
+      "name": "Esther",
+      "section": "ot",
+      "chapters": 10
+    },
+    {
+      "code": "Job",
+      "name": "Job",
+      "section": "ot",
+      "chapters": 42
+    },
+    {
+      "code": "Ps",
+      "name": "Psalms",
+      "section": "ot",
+      "chapters": 150
+    },
+    {
+      "code": "Prov",
+      "name": "Proverbs",
+      "section": "ot",
+      "chapters": 31
+    },
+    {
+      "code": "Eccl",
+      "name": "Ecclesiastes",
+      "section": "ot",
+      "chapters": 12
+    },
+    {
+      "code": "Song",
+      "name": "Song of Solomon",
+      "section": "ot",
+      "chapters": 8
+    },
+    {
+      "code": "Isa",
+      "name": "Isaiah",
+      "section": "ot",
+      "chapters": 66
+    },
+    {
+      "code": "Jer",
+      "name": "Jeremiah",
+      "section": "ot",
+      "chapters": 52
+    },
+    {
+      "code": "Lam",
+      "name": "Lamentations",
+      "section": "ot",
+      "chapters": 5
+    },
+    {
+      "code": "Ezek",
+      "name": "Ezekiel",
+      "section": "ot",
+      "chapters": 48
+    },
+    {
+      "code": "Dan",
+      "name": "Daniel",
+      "section": "ot",
+      "chapters": 12
+    },
+    {
+      "code": "Hos",
+      "name": "Hosea",
+      "section": "ot",
+      "chapters": 14
+    },
+    {
+      "code": "Joel",
+      "name": "Joel",
+      "section": "ot",
+      "chapters": 3
+    },
+    {
+      "code": "Amos",
+      "name": "Amos",
+      "section": "ot",
+      "chapters": 9
+    },
+    {
+      "code": "Obad",
+      "name": "Obadiah",
+      "section": "ot",
+      "chapters": 1
+    },
+    {
+      "code": "Jonah",
+      "name": "Jonah",
+      "section": "ot",
+      "chapters": 4
+    },
+    {
+      "code": "Mic",
+      "name": "Micah",
+      "section": "ot",
+      "chapters": 7
+    },
+    {
+      "code": "Nah",
+      "name": "Nahum",
+      "section": "ot",
+      "chapters": 3
+    },
+    {
+      "code": "Hab",
+      "name": "Habakkuk",
+      "section": "ot",
+      "chapters": 3
+    },
+    {
+      "code": "Zeph",
+      "name": "Zephaniah",
+      "section": "ot",
+      "chapters": 3
+    },
+    {
+      "code": "Hag",
+      "name": "Haggai",
+      "section": "ot",
+      "chapters": 2
+    },
+    {
+      "code": "Zech",
+      "name": "Zechariah",
+      "section": "ot",
+      "chapters": 14
+    },
+    {
+      "code": "Mal",
+      "name": "Malachi",
+      "section": "ot",
+      "chapters": 4
+    },
+    {
+      "code": "Matt",
+      "name": "Matthew",
+      "section": "nt",
+      "chapters": 28
+    },
+    {
+      "code": "Mark",
+      "name": "Mark",
+      "section": "nt",
+      "chapters": 16
+    },
+    {
+      "code": "Luke",
+      "name": "Luke",
+      "section": "nt",
+      "chapters": 24
+    },
+    {
+      "code": "John",
+      "name": "John",
+      "section": "nt",
+      "chapters": 21
+    },
+    {
+      "code": "Acts",
+      "name": "Acts",
+      "section": "nt",
+      "chapters": 28
+    },
+    {
+      "code": "Rom",
+      "name": "Romans",
+      "section": "nt",
+      "chapters": 16
+    },
+    {
+      "code": "1Cor",
+      "name": "1 Corinthians",
+      "section": "nt",
+      "chapters": 16
+    },
+    {
+      "code": "2Cor",
+      "name": "2 Corinthians",
+      "section": "nt",
+      "chapters": 13
+    },
+    {
+      "code": "Gal",
+      "name": "Galatians",
+      "section": "nt",
+      "chapters": 6
+    },
+    {
+      "code": "Eph",
+      "name": "Ephesians",
+      "section": "nt",
+      "chapters": 6
+    },
+    {
+      "code": "Phil",
+      "name": "Philippians",
+      "section": "nt",
+      "chapters": 4
+    },
+    {
+      "code": "Col",
+      "name": "Colossians",
+      "section": "nt",
+      "chapters": 4
+    },
+    {
+      "code": "1Thess",
+      "name": "1 Thessalonians",
+      "section": "nt",
+      "chapters": 5
+    },
+    {
+      "code": "2Thess",
+      "name": "2 Thessalonians",
+      "section": "nt",
+      "chapters": 3
+    },
+    {
+      "code": "1Tim",
+      "name": "1 Timothy",
+      "section": "nt",
+      "chapters": 6
+    },
+    {
+      "code": "2Tim",
+      "name": "2 Timothy",
+      "section": "nt",
+      "chapters": 4
+    },
+    {
+      "code": "Titus",
+      "name": "Titus",
+      "section": "nt",
+      "chapters": 3
+    },
+    {
+      "code": "Phlm",
+      "name": "Philemon",
+      "section": "nt",
+      "chapters": 1
+    },
+    {
+      "code": "Heb",
+      "name": "Hebrews",
+      "section": "nt",
+      "chapters": 13
+    },
+    {
+      "code": "Jas",
+      "name": "James",
+      "section": "nt",
+      "chapters": 5
+    },
+    {
+      "code": "1Pet",
+      "name": "1 Peter",
+      "section": "nt",
+      "chapters": 5
+    },
+    {
+      "code": "2Pet",
+      "name": "2 Peter",
+      "section": "nt",
+      "chapters": 3
+    },
+    {
+      "code": "1John",
+      "name": "1 John",
+      "section": "nt",
+      "chapters": 5
+    },
+    {
+      "code": "2John",
+      "name": "2 John",
+      "section": "nt",
+      "chapters": 1
+    },
+    {
+      "code": "3John",
+      "name": "3 John",
+      "section": "nt",
+      "chapters": 1
+    },
+    {
+      "code": "Jude",
+      "name": "Jude",
+      "section": "nt",
+      "chapters": 1
+    },
+    {
+      "code": "Rev",
+      "name": "Revelation",
+      "section": "nt",
+      "chapters": 22
+    }
+  ]
+}
