@@ -1,5 +1,6 @@
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
+import { ProviderCallError, providerRejectionMessage, errorDiagnostic } from './provider-errors.js'
 import { parseDeploymentProvider, type DeploymentProviderConfig } from './deployment-providers.js'
 import {
   VoiceConfigError,
@@ -52,7 +53,7 @@ const CLOUD_KEY = 'stt-cloud-api-key'
 const MAX_RESPONSE_BYTES = 256 * 1024
 
 export { VoiceConfigError as SttInputError }
-export class SttProviderError extends Error {}
+export class SttProviderError extends ProviderCallError {}
 export class SttBusyError extends Error {}
 
 function parseEndpoint(value: unknown, tier: 'local' | 'cloud'): EndpointInput | null {
@@ -288,14 +289,14 @@ export class SttService {
       })
       if (!response.ok) {
         throw new SttProviderError(
-          `STT provider rejected the connection check (${response.status}): ${await limitedProviderError(response)}`
+          providerRejectionMessage('STT', response.status), response.status, await limitedProviderError(response)
         )
       }
       raw = await limitedText(response)
     } catch (error) {
       if (combined.aborted) throw new SttProviderError('STT connection check timed out or was cancelled')
       if (error instanceof SttProviderError) throw error
-      throw new SttProviderError(`Could not reach STT provider: ${(error as Error).message}`)
+      throw new SttProviderError('Could not reach STT provider: check the provider settings and try again.', undefined, errorDiagnostic(error))
     }
     let modelAvailable: boolean | null = null
     try {
@@ -350,14 +351,14 @@ export class SttService {
         })
         if (!response.ok) {
           throw new SttProviderError(
-            `STT provider rejected the request (${response.status}): ${await limitedProviderError(response)}`
+            providerRejectionMessage('STT', response.status), response.status, await limitedProviderError(response)
           )
         }
         raw = await limitedText(response)
       } catch (error) {
         if (combined.aborted) throw new SttProviderError('STT request timed out or was cancelled')
         if (error instanceof SttProviderError) throw error
-        throw new SttProviderError(`Could not reach STT provider: ${(error as Error).message}`)
+        throw new SttProviderError('Could not reach STT provider: check the provider settings and try again.', undefined, errorDiagnostic(error))
       }
       let payload: unknown
       try {

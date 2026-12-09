@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { registerBodilessPost } from './bodiless.js'
 import {
   AiInputError,
+  AiProviderError,
   type AiProviderService,
   streamProviderChat
 } from '../ai.js'
@@ -146,14 +147,20 @@ export async function registerAi(
       send('done', { assistantMessage })
     } catch (error) {
       const interrupted = abort.signal.aborted
+      const providerError = error instanceof AiProviderError ? error : undefined
+      const message = providerError?.message ?? 'Study partner response failed. Try again.'
+      if (!interrupted) {
+        if (providerError) request.log.warn({ providerStatus: providerError.status, providerDiagnostic: providerError.diagnostic }, 'Chat provider call failed')
+        else request.log.error({ err: error }, 'Study partner response failed')
+      }
       const assistantMessage = chats.fail(
         request.authUser!.id,
         started.conversation.id,
         started.assistantMessage.id,
         interrupted ? 'interrupted' : 'failed',
-        interrupted ? 'Response interrupted' : (error as Error).message
+        interrupted ? 'Response interrupted' : message
       )
-      if (!interrupted) send('error', { message: (error as Error).message, assistantMessage })
+      if (!interrupted) send('error', { message, assistantMessage, providerStatus: providerError?.status })
     } finally {
       reply.raw.end()
     }

@@ -7,7 +7,7 @@ import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
 import { EmbeddingProviderError, EmbeddingProviderService, requestEmbeddings } from '../src/semantic.ts'
 import { TtsService } from '../src/tts.ts'
-import { SttService } from '../src/stt.ts'
+import { SttProviderError, SttService } from '../src/stt.ts'
 import { type DeploymentProviderConfigMap } from '../src/deployment-providers.ts'
 
 const defaults: DeploymentProviderConfigMap = {
@@ -128,7 +128,13 @@ describe('effective deployment defaults', () => {
         return true
       })
       await assert.rejects(tts.speech('owner', { provider: 'local', text: 'Love' }), /HTTP 400/)
-      await assert.rejects(stt.transcribe('owner', 'local', Buffer.from('recording')), /provider unavailable/)
+      await assert.rejects(stt.transcribe('owner', 'local', Buffer.from('recording')), (error: unknown) => {
+        assert.ok(error instanceof SttProviderError)
+        assert.equal(error.status, 400)
+        assert.equal(error.message, 'The STT provider rejected the request. Check the provider settings and try again. (HTTP 400)')
+        assert.doesNotMatch(JSON.stringify(error), /provider unavailable/)
+        return true
+      })
       tts.save('owner', { order: ['browser'] })
       stt.save('owner', { order: ['browser'] })
       const count = paths.length

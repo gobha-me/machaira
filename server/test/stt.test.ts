@@ -326,6 +326,48 @@ describe('STT provider boundary', () => {
     }
   })
 
+  it('redacts provider HTTP error bodies from check and transcription responses', async (t) => {
+    const marker = 'fixture-stt-provider-diagnostic'
+    const upstream = await listen((request, response) => {
+      request.resume()
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: marker }))
+    })
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+    })
+    const diagnostics: unknown[] = []
+    t.mock.method(app.log, 'warn', (value: unknown) => { diagnostics.push(value) })
+    await app.ready()
+    try {
+      const session = cookie(await app.inject({
+        method: 'POST', url: '/api/auth/bootstrap',
+        payload: { username: 'Owner', password: 'correct horse battery staple' }
+      }))
+      const saved = await app.inject({
+        method: 'PUT', url: '/api/stt/config', headers: { cookie: session },
+        payload: { order: ['local'], local: { ...local, baseUrl: upstream.baseUrl }, cloud: null }
+      })
+      assert.equal(saved.statusCode, 200)
+      for (const operation of ['check', 'transcription'] as const) {
+        const previousLogs = diagnostics.length
+        const failed = operation === 'check'
+          ? await app.inject({ method: 'POST', url: '/api/stt/check', headers: { cookie: session }, payload: { tier: 'local' } })
+          : await injectLocalRecording(app, session)
+        assert.equal(failed.statusCode, 502)
+        assert.deepEqual(failed.json(), {
+          error: 'The STT provider rejected the request. Check the provider settings and try again. (HTTP 400)',
+          providerStatus: 400
+        })
+        assert.doesNotMatch(failed.body, new RegExp(marker))
+        assert.match(JSON.stringify(diagnostics.slice(previousLogs)), new RegExp(marker), 'diagnostic is server-only')
+      }
+    } finally {
+      await app.close()
+      await upstream.close()
+    }
+  })
+
   for (const status of [200, 400]) {
     for (const operation of ['check', 'transcription'] as const) {
       it(`returns 502 for ${operation} when the upstream HTTP ${status} body is interrupted`, { timeout: 10_000 }, async (t) => {
