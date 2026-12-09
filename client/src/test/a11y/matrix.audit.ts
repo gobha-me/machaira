@@ -10,12 +10,13 @@ import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
 
 const readerFonts = [undefined, 'atkinson', 'opendyslexic', 'lexend'] as const
+const mapScreens = ['map diagram', 'map list', 'map similarity']
 const screens = [
   'sign-in', 'temporary password', 'setup 1', 'setup 2', 'setup 3', 'reader chapter',
   'book picker', 'active chapter hover', 'translation picker', 'passage actions',
   'connections', 'note composer', 'study partner', 'settings', 'library',
   'library available details', 'library installed details', 'search exact',
-  'search meaning', 'general book reader', 'journal', 'plan', 'study'
+  'search meaning', 'general book reader', 'journal', 'plan', 'study', ...mapScreens
 ]
 const manualBaseline = JSON.parse(readFileSync(new URL('./manual-baseline.json', import.meta.url), 'utf8')) as ManualBaseline[]
 const baseline = JSON.parse(readFileSync(new URL('./baseline.json', import.meta.url), 'utf8')) as BaselineEntry[]
@@ -54,7 +55,7 @@ async function applySignInAppearance(page: Page, theme: ThemeId, readerFont: typ
 }
 
 test('required audit scopes include sign-in, Plan and Study; missing sign-in fails coverage', () => {
-  expect(screens).toEqual(expect.arrayContaining(['sign-in', 'plan', 'study']))
+  expect(screens).toEqual(expect.arrayContaining(['sign-in', 'plan', 'study', ...mapScreens]))
   const observations: Observation[] = screens.map(screen => ({
     screen, theme: 'paper', viewport: 320, findings: []
   }))
@@ -164,6 +165,19 @@ test('baseline counts must be positive integers and stay below reviewed scope ce
   expect(() => validateBaseline([{ ...drawer, scopes: [{ ...drawer.scopes[1]!, maxNodes: 9 }] }])).toThrow(/baseline/i)
 })
 
+test('Map axis baseline is pinned to the two real diagram states and 66-node ceiling', () => {
+  const entry: BaselineEntry = {
+    rule: 'target-size', node: 'button.axis-node',
+    reason: 'Historical dense map axis', issue: 'https://github.com/gobha-me/machaira/issues/442',
+    scopes: [{ screen: 'map diagram', theme: 'paper', viewport: 320, maxNodes: 66 }]
+  }
+  validateBaseline([entry])
+  const scope = entry.scopes[0]!
+  for (const invalid of [{ ...scope, maxNodes: 67 }, { ...scope, screen: 'map list' }, { ...scope, readerFont: 'lexend' }]) {
+    expect(() => validateBaseline([{ ...entry, scopes: [invalid] }])).toThrow(/baseline/i)
+  }
+})
+
 test('a broad selector cannot baseline a second matching node; partial stale scopes fail', async ({ page }) => {
   const scope = { screen: 'settings', theme: 'paper', viewport: 320 }
   const other = { ...scope, viewport: 1280 }
@@ -247,7 +261,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   const blocked = new Set<string>()
   mkdirSync('a11y-report', { recursive: true })
   const expectedScopes = readerFonts.flatMap(readerFont => themes.flatMap(theme => widths.flatMap(viewport =>
-    screens.map(screen => scopeKey({ screen, theme, viewport, readerFont }))))).sort()
+    screens.filter(screen => !readerFont || !mapScreens.includes(screen)).map(screen => scopeKey({ screen, theme, viewport, readerFont }))))).sort()
   const manualScopes = themes.flatMap(theme => widths.flatMap(viewport => screens.map(screen => scopeKey({ screen, theme, viewport })))).sort()
   const summary = () => {
     const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
@@ -402,6 +416,25 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             await heading('Genesis 1:1')
             await expect(page.locator('.cp-list.page .cp-verse')).toContainText('In the beginning, God created the heavens and the earth.')
           })
+          // #313 extends the original theme/viewport scope at the default
+          // reader font; existing screens retain all four font variants.
+          if (!readerFont) {
+            await go('map')
+            await capture('map diagram', async () => {
+              await heading('The cross-link map')
+              await expect(page.getByRole('img', { name: /Cross-reference arcs/ })).toBeVisible()
+              await expect(page.locator('.axis-node')).toHaveCount(66)
+              await expect(page.getByRole('checkbox', { name: /Colour and filter/ })).toBeEnabled()
+            })
+            await button('Show accessible list').click()
+            await capture('map list', () => expect(page.locator('ul.link-list li')).toHaveCount(4))
+            await button('Show arc diagram').click()
+            await page.getByRole('checkbox', { name: /Colour and filter/ }).check()
+            await capture('map similarity', async () => {
+              await expect(page.getByRole('slider')).toBeVisible()
+              await expect(page.locator('.axis-node')).toHaveCount(66)
+            })
+          }
         } catch (error) {
           errors.push(`${readerFont ?? 'default'}/${theme}/${viewport}: ${String(error)}`)
         } finally {
@@ -418,7 +451,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     await info.attach('axe-summary.json', { path: 'a11y-report/axe-summary.json', contentType: 'application/json' })
   }
   const { missing, stale, actualScopes, newFailures } = matrixFailures(expectedScopes, observations, baseline)
-  const coverageMessage = `All ${screens.length} states × ${readerFonts.length * themes.length * widths.length} combinations must be audited exactly once`
+  const coverageMessage = `All ${expectedScopes.length} required screen/appearance scopes must be audited exactly once`
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
   const manual = manualFailures(manualScopes, manualObservations, manualBaseline)
   expect.soft(manualObservations.map(o => o.scope).sort(), 'Manual audit scope coverage').toEqual(manualScopes)

@@ -67,7 +67,7 @@ describe('map pointer interactions and recovery', () => {
     canvas.element.dispatchEvent(wheel)
     await draw()
     expect(wheel.defaultPrevented).toBe(true)
-    expect(wrapper.get('[aria-label="Reset map view"]').text()).toContain('200%')
+    expect(wrapper.get('[aria-label="Reset 200% map view"]').text()).toContain('200%')
     expect(context.translate).toHaveBeenLastCalledWith(-200, -100)
     const arc = mapArcs(payload, 800, 300)[0]
     const x = (arc.x1 + arc.x2) / 2, y = arc.y - arc.rise
@@ -120,7 +120,7 @@ describe('map pointer interactions and recovery', () => {
     await pointer('pointermove', 300, 100)
     await pointer('pointerup', 300, 100)
     expect(wrapper.emitted('open')).toBeUndefined()
-    await wrapper.get('[aria-label="Reset map view"]').trigger('click')
+    await wrapper.get('[aria-label="Reset 150% map view"]').trigger('click')
     await draw()
     const node = wrapper.get('[data-node="Gen"]')
     await node.trigger('pointerdown', { pointerId: 1, button: 0, clientX: 200, clientY: 290 })
@@ -178,7 +178,7 @@ describe('map pointer interactions and recovery', () => {
     expect(wrapper.get('[aria-label="Zoom in"]').attributes('disabled')).toBeDefined()
     await canvas.trigger('wheel', { deltaY: NaN })
     await draw()
-    expect(wrapper.get('[aria-label="Reset map view"]').text()).toContain('800%')
+    expect(wrapper.get('[aria-label="Reset 800% map view"]').text()).toContain('800%')
     for (let index = 0; index < 5; index++) {
       await canvas.trigger('wheel', { deltaY: 100, deltaMode: 2, clientX: 430, clientY: 170 })
       await draw()

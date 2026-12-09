@@ -1,4 +1,5 @@
 import { expect, type BrowserContext } from '@playwright/test'
+import { mapFixture, mapDistances } from './map'
 import { READER_TYPOGRAPHY_FIELDS, type UserPreferences } from '@machaira/scripture'
 import type { ChapterPayload, ModuleInfo, SearchHit, ConnectionsPayload, SemanticIndexStatus } from '../../../services/api'
 
@@ -139,6 +140,12 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
         responses['GET /api/me/preferences'] = savedPreferences
       }
       await route.fulfill({ json: savedPreferences })
+    } else if (key === 'POST /api/cross-reference-map') {
+      await route.fulfill({ json: mapFixture(request.postDataJSON()) })
+    } else if (key === 'POST /api/cross-reference-map/similarity') {
+      await route.fulfill({ json: { state: 'ready', distances: mapDistances(request.postDataJSON().scope) } })
+    } else if (key === 'POST /api/cross-reference-map/resolve' && request.postDataJSON().reference === 'Gen.1.1') {
+      await route.fulfill({ json: { target: { book: 'Gen', chapter: 1, verseStart: 1, verseEnd: 1 } } })
     } else if (key === 'PUT /api/me/reading-cursor') {
       await route.fulfill({ json: request.postDataJSON() as object })
     } else if (Object.hasOwn(responses, key)) {

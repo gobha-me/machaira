@@ -22,14 +22,16 @@ const approved = new Map<number, readonly [string, string, readonly string[], nu
   [319, ['color-contrast', '#study-partner :is(#study-partner-title, .dn-title)', ['study partner'], 2]],
   [320, ['color-contrast', '.drawer :is(#library-details-title, p:not([class]), dd, .coverage > span)', ['library available details', 'library installed details'], { 'library available details': 9, 'library installed details': 8 }]],
   [322, ['color-contrast', '.item .tagchip', ['journal'], 1]],
-  [323, ['color-contrast', '.source-card .installed', ['library'], 2]]
+  [323, ['color-contrast', '.source-card .installed', ['library'], 2]],
+  // #313 adds the actual dense 66-book axis at both widths; #442 tracks the design decision.
+  [442, ['target-size', 'button.axis-node', ['map diagram', 'map similarity'], 66]]
 ] as const)
 
 function validScopes(entry: BaselineEntry, id: number, screens: readonly string[],
   ceiling: number | Readonly<Record<string, number>>): boolean {
   if (!Array.isArray(entry.scopes) || entry.scopes.length === 0) return false
   const seen = new Set<string>()
-  const themes = id < 319 ? ['paper', 'ink', 'cream', 'softBlue'] : ['ink']
+  const themes = id < 319 || id === 442 ? ['paper', 'ink', 'cream', 'softBlue'] : ['ink']
   const viewports = id === 319 ? [320] : id === 323 ? [1280] : [320, 1280]
   for (const scope of entry.scopes) {
     if (!scope || !screens.includes(scope.screen) || !themes.includes(scope.theme)
