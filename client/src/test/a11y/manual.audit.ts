@@ -82,3 +82,8 @@ test('a one-stop focus trap still needs a focus-specific indicator', async ({ pa
   await page.addStyleTag({ content: '#only:focus { outline:4px solid blue !important; }' })
   expect(await auditFocus(page)).toEqual([])
 })
+
+test('non-scrollable clipping cannot hide a focus centre', async ({ page }) => {
+  await page.setContent('<main><div style="width:30px;overflow:clip"><button id="clipped-stop" style="width:200px">Clipped</button></div></main>')
+  expect(await auditFocus(page)).toEqual([{ rule: 'focus-obscured', node: '#clipped-stop' }])
+})

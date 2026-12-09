@@ -65,20 +65,25 @@ function browserChecks() {
     // overlays: elementFromPoint must detect those.
     let left = Math.max(rect.left, 0), right = Math.min(rect.right, innerWidth)
     let top = Math.max(rect.top, 0), bottom = Math.min(rect.bottom, innerHeight)
+    const centerX = (rect.left + rect.right) / 2, centerY = (rect.top + rect.bottom) / 2
+    let scrollXReachable = false, scrollYReachable = false
     for (let ancestor = el.parentElement; ancestor; ancestor = ancestor.parentElement) {
       const s = getComputedStyle(ancestor)
       const r = ancestor.getBoundingClientRect()
+      if (/auto|scroll/.test(s.overflowX)) scrollXReachable = true
+      if (/auto|scroll/.test(s.overflowY)) scrollYReachable = true
       if (/auto|scroll|hidden|clip/.test(s.overflowX)) {
         left = Math.max(left, r.left + ancestor.clientLeft)
         right = Math.min(right, r.left + ancestor.clientLeft + ancestor.clientWidth)
+        if (!scrollXReachable && /hidden|clip/.test(s.overflowX) && (centerX < left || centerX >= right)) return false
       }
       if (/auto|scroll|hidden|clip/.test(s.overflowY)) {
         top = Math.max(top, r.top + ancestor.clientTop)
         bottom = Math.min(bottom, r.top + ancestor.clientTop + ancestor.clientHeight)
+        if (!scrollYReachable && /hidden|clip/.test(s.overflowY) && (centerY < top || centerY >= bottom)) return false
       }
     }
     if (right <= left || bottom <= top) return false
-    const centerX = (rect.left + rect.right) / 2, centerY = (rect.top + rect.bottom) / 2
     const hit = document.elementFromPoint(
       centerX >= left && centerX < right ? centerX : (left + right) / 2,
       centerY >= top && centerY < bottom ? centerY : (top + bottom) / 2)
