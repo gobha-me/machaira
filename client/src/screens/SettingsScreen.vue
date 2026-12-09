@@ -880,7 +880,7 @@ async function cancelSemanticIndex(): Promise<void> {
         Appearance
       </div>
       <div class="card">
-        <div class="row bordered">
+        <div class="row bordered theme-row">
           <div class="row-text">
             <div class="row-title">
               Theme
@@ -2317,7 +2317,7 @@ async function cancelSemanticIndex(): Promise<void> {
           >
             <span>{{ semanticIndex.statusText }}</span>
             <span
-              class="semantic-live"
+              class="semantic-live sr-only"
               aria-live="polite"
             >{{ semanticIndex.announcedStatus }}</span>
           </div>
@@ -2515,7 +2515,7 @@ h1 {
   flex-basis: 100%;
   min-width: 0;
 }
-.semantic-live {
+.sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2601,6 +2601,13 @@ h1 {
   border-radius: 8px;
   overflow: hidden;
 }
+/* Four theme names must be able to reflow with user text-spacing
+   overrides, rather than overflowing the card or clipping the end choice. */
+.theme-row { flex-wrap: wrap; }
+.theme-row .row-text { flex: 1 1 160px; }
+.theme-row .spacer { display: none; }
+.theme-row .segmented { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; overflow: visible; }
+.theme-row .seg { flex: 1 1 auto; min-width: 0; border-radius: 6px; overflow-wrap: anywhere; }
 .seg {
   border: none;
   cursor: pointer;
