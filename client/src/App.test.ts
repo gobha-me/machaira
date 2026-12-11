@@ -25,6 +25,7 @@ import SearchScreen from './screens/SearchScreen.vue'
 import { useChatConversations } from './stores/chatConversations'
 import { useReadingPlan } from './stores/readingPlan'
 import { useAiProvider } from './stores/aiProvider'
+import { READER_FONT_SAMPLE } from './readerFonts'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -318,7 +319,7 @@ describe('first sign-in', () => {
       await control<HTMLSelectElement>(app, 'Bible translation').setValue('KJV')
       await clickButton(app, 'Next')
       expectStep(app, 2, true)
-      const sample = app.get('blockquote')
+      const sample = app.get<HTMLElement>('[aria-pressed="true"] .font-sample')
       expect(sample.text()).toContain('Your word is a lamp to my feet')
       expect(sample.element.style.fontSize).toBe('20px')
       const textSize = control<HTMLInputElement>(app, 'Text size')
@@ -329,9 +330,9 @@ describe('first sign-in', () => {
       expect(sample.element.style.fontSize).toBe('26px')
       expect(sample.element.style.letterSpacing).toBe('0.03em')
       expect(sample.element.style.wordSpacing).toBe('0.12em')
-      await clickButton(app, 'Atkinson Hyperlegible')
-      expect(getByRole(region, 'button', { name: 'Atkinson Hyperlegible' }).getAttribute('aria-pressed')).toBe('true')
-      expect(sample.element.style.fontFamily).toContain('Atkinson Hyperlegible')
+      await clickButton(app, `Atkinson Hyperlegible ${READER_FONT_SAMPLE}`)
+      expect(getByRole(region, 'button', { name: `Atkinson Hyperlegible ${READER_FONT_SAMPLE}` }).getAttribute('aria-pressed')).toBe('true')
+      expect(app.get<HTMLElement>('[aria-pressed="true"] .font-sample').element.style.fontFamily).toContain('Atkinson Hyperlegible')
 
       await clickButton(app, 'Back')
       expectStep(app, 1, true)
@@ -340,7 +341,7 @@ describe('first sign-in', () => {
       expectStep(app, 2, true)
       expect(control<HTMLInputElement>(app, 'Extra spacing between letters and words').element.checked).toBe(true)
       expect(control<HTMLInputElement>(app, 'Text size').element.value).toBe('1.3')
-      expect(getByRole(region, 'button', { name: 'Atkinson Hyperlegible' }).getAttribute('aria-pressed')).toBe('true')
+      expect(getByRole(region, 'button', { name: `Atkinson Hyperlegible ${READER_FONT_SAMPLE}` }).getAttribute('aria-pressed')).toBe('true')
       const displayNext = getByRole<HTMLButtonElement>(region, 'button', { name: 'Next' })
       expect(displayNext.disabled).toBe(false)
       displayNext.focus()
@@ -383,6 +384,105 @@ describe('first sign-in', () => {
     }
   })
 
+  it.each([null, voiceURI])('compares the same verse in setup and hears it with saved voice %s or the browser default', async (savedVoice) => {
+    vi.mocked(api.authStatus).mockResolvedValue({
+      state: 'authenticated', user: { ...forced, mustChangePassword: false }
+    })
+    if (savedVoice) vi.mocked(api.preferences).mockResolvedValue({ preferences: { browserVoiceURI: savedVoice }, updated_at: 1 })
+    const savePreferences = vi.spyOn(api, 'savePreferences').mockImplementation(async (value) => value)
+    const completeSetup = vi.spyOn(api, 'completeSetup').mockResolvedValue(undefined)
+    class Utterance {
+      voice: SpeechSynthesisVoice | null = null
+      constructor(readonly text: string) {}
+    }
+    const utterances: Utterance[] = []
+    const cancel = vi.fn()
+    const selectedVoice = { voiceURI, name: 'English Voice', lang: 'en-US', default: false, localService: true }
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', {
+      paused: false, getVoices: () => [selectedVoice], cancel,
+      speak: (utterance: Utterance) => utterances.push(utterance)
+    })
+    const app = await startApp('/settings')
+    document.body.append(app.element)
+    await clickButton(app, 'Next')
+    expectStep(app, 2)
+    const group = getByRole(app.element as HTMLElement, 'group', { name: 'Reader font' })
+    const verse = 'Your word is a lamp to my feet, and a light for my path.'
+    expect([...group.querySelectorAll('.font-sample')].map(el => el.textContent?.trim())).toEqual(Array(4).fill(verse))
+    await clickButton(app, 'Hear this verse')
+    expect(utterances[0]?.text).toBe(verse)
+    expect(utterances[0]?.voice).toEqual(savedVoice ? selectedVoice : null)
+    expectStep(app, 2)
+    await clickButton(app, `OpenDyslexic ${READER_FONT_SAMPLE}`)
+    const card = getByRole(group, 'button', { name: `OpenDyslexic ${READER_FONT_SAMPLE}` })
+    expect(card.getAttribute('aria-pressed')).toBe('true')
+    expect(card.textContent).toContain('Selected')
+    expect(card.querySelector<HTMLElement>('.font-sample')?.style.fontFamily).toContain('OpenDyslexic')
+    const cancelsBeforeNext = cancel.mock.calls.length
+    // As in the setup flow above, Happy DOM misvalidates decimal range steps.
+    await app.get('form').trigger('submit')
+    await flushPromises()
+    expectStep(app, 3)
+    expect(cancel.mock.calls.length).toBeGreaterThan(cancelsBeforeNext)
+    await control<HTMLSelectElement>(app, 'Read-aloud voice').setValue(voiceURI)
+    await clickButton(app, 'Back')
+    expectStep(app, 2)
+    await clickButton(app, 'Hear this verse')
+    expect(utterances[1]?.text).toBe(verse)
+    expect(utterances[1]?.voice).toEqual(selectedVoice)
+    expect(getByRole(app.element as HTMLElement, 'button', { name: `OpenDyslexic ${READER_FONT_SAMPLE}` }).getAttribute('aria-pressed')).toBe('true')
+    expect(savePreferences).not.toHaveBeenCalled()
+    expect(completeSetup).not.toHaveBeenCalled()
+    await app.get('form').trigger('submit')
+    await flushPromises()
+    await clickButton(app, 'Finish and read')
+    expect(savePreferences).toHaveBeenCalledWith(expect.objectContaining({ preferences: expect.objectContaining({ readerFont: 'opendyslexic', browserVoiceURI: voiceURI }) }))
+    expect(completeSetup).toHaveBeenCalledOnce()
+  })
+
+  it('uses the explicitly chosen browser default for the verse after going back from voice setup', async () => {
+    vi.mocked(api.authStatus).mockResolvedValue({
+      state: 'authenticated', user: { ...forced, mustChangePassword: false }
+    })
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: { browserVoiceURI: voiceURI }, updated_at: 1 })
+    const savePreferences = vi.spyOn(api, 'savePreferences').mockImplementation(async (value) => value)
+    const completeSetup = vi.spyOn(api, 'completeSetup').mockResolvedValue(undefined)
+    class Utterance {
+      voice: SpeechSynthesisVoice | null = null
+      constructor(readonly text: string) {}
+    }
+    const voices = [{ voiceURI, name: 'English Voice', lang: 'en-US', default: false, localService: true }]
+    const speak = vi.fn<(utterance: Utterance) => void>()
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', { paused: false, getVoices: () => voices, cancel: vi.fn(), speak })
+
+    const app = await startApp('/settings')
+    document.body.append(app.element)
+    await clickButton(app, 'Next')
+    // Happy DOM misvalidates decimal range steps, so submit the form directly.
+    await app.get('form').trigger('submit')
+    await flushPromises()
+    const voicePicker = control<HTMLSelectElement>(app, 'Read-aloud voice')
+    await voicePicker.setValue(voiceURI)
+    await voicePicker.setValue('')
+    await clickButton(app, 'Try it')
+    expect(speak).toHaveBeenLastCalledWith(expect.objectContaining({ text: READER_FONT_SAMPLE, voice: null }))
+
+    await clickButton(app, 'Back')
+    expectStep(app, 2)
+    await clickButton(app, 'Hear this verse')
+    expect(speak).toHaveBeenCalledTimes(2)
+    expect(speak).toHaveBeenLastCalledWith(expect.objectContaining({ text: READER_FONT_SAMPLE, voice: null }))
+    expect(savePreferences).not.toHaveBeenCalled()
+
+    await app.get('form').trigger('submit')
+    await flushPromises()
+    await clickButton(app, 'Finish and read')
+    expect(savePreferences).toHaveBeenCalledWith({ preferences: { browserVoiceURI: null }, updated_at: expect.any(Number) })
+    expect(completeSetup).toHaveBeenCalledOnce()
+  })
+
   it('skips all three steps without saving any preference, even after editing each step', async () => {
     vi.mocked(api.authStatus).mockResolvedValue({
       state: 'authenticated', user: { ...forced, mustChangePassword: false }
@@ -398,7 +498,7 @@ describe('first sign-in', () => {
     expectStep(app, 2)
     await control<HTMLInputElement>(app, 'Text size').setValue('1.4')
     await control<HTMLInputElement>(app, 'Extra spacing between letters and words').setValue(true)
-    await clickButton(app, 'Lexend')
+    await clickButton(app, `Lexend ${READER_FONT_SAMPLE}`)
     await clickButton(app, 'Skip')
     expectStep(app, 3)
     await control<HTMLSelectElement>(app, 'Read-aloud voice').setValue(voiceURI)
