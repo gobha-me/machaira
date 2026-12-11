@@ -73,6 +73,12 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
       assert.equal(response.statusCode, 200)
       assert.deepEqual(response.json(), saved)
     }
+
+    const eink = { preferences: { theme: 'eink', accent: '#3B5280' }, updated_at: 104 }
+    const response = await app.inject({ method: 'PUT', url, headers: { cookie: ownerCookie }, payload: eink })
+    assert.equal(response.statusCode, 200)
+    assert.deepEqual((await app.inject({ url, headers: { cookie: ownerCookie } })).json(), eink)
+    assert.deepEqual((await app.inject({ url, headers: { cookie: memberCookie } })).json(), accountTints[1]!.saved)
   } finally { await app.close() }
 })
 

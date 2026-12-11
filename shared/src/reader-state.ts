@@ -19,14 +19,13 @@ export interface DyslexiaPresetSnapshot {
   lineHeight: number
 }
 
-/** One coordinated preset; Ink is never changed to a light page. */
+/** Preserve themes chosen for dark or monochrome reading when applying the preset. */
 export function dyslexiaPresetValues(theme: ReaderPreferences['theme']): DyslexiaPresetSnapshot {
-  return { theme: theme === 'ink' ? 'ink' : 'cream', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 }
+  return { theme: theme === 'ink' || theme === 'eink' ? theme : 'cream', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 }
 }
 
 export interface ReaderPreferences {
-  /** `cream` and `softBlue` are light reading-comfort tints; `paper` and `ink` are the base themes. */
-  theme: 'paper' | 'ink' | 'cream' | 'softBlue'
+  theme: 'paper' | 'ink' | 'cream' | 'softBlue' | 'eink'
   accent: string
   textScale: number
   extraSpacing: boolean
@@ -61,7 +60,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function validTheme(value: unknown): boolean {
-  return value === 'paper' || value === 'ink' || value === 'cream' || value === 'softBlue'
+  return value === 'paper' || value === 'ink' || value === 'cream' || value === 'softBlue' || value === 'eink'
 }
 
 function validReaderFont(value: unknown): boolean {

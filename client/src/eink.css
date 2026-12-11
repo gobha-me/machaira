@@ -1,0 +1,143 @@
+:root[data-theme="eink"] {
+  color-scheme: light;
+  accent-color: var(--ink);
+}
+
+:root[data-theme="eink"] body { background: var(--paper); }
+
+:root[data-theme="eink"] :where(*, *::before, *::after) {
+  background-image: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+
+:root[data-theme="eink"] ::placeholder {
+  color: var(--ink);
+  opacity: 1;
+  font-style: italic;
+}
+
+:root[data-theme="eink"] ::selection {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+:root[data-theme="eink"] ::highlight(read-aloud-word) {
+  background-color: transparent;
+  color: var(--ink);
+}
+
+:root[data-theme="eink"] :is(.read-aloud-word, .wtap:hover, .rtext mark, .rtext-note mark) {
+  background: transparent;
+  text-decoration: underline 2px var(--ink);
+}
+
+:root[data-theme="eink"] a { filter: none; text-decoration: underline; }
+
+:root[data-theme="eink"] :is(.dialog-backdrop, .tools-backdrop) { background: transparent; }
+:root[data-theme="eink"] .dialog-backdrop > * { border: 1px solid var(--ink); }
+
+:root[data-theme="eink"] :is(
+  .error, .success, .save-error, .chat-error, .message-status, .reference-error,
+  .copy-feedback.error, .history-action.danger:hover, .readiness-ready
+) { color: var(--ink); }
+
+:root[data-theme="eink"] :is(
+  .tagchip, .refchip, .tag, .canon-callout, .installed, .provider-heading,
+  .deployment-provider-row, .mode-toggle button.active, .cc-entry.current,
+  .xref-entry, .cell.past, .swatch.past, .error[role="alert"]
+) {
+  background: var(--card);
+  border-color: var(--ink);
+}
+
+:root[data-theme="eink"] :is(.refchip, .tagchip, .tag, .installed, .cc-entry.current) {
+  outline: 1px solid var(--ink);
+  outline-offset: -1px;
+}
+
+:root[data-theme="eink"] :is(:disabled, [aria-disabled="true"], .pill.disabled, .hover-dim:hover, .filter, .edge) {
+  opacity: 1 !important;
+}
+
+:root[data-theme="eink"] :is(button:disabled, button[aria-disabled="true"]) {
+  text-decoration: underline dashed;
+}
+
+:root[data-theme="eink"] :is(.toggle, .toggle.on) {
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  color: var(--ink);
+}
+:root[data-theme="eink"] .toggle::before {
+  content: "";
+  position: absolute;
+  inset: 11px 4px;
+  border: 1px solid var(--ink);
+  border-radius: 11px;
+  background: var(--paper);
+}
+:root[data-theme="eink"] .toggle.on::before { background: var(--ink); }
+:root[data-theme="eink"] .toggle .knob { top: 14px; left: 7px; background: var(--ink); }
+:root[data-theme="eink"] .toggle.on .knob { left: 21px; background: var(--paper); }
+:root[data-theme="eink"] .toggle:disabled::before { border-style: dashed; }
+
+:root[data-theme="eink"] .health .dot { background: var(--ink); }
+:root[data-theme="eink"] .cell.today { outline: 2px solid var(--ink); }
+:root[data-theme="eink"] .strongs-key { border-color: var(--ink); }
+:root[data-theme="eink"] .edge { stroke: var(--ink); }
+:root[data-theme="eink"] .node circle { fill: var(--card); stroke: var(--ink); }
+:root[data-theme="eink"] .node.seed circle { stroke-width: 3px; }
+:root[data-theme="eink"] .node:focus-visible circle { stroke-width: 4px; }
+:root[data-theme="eink"] .node .focus-ring { fill: none; stroke-dasharray: 3 2; }
+:root[data-theme="eink"] .filter { min-width: 44px; min-height: 44px; }
+:root[data-theme="eink"] .filter[aria-pressed="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+  font-weight: 700;
+}
+:root[data-theme="eink"] .filter.theme span {
+  background: transparent;
+  border-top: 2px dashed var(--ink);
+}
+
+:root[data-theme="eink"] :is(.verse, .cverse).is-highlighted { text-decoration: none; }
+:root[data-theme="eink"] :is(.verse, .cverse).is-highlighted [data-selection-text] {
+  text-decoration-line: underline;
+  text-decoration-style: var(--highlight-underline, solid);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+:root[data-theme="eink"] :is(.verse, .cverse).is-selected {
+  outline: none;
+  border-left: 2px solid var(--ink);
+  padding-left: 5px;
+}
+
+:root[data-theme="eink"] .verse.is-reading {
+  border-left: 3px double var(--ink);
+  padding-left: 5px;
+}
+
+:root[data-theme="eink"] .verse.is-reading.is-selected {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+:root[data-theme="eink"] .verse.is-reading .vnum { color: var(--ink); background: var(--card); }
+
+:root[data-theme="eink"] :is(.reading-badge, .highlight-label) {
+  margin-right: 4px;
+  white-space: nowrap;
+  font: 700 0.62em var(--font-ui);
+}
+
+:root[data-theme="eink"] .reading-badge {
+  padding: 0 3px;
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  color: var(--ink);
+  background: var(--card);
+}

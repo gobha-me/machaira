@@ -267,6 +267,7 @@ const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start aud
 // The verse being read aloud outranks both the highlight and the selection tint; everything
 // else is the shared selection presentation (usePassageMenu).
 function verseBg(n: number): string {
+  if (monochrome.value) return 'transparent'
   if (isSpoken(n)) {
     return 'color-mix(in oklab, var(--accent) 18%, transparent)'
   }
@@ -625,6 +626,8 @@ const {
   selectionLabel,
   highlightActionAvailable,
   highlightActionLabel,
+  highlightPresentation,
+  monochrome,
   verseBg: baseVerseBg,
   verseClass: baseVerseClass,
   onVerseClick,
@@ -972,7 +975,7 @@ function menuNote() {
                   class="verse"
                   :class="verseClass(v.n)"
                   :data-verse="v.n"
-                  :style="{ background: verseBg(v.n) }"
+                  :style="{ background: verseBg(v.n), '--highlight-underline': highlightPresentation(v.n)?.underline }"
                   @mousedown="onVerseMouseDown"
                   @pointerdown="onVersePointerDown(v.n, $event)"
                   @pointermove="onVersePointerMove"
@@ -990,7 +993,15 @@ function menuNote() {
                     title="Select verse; Shift+F10 opens passage actions"
                     @click.stop="onVerseClick(v.n, $event)"
                     @keydown="onVerseKeydown(v.n, $event)"
-                  >{{ v.n }}</button><span data-selection-text><template
+                  >{{ v.n }}</button><span
+                    v-if="monochrome && isSpoken(v.n)"
+                    class="reading-badge"
+                    data-selection-ignore
+                  >Reading</span><span
+                    v-if="highlightPresentation(v.n)?.label"
+                    class="highlight-label"
+                    data-selection-ignore
+                  >{{ highlightPresentation(v.n)?.label }}</span><span data-selection-text><template
                     v-if="v.segments.length"
                   ><template
                     v-for="(seg, i) in v.segments"

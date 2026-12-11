@@ -5,12 +5,15 @@ import { bookName, type CrossReferenceMapEdge, type CrossReferenceMapNode, type 
 import { api } from '../services/api'
 import { useLibrary } from '../stores/library'
 import { useReader } from '../stores/reader'
+import { useSettings } from '../stores/settings'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { passageRoute } from '../router'
 import { moduleLabel } from '../utils/moduleLabel'
 import CrossReferenceMapCanvas from '../components/CrossReferenceMapCanvas.vue'
 
 const library = useLibrary(), reader = useReader(), semantic = useSemanticIndex(), router = useRouter()
+const settings = useSettings()
+const monochrome = computed(() => settings.theme === 'eink')
 const payload = shallowRef<CrossReferenceMapPayload | null>(null)
 const overview = shallowRef<CrossReferenceMapPayload | null>(null)
 const book = ref(''), chapter = ref(''), retry = ref(0)
@@ -189,7 +192,7 @@ async function open(reference: string) {
         v-model="similarity"
         type="checkbox"
         :disabled="!similarityAvailable"
-      > Colour and filter by embedding similarity</label>
+      > {{ monochrome ? 'Filter by embedding similarity' : 'Colour and filter by embedding similarity' }}</label>
       <label v-if="similarity">Maximum L2 distance: {{ maximum.toFixed(2) }}
         <input
           v-model.number="maximum"
@@ -236,6 +239,7 @@ async function open(reference: string) {
             :distances="distances"
             :similarity="similarity"
             :maximum="maximum"
+            :monochrome="monochrome"
             :can-open="canOpen && !navigating"
             @preview="hovered = $event"
             @open="open($event.sample.target)"
@@ -251,7 +255,21 @@ async function open(reference: string) {
           >
             {{ hovered ? describe(hovered, !book) : canOpen ? 'Hover an arc to see its connection. Tap or click to open its example target in Read.' : 'Hover an arc to see its connection. Install a Bible to open example passages.' }}
           </p>
-          <div class="legend">
+          <div
+            v-if="monochrome"
+            class="legend"
+          >
+            <span
+              class="line-sample"
+              :class="{ dashed: similarity }"
+              aria-hidden="true"
+            />
+            <span>{{ similarity ? 'Dashed lines show similarity-filtered links.' : 'Solid lines use link count for width.' }}</span>
+          </div>
+          <div
+            v-else
+            class="legend"
+          >
             <span>{{ similarity ? 'More similar' : 'Genesis' }}</span><span
               class="spectrum"
               :class="{ similarity }"
@@ -322,7 +340,7 @@ async function open(reference: string) {
         Install a Bible in Library to open passages in Read.
       </p>
       <p class="map-explanation">
-        {{ book ? 'Showing incoming and outgoing links for this selection. Other books stay grouped.' : 'All 66 books in canonical order. Each arc combines links in both directions for a book pair. Choose an axis label to explore a book, chapter, or verse.' }} Arc width and opacity reflect link count; {{ similarity ? 'colour reflects distance between mean embeddings.' : 'colour follows the representative source along the axis.' }}
+        {{ book ? 'Showing incoming and outgoing links for this selection. Other books stay grouped.' : 'All 66 books in canonical order. Each arc combines links in both directions for a book pair. Choose an axis label to explore a book, chapter, or verse.' }} {{ monochrome ? 'Thicker arcs represent more links.' : `Arc width and opacity reflect link count; ${similarity ? 'colour reflects distance between mean embeddings.' : 'colour follows the representative source along the axis.'}` }}
       </p>
       <p class="credits">
         Data: <a href="https://www.openbible.info/labs/cross-references/">OpenBible.info Bible Cross References</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Aggregated for display; ranges plotted at their starting verse. Canonical coordinates are mapped to your translation when opening Read. Inspired by Chris Harrison’s arc diagrams.
@@ -356,6 +374,8 @@ h2 { font-size: 14px; font-weight: 600; margin: 0; }
 .map-meta > span { font-size: 11px; color: var(--muted); text-align: right; }
 .hover-detail { min-height: 34px; font-size: 12px; line-height: 1.5; color: var(--muted); margin: 6px 0 10px; }
 .legend { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 10px; color: var(--muted); }
+.line-sample { width: 36px; border-top: 2px solid var(--ink); }
+.line-sample.dashed { border-top-style: dashed; }
 .spectrum { width: 120px; height: 3px; background: linear-gradient(90deg, hsl(25 60% 48%), hsl(120 60% 48%), hsl(210 60% 48%), hsl(285 60% 48%)); }
 .spectrum.similarity { background: linear-gradient(90deg, hsl(265 65% 48%), hsl(155 65% 48%), hsl(45 65% 48%)); }
 .map-explanation, .credits, .list-help { font-size: 12px; color: var(--muted); line-height: 1.7; }

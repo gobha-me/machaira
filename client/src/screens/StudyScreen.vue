@@ -160,6 +160,8 @@ const {
   selectionLabel,
   highlightActionAvailable,
   highlightActionLabel,
+  highlightPresentation,
+  monochrome,
   verseBg,
   verseClass,
   onVerseClick,
@@ -178,6 +180,7 @@ const {
 // and the panel would otherwise point at a verse with nothing on screen indicating which one.
 // Compare follows the selection, so this can never accent a verse outside an active range.
 function cverseBg(n: number): string {
+  if (monochrome.value) return 'transparent'
   const base = verseBg(n)
   if (base !== 'transparent') return base
   if (n >= focus.value && n <= focusEnd.value)
@@ -294,7 +297,7 @@ function menuNote() {
           class="cverse"
           :class="verseClass(v.n)"
           :data-verse="v.n"
-          :style="{ background: cverseBg(v.n) }"
+          :style="{ background: cverseBg(v.n), '--highlight-underline': highlightPresentation(v.n)?.underline }"
           @mousedown="onVerseMouseDown"
           @pointerdown="onVersePointerDown(v.n, $event)"
           @pointermove="onVersePointerMove"
@@ -310,7 +313,11 @@ function menuNote() {
           aria-keyshortcuts="Shift+F10"
           @click.stop="onVerseClick(v.n, $event)"
           @keydown="onVerseKeydown(v.n, $event)"
-        >{{ v.n }}</button><span data-selection-text><template
+        >{{ v.n }}</button><span
+          v-if="highlightPresentation(v.n)?.label"
+          class="highlight-label"
+          data-selection-ignore
+        >{{ highlightPresentation(v.n)?.label }}</span><span data-selection-text><template
           v-for="(seg, i) in v.segments"
           :key="i"
         ><template v-if="seg.kind === 'word'">{{ segLead(v.segments, i) }}<button
