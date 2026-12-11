@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { applyReaderFont } from './readerFonts'
-import { computed, nextTick, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
 import { RouterView, useRouter } from 'vue-router'
+import { readPassage } from './router'
 import { Settings as SettingsIcon } from '@lucide/vue'
 import { readerPlaybackKey, type ReaderPlayback } from './composables/readerPlayback'
 import { bookName } from './services/plan'
@@ -45,27 +46,59 @@ const partnerButton = ref<HTMLButtonElement | null>(null)
 const router = useRouter()
 const playback = shallowRef<ReaderPlayback | null>(null)
 provide(readerPlaybackKey, playback)
-const listenLabel = computed(() => playback.value?.label.value ?? 'Listen')
+const listenRequest = shallowRef<symbol | null>(null)
+const listenLabel = computed(() => listenRequest.value ? 'Cancel listening' : playback.value?.label.value ?? 'Listen')
+const listenDisabled = computed(() => !listenRequest.value && (todayOpening.value ||
+  (router.currentRoute.value.name === 'read' && !playback.value?.available.value)))
 const advancedRoute = computed(() => !['read', 'journal'].includes(String(router.currentRoute.value.name)))
 const todayStatus = ref('')
 const todayOpening = ref(false)
-const listenDisabled = computed(() => todayOpening.value ||
-  (router.currentRoute.value.name === 'read' && !playback.value?.available.value))
 let todayGeneration = 0
-watch([() => auth.user?.id, () => settings.simpleMode, () => router.currentRoute.value.name, () => readingPlan.enabled], () => {
+watch([() => auth.user?.id, () => settings.simpleMode, router.currentRoute, () => readingPlan.enabled], () => {
   todayGeneration += 1
   todayStatus.value = ''
   todayOpening.value = false
 }, { flush: 'sync' })
 
-async function listen() {
-  const userId = auth.user?.id
-  if (router.currentRoute.value.name !== 'read') {
-    await router.push({ name: 'read' })
-    await nextTick()
+watch([
+  () => auth.user?.id, () => settings.simpleMode,
+  () => reader.moduleName, () => reader.book, () => reader.chapter
+], () => {
+  listenRequest.value = null
+}, { flush: 'sync' })
+watch(router.currentRoute, (route, previous) => {
+  if (!listenRequest.value) return
+  if (route.name === 'read') {
+    if (previous.name !== 'read') return
+    // The bare Read URL is replaced once the visible passage finishes loading.
+    const target = readPassage(route)
+    const loaded = reader.loadedPassage
+    if (!readPassage(previous) && target && target.moduleName === loaded?.module &&
+      target.book === loaded.book && target.chapter === loaded.chapter) return
   }
-  if (auth.user?.id === userId && settings.simpleMode && router.currentRoute.value.name === 'read') {
+  listenRequest.value = null
+}, { flush: 'sync' })
+watch([listenRequest, router.currentRoute, () => playback.value?.available.value], ([request, route, available]) => {
+  if (!request || route.name !== 'read' || !available) return
+  listenRequest.value = null
+  playback.value?.toggle()
+}, { flush: 'post' })
+
+async function listen() {
+  if (listenRequest.value) {
+    listenRequest.value = null
+    return
+  }
+  if (router.currentRoute.value.name === 'read') {
     playback.value?.toggle()
+    return
+  }
+  const request = Symbol()
+  listenRequest.value = request
+  try {
+    await router.push({ name: 'read' })
+  } finally {
+    if (listenRequest.value === request && router.currentRoute.value.name !== 'read') listenRequest.value = null
   }
 }
 
@@ -85,6 +118,7 @@ async function openToday() {
     todayStatus.value = 'Choose a Bible translation before opening today’s reading.'
     return
   }
+  listenRequest.value = null
   playback.value?.stop()
   const token = ++todayGeneration
   const route = router.currentRoute.value

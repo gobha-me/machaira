@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { useSettings } from '../stores/settings'
 import {
   BookOpen, NotebookTabs, Search as SearchIcon, PenLine, Menu,
-  Settings as SettingsIcon, Library as LibraryIcon, Map as MapIcon, CalendarCheck, Headphones, Pause, Play
+  Settings as SettingsIcon, Library as LibraryIcon, Map as MapIcon, CalendarCheck, Headphones, Pause, Play, X
 } from '@lucide/vue'
 import { useUi, SCREENS } from '../stores/ui'
 import { useReadingPlan } from '../stores/readingPlan'
@@ -17,8 +17,9 @@ const settings = useSettings()
 const route = useRoute()
 const ui = useUi()
 const listenLabel = computed(() => props.listenLabel ?? 'Listen')
-const listenIcon = computed(() => listenLabel.value === 'Pause' ? Pause
-  : listenLabel.value === 'Listen' ? Headphones : Play)
+const listenIcon = computed(() => listenLabel.value === 'Cancel listening' ? X
+  : listenLabel.value === 'Pause' ? Pause
+    : listenLabel.value === 'Listen' ? Headphones : Play)
 const plan = useReadingPlan()
 
 // The Plan tab is opt-in — it only appears once the reading plan is turned on.
