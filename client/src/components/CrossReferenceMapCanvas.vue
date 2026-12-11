@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { CrossReferenceMapPayload, CrossReferenceMapEdge, CrossReferenceMapNode } from '@machaira/scripture'
+import type { ThemeId } from '../theme'
 import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
 
-const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean }>(), { canOpen: true })
+const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean; theme?: ThemeId | 'eink' }>(), { canOpen: true, theme: 'paper' })
 const emit = defineEmits<{ preview: [edge: CrossReferenceMapEdge | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
 const viewport = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -74,21 +75,38 @@ function draw() {
   emit('preview', selected.value?.edge ?? null)
   const positions = new Map(props.payload.nodes.map((node, index) => [node.id, index]))
   const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
-  const stroke = (arc: MapArc, highlight = false) => {
+  const monochrome = props.theme === 'eink'
+  const inspectScope = !monochrome && (props.similarity || !overview.value)
+  const active = document.activeElement
+  const focusedId = active instanceof HTMLButtonElement && viewport.value?.contains(active) ? active.dataset.node : undefined
+  const inspectedNode = monochrome ? undefined : selectedNode.value?.id ?? focusedId
+  // Keep source and similarity hues while giving every inspected stroke
+  // enough luminance contrast on the light cards and the Ink card.
+  const inspectedLightness = props.theme === 'ink' ? 70 : 30
+  const stroke = (arc: MapArc, inspected: boolean, emphasized = false) => {
     const weight = mapArcWeight(arc.edge.count, maximumCount)
     ctx.beginPath()
     ctx.moveTo(arc.x1, arc.y)
     ctx.quadraticCurveTo((arc.x1 + arc.x2) / 2, arc.y - arc.rise * 2, arc.x2, arc.y)
-    ctx.strokeStyle = mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance)
-    ctx.globalAlpha = highlight ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
+    const lightness = inspected && !monochrome ? inspectedLightness : undefined
+    ctx.strokeStyle = mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance, lightness)
+    ctx.globalAlpha = inspected ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
     // Preserve legible strokes as geometry zooms; link counts still determine their relative weight.
-    ctx.lineWidth = (highlight ? Math.max(2.5, weight.width) : weight.width) / view.value.scale
+    const strokeWidth = inspected ? Math.max(2.5, weight.width + 0.5) : weight.width
+    ctx.lineWidth = (emphasized ? strokeWidth + 0.75 : strokeWidth) / view.value.scale
     ctx.stroke()
   }
-  // Draw the strongest connections last so faint pairs cannot obscure them.
+  // Draw inspected connections over the density layer, and a hovered arc
+  // over both. Paint each connection once so overlapping alpha stays bounded.
   arcs.sort((a, b) => a.edge.count - b.edge.count)
-  for (const arc of arcs) stroke(arc)
-  if (selected.value) stroke(selected.value, true)
+  const incident: MapArc[] = []
+  for (const arc of arcs) {
+    if (arc === selected.value) continue
+    if (inspectedNode && (arc.edge.source === inspectedNode || arc.edge.target === inspectedNode)) incident.push(arc)
+    else stroke(arc, inspectScope)
+  }
+  for (const arc of incident) stroke(arc, true, true)
+  if (selected.value) stroke(selected.value, true, true)
   void nextTick(placeTooltip)
 }
 function schedule() { if (!frame) frame = requestAnimationFrame(draw) }
@@ -185,6 +203,7 @@ function panWithKeyboard(event: KeyboardEvent) {
 }
 function reset() { releaseGesture(); view.value = initialMapViewport(); clearHover(); schedule() }
 watch(() => [props.payload, props.distances, props.similarity, props.maximum], reset)
+watch(() => props.theme, schedule)
 onMounted(() => {
   observer = new ResizeObserver(schedule)
   observer.observe(canvas.value!)
@@ -271,6 +290,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
           name="tooltip"
           :edge="selected.edge"
           :overview="overview"
+          :distance="selected.distance"
         >
           {{ labels.get(selected.edge.source) }} {{ overview ? '↔' : '→' }} {{ labels.get(selected.edge.target) }} · {{ selected.edge.count.toLocaleString() }} links
         </slot>
@@ -282,7 +302,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
 <style scoped>
 .map-tools { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 11px; color: var(--muted); }
 .map-tools span { margin-right: auto; }
-.map-tools button { border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); padding: 5px 8px; cursor: pointer; white-space: nowrap; }
+.map-tools button { border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); padding: 5px 8px; min-width: 44px; min-height: 44px; cursor: pointer; white-space: nowrap; }
 .map-tools button:disabled { opacity: .5; cursor: default; }
 .map-viewport { position: relative; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
 .map-viewport.dragging { cursor: grabbing; }

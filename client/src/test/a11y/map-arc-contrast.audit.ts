@@ -1,0 +1,118 @@
+import { expect, test } from '@playwright/test'
+import { mapArcs } from '../../utils/crossReferenceMap'
+import { mockApp, themes, widths } from './fixtures/app'
+import { mapFixture } from './fixtures/map'
+
+interface Stroke { color: string; opacity: number; width: number; end: number }
+
+function luminance(color: string) {
+  const channels = color.match(/^#[0-9a-f]{6}$/i)
+    ? color.slice(1).match(/../g)!.map(channel => Number.parseInt(channel, 16))
+    : color.match(/^rgb\((\d+), (\d+), (\d+)\)$/)?.slice(1).map(Number)
+  if (!channels) throw new Error('Expected an opaque sRGB paint: ' + color)
+  const [r, g, b] = channels.map(channel => {
+    const srgb = channel / 255
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+for (const theme of themes) for (const width of widths) {
+  test(`Map inspection strokes clear 3:1 at ${theme}/${width}`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width, height: 900 } })
+    try {
+      const mock = await mockApp(context, theme)
+      await context.addInitScript(() => {
+        let end = 0
+        let painted: Array<{ color: string; opacity: number; width: number; end: number }> = []
+        const { translate, quadraticCurveTo, stroke } = CanvasRenderingContext2D.prototype
+        CanvasRenderingContext2D.prototype.translate = function (x, y) {
+          if (this.canvas.closest('.map-viewport')) painted = []
+          return translate.call(this, x, y)
+        }
+        CanvasRenderingContext2D.prototype.quadraticCurveTo = function (cpx, cpy, x, y) {
+          if (this.canvas.closest('.map-viewport')) end = x
+          return quadraticCurveTo.call(this, cpx, cpy, x, y)
+        }
+        CanvasRenderingContext2D.prototype.stroke = function (path?: Path2D) {
+          if (this.canvas.closest('.map-viewport')) {
+            painted.push({ color: String(this.strokeStyle), opacity: this.globalAlpha, width: this.lineWidth, end })
+            this.canvas.dataset.strokes = JSON.stringify(painted)
+          }
+          if (path) return stroke.call(this, path)
+          return Reflect.apply(stroke, this, [])
+        }
+      })
+      const page = await context.newPage()
+      await page.goto('/#/map')
+      const canvas = page.locator('.map-viewport canvas')
+      await expect(page.locator('.axis-node')).toHaveCount(66)
+      for (const target of [
+        page.getByRole('button', { name: 'Zoom in', exact: true }),
+        page.getByRole('button', { name: 'Show accessible list' }),
+        page.getByLabel('Book', { exact: true }),
+        page.getByText('Colour and filter by embedding similarity', { exact: true })
+      ]) {
+        const bounds = (await target.boundingBox())!
+        expect(bounds.width).toBeGreaterThanOrEqual(44)
+        expect(bounds.height).toBeGreaterThanOrEqual(44)
+      }
+      const strokes = (): Promise<Stroke[]> => canvas.evaluate(el => JSON.parse(el.getAttribute('data-strokes') ?? '[]'))
+      const foreground = async () => (await strokes()).filter(stroke => stroke.opacity === 1)
+      const card = await canvas.evaluate(el => getComputedStyle(el.closest('.map-card')!).backgroundColor)
+      const assertContrast = (paint: Stroke[]) => {
+        expect(paint.length).toBeGreaterThan(0)
+        for (const stroke of paint) {
+          const a = luminance(stroke.color), b = luminance(card)
+          expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(3)
+          expect(stroke.width).toBeGreaterThanOrEqual(2.5)
+        }
+      }
+
+      const dimensions = await canvas.evaluate(el => ({ width: el.clientWidth, height: el.clientHeight }))
+      const arcs = mapArcs(mapFixture(), dimensions.width, dimensions.height)
+      await expect.poll(async () => (await strokes()).length).toBe(arcs.length)
+      const density = await strokes()
+      expect(density.every(stroke => stroke.opacity < 0.55)).toBe(true)
+      const arc = arcs.find(({ edge }) => [edge.source, edge.target].includes('Rev'))!
+
+      await canvas.hover({ position: { x: (arc.x1 + arc.x2) / 2, y: arc.y - arc.rise } })
+      await expect.poll(async () => (await foreground()).length).toBe(1)
+      assertContrast(await foreground())
+      expect((await foreground())[0]!.width).toBeGreaterThan(density.find(stroke => stroke.end === arc.x2)!.width)
+
+      const revelation = page.getByRole('button', { name: 'Rev — Explore Revelation' })
+      await revelation.hover()
+      await expect.poll(async () => (await foreground()).length).toBe(1)
+      assertContrast(await foreground())
+      await page.keyboard.press('Tab')
+      const genesis = page.getByRole('button', { name: 'Gen — Explore Genesis' })
+      await genesis.focus()
+      await page.getByRole('heading', { name: 'The cross-link map' }).hover()
+      await expect.poll(async () => (await foreground()).length).toBe(arcs.length)
+      assertContrast(await foreground())
+
+      await genesis.press('Enter')
+      await expect(page.getByRole('heading', { name: 'Genesis', exact: true })).toBeVisible()
+      await expect.poll(async () => (await foreground()).length).toBe(mapFixture({ book: 'Gen' }).edges.length)
+      const bookStrokes = await foreground()
+      assertContrast(bookStrokes)
+      const chapter = page.getByRole('button', { name: '22 — Explore Genesis 22' })
+      await chapter.focus()
+      await expect.poll(async () => Math.max(...(await foreground()).map(stroke => stroke.width)))
+        .toBeGreaterThan(Math.max(...bookStrokes.map(stroke => stroke.width)))
+
+      await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
+      await page.getByRole('slider').fill('1')
+      await expect.poll(async () => (await strokes()).length).toBe(2)
+      expect(await foreground()).toHaveLength(2)
+      assertContrast(await foreground())
+      await page.getByRole('button', { name: 'Show accessible list' }).click()
+      const list = page.locator('ul.link-list')
+      await expect(list.locator(':scope > li')).toHaveCount(2)
+      await expect(list).toContainText('L2 distance 0.50', { timeout: 1000 })
+      await expect(list).toContainText('L2 distance 0.90', { timeout: 1000 })
+      mock.assertMocked()
+    } finally { await context.close() }
+  })
+}

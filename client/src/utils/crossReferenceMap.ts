@@ -76,9 +76,9 @@ export function hitMapArc(arcs: MapArc[], x: number, y: number, tolerance = 6): 
   return best
 }
 
-export function mapArcColor(index: number, count: number, distance?: number | null): string {
+export function mapArcColor(index: number, count: number, distance?: number | null, lightness = 48): string {
   if (distance != null && Number.isFinite(distance) && distance >= 0) {
-    return `hsl(${265 - Math.min(1, distance / 2) * 220} 65% 48%)`
+    return `hsl(${265 - Math.min(1, distance / 2) * 220} 65% ${lightness}%)`
   }
-  return `hsl(${25 + index / Math.max(1, count - 1) * 260} 60% 48%)`
+  return `hsl(${25 + index / Math.max(1, count - 1) * 260} 60% ${lightness}%)`
 }
