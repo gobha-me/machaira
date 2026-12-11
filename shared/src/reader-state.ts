@@ -10,6 +10,8 @@ export const READER_LINE_HEIGHTS: readonly number[] = [1.5, 1.7, 1.85, 2, 2.2]
 export const READER_LINE_WIDTHS: readonly number[] = [280, 360, 480, 620, 680, 760]
 export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont', 'dyslexiaPresetSnapshot'] as const
 
+export type ReadingMode = 'scroll' | 'pages'
+
 export type ReaderFont = 'atkinson' | 'opendyslexic' | 'lexend'
 
 export interface DyslexiaPresetSnapshot {
@@ -33,6 +35,7 @@ export interface ReaderPreferences {
   lineHeight: number
   maxLineWidth: number
   verseLayout: 'paragraph' | 'verse-per-line'
+  readingMode?: ReadingMode
   /** Null/absent uses the default scripture and UI font pairing. */
   readerFont?: ReaderFont | null
   /** Present and non-null only while the preset is active; null explicitly dismisses it. */
@@ -109,6 +112,7 @@ export function parsePreferences(value: unknown, includeTypography = true): Part
     lineHeight: validLineHeight,
     maxLineWidth: (input) => typeof input === 'number' && READER_LINE_WIDTHS.includes(input),
     verseLayout: (input) => input === 'paragraph' || input === 'verse-per-line',
+    readingMode: (input) => input === 'scroll' || input === 'pages',
     readerFont: validReaderFont,
     dyslexiaPresetSnapshot: validDyslexiaSnapshot,
     followAlong: (input) => typeof input === 'boolean',

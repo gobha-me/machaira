@@ -17,6 +17,7 @@ import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
+import { useReadingPages } from '../composables/useReadingPages'
 import { useReducedMotion } from '../composables/useReducedMotion'
 import { useScheduledReading } from '../composables/useScheduledReading'
 import { isLineBreak, segLead } from '../utils/text'
@@ -169,6 +170,11 @@ async function pickChapter(n: number) {
 
 // ── Sequential chapter navigation: top/bottom controls and a horizontal swipe on touch ──
 const bodyEl = ref<HTMLElement | null>(null)
+const paged = computed(() => settings.effectiveReadingMode === 'pages')
+const {
+  viewport: readingEl, page, count: pageCount, showPage, showVerse: showPagedVerse,
+  refresh: refreshPages, onFocus: onPageFocus
+} = useReadingPages(paged)
 function chapterLabel(target: { book: string; chapter: number } | null): string {
   if (!target) return ''
   const name = reader.books.find((b) => b.code === target.book)?.name ?? target.book
@@ -187,7 +193,7 @@ const SWIPE_MAX_DURATION = 800
 let swipeStart: { x: number; y: number; time: number } | null = null
 function onSwipeStart(event: TouchEvent) {
   swipeStart = null
-  if (event.touches.length !== 1 || menuOpen.value || toolsOpen.value || bookOpen.value || transOpen.value) return
+  if (paged.value || event.touches.length !== 1 || menuOpen.value || toolsOpen.value || bookOpen.value || transOpen.value) return
   const touch = event.touches[0]
   swipeStart = { x: touch.clientX, y: touch.clientY, time: Date.now() }
 }
@@ -318,7 +324,6 @@ const chapterNotes = computed(() => {
 const wordStudyOn = ref(false)
 const toolsOpen = ref(false)
 const connectionsOpen = ref(false)
-const readingEl = ref<HTMLElement | null>(null)
 const toolsEl = ref<HTMLElement | null>(null)
 const railCardsEl = ref<HTMLElement | null>(null)
 const connectionsPanel = ref<InstanceType<typeof ConnectionsPanel> | null>(null)
@@ -501,7 +506,9 @@ function focusReadingVerse() {
 }
 function scrollToConnection(verse: number | null) {
   void nextTick(() => {
-    if (verse !== null) readingEl.value?.querySelector(`[aria-label="Select verse ${verse}"]`)?.scrollIntoView?.({ block: 'nearest' })
+    if (verse === null) return
+    if (paged.value) showPagedVerse(verse)
+    else readingEl.value?.querySelector(`[aria-label="Select verse ${verse}"]`)?.scrollIntoView?.({ block: 'nearest' })
   })
 }
 
@@ -637,6 +644,108 @@ const {
   onWordClick,
   dismiss
 } = usePassageMenu({ onWordTap: tapReaderWord })
+
+let lastPageChapter: { module: string; book: string; chapter: number } | null = null
+
+watch(
+  [paged, () => reader.loadedPassage, readingEl],
+  ([enabled, passage]) => {
+    if (!enabled || !passage) return
+    const lastPage = lastPageChapter?.module === passage.module && lastPageChapter.book === passage.book &&
+      lastPageChapter.chapter === passage.chapter
+    refreshPages(lastPage ? 'last' : 'first', reader.selectedVerse)
+  },
+  { flush: 'post' }
+)
+watch(
+  () => [settings.textScale, settings.lineHeight, settings.readerFont, settings.extraSpacing, settings.verseLayout],
+  () => refreshPages(),
+  { flush: 'post' }
+)
+watch(
+  [spokenVerse, () => settings.followAlong, paged],
+  ([verse, follow, enabled]) => {
+    if (enabled && follow && verse !== null) showPagedVerse(verse)
+  },
+  { flush: 'post' }
+)
+
+let turningChapter = false
+async function turnPage(direction: -1 | 1) {
+  if (!paged.value || !reader.loadedPassage || turningChapter) return
+  const active = document.activeElement
+  if (active !== readingEl.value && readingEl.value?.contains(active)) {
+    readingEl.value.focus({ preventScroll: true })
+  }
+  const next = page.value + direction
+  if (next >= 0 && next < pageCount.value) {
+    showPage(next)
+    return
+  }
+  const target = direction === 1 ? reader.nextChapter : reader.previousChapter
+  if (!target) return
+  turningChapter = true
+  if (direction === -1) lastPageChapter = { module: reader.loadedPassage.module, ...target }
+  try {
+    await goChapter(direction)
+    await nextTick()
+  } finally {
+    turningChapter = false
+    lastPageChapter = null
+  }
+}
+
+function pageGesturePaused() {
+  return composerOpen.value || menuOpen.value || bookOpen.value || transOpen.value || textSizeOpen.value ||
+    textActions.value?.isOpen || (toolsOpen.value && window.matchMedia('(max-width: 768px)').matches)
+}
+
+let pagePointer: { x: number; y: number; time: number } | null = null
+function onPagePointerDown(event: PointerEvent) {
+  pagePointer = paged.value && event.isPrimary && event.button === 0 && !pageGesturePaused()
+    ? { x: event.clientX, y: event.clientY, time: Date.now() } : null
+}
+
+function onPageClick(event: MouseEvent) {
+  const pointer = pagePointer
+  pagePointer = null
+  if (!pointer || !readingEl.value || pageGesturePaused() || event.detail !== 1 || event.shiftKey ||
+      event.ctrlKey || event.altKey || event.metaKey || !window.getSelection()?.isCollapsed ||
+      !(event.target instanceof Element) || event.target.closest('button, a, input, textarea, select, form, .noteref')) return
+  // A long press or drag may end in the zone without being a tap.
+  if (Date.now() - pointer.time > 400 || Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 10) return
+  const bounds = readingEl.value.getBoundingClientRect()
+  const fraction = (event.clientX - bounds.left) / bounds.width
+  if (fraction >= 1 / 3 && fraction <= 2 / 3) return
+  event.preventDefault()
+  event.stopPropagation()
+  void turnPage(fraction < 1 / 3 ? -1 : 1)
+}
+
+function onPageKey(event: KeyboardEvent) {
+  if (!paged.value || event.defaultPrevented || pageGesturePaused() || event.isComposing || event.altKey ||
+      event.ctrlKey || event.metaKey || !(event.target instanceof HTMLElement)) return
+  if ((event.shiftKey && event.key !== ' ') || event.target.closest('input, textarea, select, [contenteditable="true"]')) return
+  let direction: -1 | 1
+  switch (event.key) {
+    case 'PageDown': case 'ArrowRight': case 'ArrowDown': direction = 1; break
+    case 'PageUp': case 'ArrowLeft': case 'ArrowUp': direction = -1; break
+    case ' ':
+      if (event.target.closest('button, a')) return
+      direction = event.shiftKey ? -1 : 1
+      break
+    default: return
+  }
+  event.preventDefault()
+  void turnPage(direction)
+}
+
+function onBodyPageKey(event: KeyboardEvent) {
+  if (event.target === document.body) onPageKey(event)
+}
+
+onMounted(() => document.addEventListener('keydown', onBodyPageKey))
+onBeforeUnmount(() => document.removeEventListener('keydown', onBodyPageKey))
 
 function menuWordStudy() {
   openWordStudy()
@@ -874,15 +983,57 @@ function menuNote() {
     <div
       ref="bodyEl"
       class="body"
+      :class="{ paged }"
       @touchstart.passive="onSwipeStart"
       @touchend="onSwipeEnd"
       @touchcancel="onSwipeCancel"
     >
-      <div class="cols">
+      <div
+        class="cols"
+        :style="paged ? { '--reading-width': settings.maxLineWidth + 'px' } : undefined"
+      >
+        <nav
+          v-if="paged"
+          class="page-navigation"
+          aria-label="Page navigation"
+        >
+          <button
+            class="chapter-step"
+            type="button"
+            aria-label="Previous page"
+            :disabled="!reader.loadedPassage || (page === 0 && !reader.previousChapter)"
+            @click="turnPage(-1)"
+          >
+            ←
+          </button>
+          <span
+            v-if="reader.loadedPassage"
+            role="status"
+            aria-atomic="true"
+          ><span class="sr-only">{{ reader.bookName }} {{ reader.chapter }}. </span>Page {{ page + 1 }} of {{ pageCount }}</span>
+          <button
+            class="chapter-step"
+            type="button"
+            aria-label="Next page"
+            :disabled="!reader.loadedPassage || (page === pageCount - 1 && !reader.nextChapter)"
+            @click="turnPage(1)"
+          >
+            →
+          </button>
+        </nav>
+        <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Edge taps supplement the page buttons. -->
         <div
           ref="readingEl"
           class="reading"
           :style="{ maxWidth: `${settings.maxLineWidth}px` }"
+          :role="paged ? 'region' : undefined"
+          :aria-label="paged ? 'Reading page' : undefined"
+          :aria-keyshortcuts="paged ? 'PageUp PageDown Space Shift+Space ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined"
+          :tabindex="paged ? 0 : undefined"
+          @pointerdown.capture="onPagePointerDown"
+          @click.capture="onPageClick"
+          @keydown="onPageKey"
+          @focusin="onPageFocus"
         >
           <nav
             v-if="reader.book"
@@ -2599,6 +2750,80 @@ h1 {
   .chapter-grid {
     grid-template-columns: repeat(3, minmax(44px, 1fr));
     padding: 8px;
+  }
+}
+
+.paged.body {
+  min-height: 0;
+  overflow: clip;
+}
+.paged .cols {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 12px clamp(12px, 3vw, 40px);
+  display: grid;
+  grid-template-areas: "pager tools" "passage tools";
+  grid-template-columns: minmax(0, var(--reading-width)) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px clamp(16px, 3vw, 52px);
+  justify-content: center;
+}
+.paged .rail-side {
+  grid-area: tools;
+}
+.page-navigation {
+  grid-area: pager;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.page-navigation .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.page-navigation .chapter-step {
+  justify-content: center;
+  width: 44px;
+  min-height: 44px;
+}
+.paged .reading {
+  grid-area: passage;
+  min-height: 0;
+  height: 100%;
+  padding-bottom: 0;
+  overflow: hidden;
+  scroll-behavior: auto;
+  columns: 1;
+  column-gap: 24px;
+  column-fill: auto;
+  overflow-wrap: anywhere;
+}
+.paged .reading::after {
+  display: block;
+  content: '';
+}
+.paged .verse {
+  transition: none;
+}
+.paged .chapter-nav,
+.paged .reading :deep(.note-composer) {
+  break-inside: avoid;
+}
+@media (max-width: 768px) {
+  .paged .cols {
+    grid-template-areas: "pager" "passage";
+    grid-template-columns: minmax(0, var(--reading-width));
+  }
+  .paged .rail-side {
+    grid-area: auto;
   }
 }
 </style>

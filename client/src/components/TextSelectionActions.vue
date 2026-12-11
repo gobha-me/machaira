@@ -109,7 +109,7 @@ function openWord(verse: number, keys: string[], target: HTMLElement) {
   study(keys)
   void nextTick(position)
 }
-defineExpose({ openWord })
+defineExpose({ openWord, isOpen: computed(() => chosen.value !== null) })
 function note() {
   const selected = chosen.value
   const ref = reference.value

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { toRaw } from 'vue'
 import {
-  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, dyslexiaPresetValues, type ReaderFont, type ReaderPreferences, type UserPreferences
+  parseUserPreferences, parsePreferences, READER_TYPOGRAPHY_FIELDS, dyslexiaPresetValues, type ReaderFont, type ReaderPreferences, type ReadingMode, type UserPreferences
 } from '@machaira/scripture'
 import { api } from '../services/api'
 import { AccountCache } from '../services/accountCache'
@@ -19,8 +19,10 @@ const KEY = 'sword.settings.v1'
 export type SetupPreferences = Pick<Partial<ReaderPreferences>,
   'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI' | 'readerFont'>
 
-type TypographyField = typeof READER_TYPOGRAPHY_FIELDS[number]
-type PendingTypography = Partial<Record<TypographyField, number>>
+const PATCHED_PREFERENCE_FIELDS = [...READER_TYPOGRAPHY_FIELDS, 'readingMode'] as const
+type PatchedPreferenceField = typeof PATCHED_PREFERENCE_FIELDS[number]
+// This cache key also carries the reading mode, so existing queued edits survive an upgrade.
+type PendingTypography = Partial<Record<PatchedPreferenceField, number>>
 type CachedPreferences = UserPreferences & {
   preferences: UserPreferences['preferences'] & { pendingTypography?: PendingTypography }
 }
@@ -35,7 +37,7 @@ function parseCachedPreferences(value: unknown): CachedPreferences | null {
   // Keep edit revisions alongside the local snapshot so pending edits survive a reload.
   const stored = (value as CachedPreferences).preferences.pendingTypography
   const pendingTypography: PendingTypography = {}
-  for (const field of READER_TYPOGRAPHY_FIELDS) {
+  for (const field of PATCHED_PREFERENCE_FIELDS) {
     const revision = stored?.[field]
     if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0 &&
         revision <= parsed.updated_at && parsed.preferences[field] !== undefined) {
@@ -48,13 +50,13 @@ function parseCachedPreferences(value: unknown): CachedPreferences | null {
 
 function savePreferences(value: CachedPreferences): Promise<UserPreferences> {
   const { pendingTypography, ...preferences } = value.preferences
-  for (const field of READER_TYPOGRAPHY_FIELDS) {
+  for (const field of PATCHED_PREFERENCE_FIELDS) {
     if (pendingTypography?.[field] === undefined) delete preferences[field]
   }
   return api.savePreferences({ preferences, updated_at: value.updated_at })
 }
 
-function sameTypography(a: UserPreferences['preferences'], b: UserPreferences['preferences'], field: TypographyField): boolean {
+function samePreference(a: UserPreferences['preferences'], b: UserPreferences['preferences'], field: PatchedPreferenceField): boolean {
   if (field !== 'dyslexiaPresetSnapshot') return a[field] === b[field]
   const left = a.dyslexiaPresetSnapshot
   const right = b.dyslexiaPresetSnapshot
@@ -63,16 +65,16 @@ function sameTypography(a: UserPreferences['preferences'], b: UserPreferences['p
     && left.extraSpacing === right.extraSpacing && left.lineHeight === right.lineHeight
 }
 
-function acknowledgeTypography(
+function acknowledgePreferences(
   current: CachedPreferences, submitted: CachedPreferences, remote: UserPreferences
 ): CachedPreferences {
   const { pendingTypography, ...preferences } = current.preferences
   if (!pendingTypography || !submitted.preferences.pendingTypography) return current
   const remaining = { ...pendingTypography }
-  for (const field of READER_TYPOGRAPHY_FIELDS) {
+  for (const field of PATCHED_PREFERENCE_FIELDS) {
     const revision = submitted.preferences.pendingTypography[field]
     if (revision !== undefined && remaining[field] === revision &&
-        sameTypography(remote.preferences, submitted.preferences, field)) {
+        samePreference(remote.preferences, submitted.preferences, field)) {
       delete remaining[field]
     }
   }
@@ -91,6 +93,7 @@ function defaults(): ReaderPreferences {
     lineHeight: 1.85,
     maxLineWidth: 620,
     verseLayout: 'paragraph',
+    readingMode: undefined,
     readerFont: null,
     dyslexiaPresetSnapshot: null,
     followAlong: true,
@@ -115,6 +118,7 @@ export const useSettings = defineStore('settings', {
       if (state.accent) return state.accent
       return state.theme === 'ink' ? DEFAULT_ACCENT_DARK : DEFAULT_ACCENT_LIGHT
     },
+    effectiveReadingMode: (state): ReadingMode => state.readingMode ?? 'scroll',
     dyslexiaFriendly: (state): boolean => state.dyslexiaPresetSnapshot != null,
     textScalePct(state): string {
       return `${Math.round(state.textScale * 100)}%`
@@ -150,7 +154,7 @@ export const useSettings = defineStore('settings', {
           const { pendingTypography, ...preferences } = value.preferences
           this.$patch({ ...defaults(), ...preferences })
         },
-        reconcileSave: acknowledgeTypography
+        reconcileSave: acknowledgePreferences
       })
       syncs.set(toRaw(this), sync)
       sync.activate(userId)
@@ -177,24 +181,24 @@ export const useSettings = defineStore('settings', {
       }
       return true
     },
-    persist(...changedTypography: TypographyField[]) {
+    persist(...changedPreferences: PatchedPreferenceField[]) {
       const sync = syncs.get(toRaw(this))
       if (!sync) return
       const preferences: CachedPreferences['preferences'] = { ...this.$state }
       if (preferences.browserVoiceURI === null) delete preferences.browserVoiceURI
-      // An absent typography field in the account snapshot only has a display default.
-      for (const field of READER_TYPOGRAPHY_FIELDS) {
-        if (!changedTypography.includes(field) && sync.current?.preferences[field] === undefined) {
+      // An absent preference in the account snapshot only has a display default.
+      for (const field of PATCHED_PREFERENCE_FIELDS) {
+        if (!changedPreferences.includes(field) && sync.current?.preferences[field] === undefined) {
           delete preferences[field]
         }
       }
       const pendingTypography = { ...sync.current?.preferences.pendingTypography }
-      for (const field of changedTypography) pendingTypography[field] = (sync.current?.updated_at ?? 0) + 1
+      for (const field of changedPreferences) pendingTypography[field] = (sync.current?.updated_at ?? 0) + 1
       if (Object.keys(pendingTypography).length) preferences.pendingTypography = pendingTypography
       sync.update({ preferences })
     },
     // A manual adjustment dismisses the preset without restoring the snapshot.
-    dismissDyslexiaPresetIf(changed: boolean): TypographyField[] {
+    dismissDyslexiaPresetIf(changed: boolean): PatchedPreferenceField[] {
       if (!changed || !this.dyslexiaPresetSnapshot) return []
       this.dyslexiaPresetSnapshot = null
       return ['dyslexiaPresetSnapshot']
@@ -260,6 +264,10 @@ export const useSettings = defineStore('settings', {
       const dismissed = this.dismissDyslexiaPresetIf((this.readerFont ?? null) !== font)
       this.readerFont = font
       this.persist('readerFont', ...dismissed)
+    },
+    setReadingMode(mode: ReadingMode) {
+      this.readingMode = mode
+      this.persist('readingMode')
     },
     setVerseLayout(layout: ReaderPreferences['verseLayout']) {
       this.verseLayout = layout
