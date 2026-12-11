@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { applyReaderFont } from './readerFonts'
-import { computed, onMounted, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
 import { RouterView, useRouter } from 'vue-router'
+import { readPassage } from './router'
+import { Settings as SettingsIcon } from '@lucide/vue'
+import { readerPlaybackKey, type ReaderPlayback } from './composables/readerPlayback'
+import { bookName } from './services/plan'
 import { useAuth } from './stores/auth'
 import { useSettings } from './stores/settings'
 import { useUi } from './stores/ui'
@@ -40,6 +44,100 @@ const personalLoading = ref(false)
 const personalReady = ref(false)
 const partnerButton = ref<HTMLButtonElement | null>(null)
 const router = useRouter()
+const playback = shallowRef<ReaderPlayback | null>(null)
+provide(readerPlaybackKey, playback)
+const listenRequest = shallowRef<symbol | null>(null)
+const listenLabel = computed(() => listenRequest.value ? 'Cancel listening' : playback.value?.label.value ?? 'Listen')
+const listenDisabled = computed(() => !listenRequest.value && (todayOpening.value ||
+  (router.currentRoute.value.name === 'read' && !playback.value?.available.value)))
+const advancedRoute = computed(() => !['read', 'journal'].includes(String(router.currentRoute.value.name)))
+const todayStatus = ref('')
+const todayOpening = ref(false)
+let todayGeneration = 0
+watch([() => auth.user?.id, () => settings.simpleMode, router.currentRoute, () => readingPlan.enabled], () => {
+  todayGeneration += 1
+  todayStatus.value = ''
+  todayOpening.value = false
+}, { flush: 'sync' })
+
+watch([
+  () => auth.user?.id, () => settings.simpleMode,
+  () => reader.moduleName, () => reader.book, () => reader.chapter
+], () => {
+  listenRequest.value = null
+}, { flush: 'sync' })
+watch(router.currentRoute, (route, previous) => {
+  if (!listenRequest.value) return
+  if (route.name === 'read') {
+    if (previous.name !== 'read') return
+    // The bare Read URL is replaced once the visible passage finishes loading.
+    const target = readPassage(route)
+    const loaded = reader.loadedPassage
+    if (!readPassage(previous) && target && target.moduleName === loaded?.module &&
+      target.book === loaded.book && target.chapter === loaded.chapter) return
+  }
+  listenRequest.value = null
+}, { flush: 'sync' })
+watch([listenRequest, router.currentRoute, () => playback.value?.available.value], ([request, route, available]) => {
+  if (!request || route.name !== 'read' || !available) return
+  listenRequest.value = null
+  playback.value?.toggle()
+}, { flush: 'post' })
+
+async function listen() {
+  if (listenRequest.value) {
+    listenRequest.value = null
+    return
+  }
+  if (router.currentRoute.value.name === 'read') {
+    playback.value?.toggle()
+    return
+  }
+  const request = Symbol()
+  listenRequest.value = request
+  try {
+    await router.push({ name: 'read' })
+  } finally {
+    if (listenRequest.value === request && router.currentRoute.value.name !== 'read') listenRequest.value = null
+  }
+}
+
+async function openToday() {
+  if (todayOpening.value || !settings.simpleMode) return
+  todayStatus.value = ''
+  if (!readingPlan.loaded) {
+    todayStatus.value = readingPlan.loadError ? 'The reading plan could not be loaded. Use the retry button below.' : 'The reading plan is still loading.'
+    return
+  }
+  const reading = readingPlan.enabled ? readingPlan.firstUnreadToday : null
+  if (!reading) {
+    todayStatus.value = 'No reading plan is set. Turn on Bible in a year in Settings.'
+    return
+  }
+  if (!reader.moduleName) {
+    todayStatus.value = 'Choose a Bible translation before opening today’s reading.'
+    return
+  }
+  listenRequest.value = null
+  playback.value?.stop()
+  const token = ++todayGeneration
+  const route = router.currentRoute.value
+  const current = () => token === todayGeneration && router.currentRoute.value === route
+  todayOpening.value = true
+  try {
+    const result = await reader.openRoute({
+      moduleName: reader.moduleName, ...reading, verseStart: null, verseEnd: null
+    }, current)
+    if (token !== todayGeneration) return
+    if (result.ok) {
+      if (router.currentRoute.value.name !== 'read') await router.push({ name: 'read' })
+    } else if (current()) {
+      todayStatus.value = `Could not open ${bookName(reading.book)} ${reading.chapter} in this translation. Choose a different translation and try again.`
+    }
+  } finally {
+    if (token === todayGeneration) todayOpening.value = false
+  }
+}
 const { initialize: initializeReader, routeError } = useReaderRouting(personalReady)
 const personalError = ref<string | null>(null)
 const reducedMotion = useReducedMotion()
@@ -66,7 +164,9 @@ const optionalFeatures = reactive([
 ].map((feature): { label: string; load: () => Promise<void>; loaded?: () => boolean } => feature)
   .map((feature) => ({ ...feature, loading: false, error: null as string | null })))
 type OptionalFeature = typeof optionalFeatures[number]
-const degradedFeatures = computed(() => optionalFeatures.filter((feature) => feature.error !== null))
+const degradedFeatures = computed(() => optionalFeatures.filter((feature) =>
+  feature.error !== null && (!settings.simpleMode || advancedRoute.value ||
+    ['Notes', 'Highlights', 'Reading plan', 'Read aloud'].includes(feature.label))))
 
 // Settings can retry notes or highlights directly; drop the stale failure once the data arrives.
 watch(
@@ -79,8 +179,8 @@ watch(
 )
 
 // A pending or failed restore is not a disabled plan. Redirect only after a successful restore.
-watch([() => ui.screen, () => readingPlan.enabled, () => readingPlan.loaded, personalReady], ([screen, enabled, loaded, ready]) => {
-  if (ready && loaded && screen === 'plan' && !enabled) void router.replace({ name: 'read' })
+watch([() => ui.screen, () => readingPlan.enabled, () => readingPlan.loaded, personalReady, () => settings.simpleMode], ([screen, enabled, loaded, ready, simple]) => {
+  if (ready && loaded && screen === 'plan' && !enabled && !simple) void router.replace({ name: 'read' })
 })
 
 // Apply the palette on :root so the whole document — including Teleported overlays
@@ -104,7 +204,7 @@ watchEffect(() => {
 })
 
 function onKey(e: KeyboardEvent) {
-  if (personalReady.value && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+  if (personalReady.value && !settings.simpleMode && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     ui.go('search')
   }
@@ -125,6 +225,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   personalLoadGeneration += 1
+  todayGeneration += 1
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('online', onOnline)
   window.removeEventListener('pagehide', flushNoteDrafts)
@@ -276,10 +377,55 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
   <div
     v-else
     class="app-root"
+    :class="{ 'simple-mode': settings.simpleMode }"
   >
-    <RailNav />
+    <RailNav
+      :listen-label="listenLabel"
+      :listen-disabled="listenDisabled"
+      @listen="listen"
+    />
     <div class="app-workspace">
-      <header class="global-toolbar">
+      <header
+        v-if="settings.simpleMode"
+        class="global-toolbar simple-toolbar"
+      >
+        <button
+          v-if="advancedRoute"
+          type="button"
+          @click="ui.go('read')"
+        >
+          Back to Read
+        </button>
+        <button
+          type="button"
+          :disabled="todayOpening"
+          @click="openToday"
+        >
+          Today's reading
+        </button>
+        <button
+          type="button"
+          :aria-current="ui.screen === 'settings' ? 'page' : undefined"
+          @click="ui.go('settings')"
+        >
+          <SettingsIcon
+            :size="20"
+            aria-hidden="true"
+          />
+          Settings
+        </button>
+        <p
+          v-if="todayOpening || todayStatus"
+          class="today-status"
+          role="status"
+        >
+          {{ todayOpening ? 'Opening today’s reading…' : todayStatus }}
+        </p>
+      </header>
+      <header
+        v-else
+        class="global-toolbar"
+      >
         <button
           ref="partnerButton"
           type="button"
@@ -338,7 +484,10 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
             </KeepAlive>
           </RouterView>
         </main>
-        <StudyPartnerDrawer :return-focus="partnerButton" />
+        <StudyPartnerDrawer
+          v-if="!settings.simpleMode"
+          :return-focus="partnerButton"
+        />
       </div>
     </div>
   </div>
@@ -364,6 +513,11 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
 .app-content { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .global-toolbar { display: flex; justify-content: flex-end; flex-shrink: 0; padding: 4px 12px; border-bottom: 1px solid var(--line); }
 .global-toolbar button { min-height: 44px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--ink); cursor: pointer; font: inherit; font-size: 13px; }
+.simple-toolbar { justify-content: flex-start; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.simple-toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; font-size: 16px; font-weight: 600; }
+.simple-toolbar button[aria-current="page"] { border-color: var(--accent); text-decoration: underline; }
+.today-status { flex-basis: 100%; margin: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.simple-mode .feature-error button { min-height: 44px; min-width: 44px; }
 .global-toolbar button.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .feature-errors {
   flex-shrink: 0;

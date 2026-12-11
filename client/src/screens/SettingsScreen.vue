@@ -41,6 +41,7 @@ import {
   type TtsTier
 } from '../services/api'
 import Toggle from '../components/ui/Toggle.vue'
+import SimpleModeSwitch from '../components/ui/SimpleModeSwitch.vue'
 import ReaderFontPicker from '../components/ui/ReaderFontPicker.vue'
 import { readerFontFamily } from '../readerFonts'
 import DiscoveryCombobox from '../components/ui/DiscoveryCombobox.vue'
@@ -869,11 +870,29 @@ async function cancelSemanticIndex(): Promise<void> {
 </script>
 
 <template>
-  <div class="scroll">
+  <div
+    class="scroll"
+    :class="{ 'simple-settings': settings.simpleMode }"
+  >
     <div class="wrap">
       <h1 class="serif">
         Settings
       </h1>
+
+      <div class="card">
+        <div class="row">
+          <div class="row-text">
+            <SimpleModeSwitch
+              :model-value="settings.simpleMode"
+              @update:model-value="settings.setSimpleMode"
+            />
+            <p class="simple-description">
+              Keep navigation to Read, Listen and Notes, with larger controls and one-tap Today's reading.
+              Turn off Simple mode to show all study tools again.
+            </p>
+          </div>
+        </div>
+      </div>
 
       <AccountSettings />
 
@@ -2799,4 +2818,14 @@ h1 {
     max-width: none;
   }
 }
+
+.simple-description { font-size: 15px; line-height: 1.5; margin: 8px 0 0; color: var(--muted); }
+.simple-settings :deep(button), .simple-settings :deep(select), .simple-settings :deep(input) {
+  min-height: 44px;
+  min-width: 44px;
+}
+.simple-settings .swatches { flex-wrap: wrap; max-width: 100%; }
+.simple-settings :deep(.toggle) { width: 50px; border-radius: 22px; }
+.simple-settings :deep(.toggle .knob) { top: 12px; width: 20px; height: 20px; }
+.simple-settings :deep(.toggle.on .knob) { left: 27px; }
 </style>

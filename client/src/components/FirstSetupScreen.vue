@@ -9,6 +9,7 @@ import { useSettings, type SetupPreferences } from '../stores/settings'
 import { TEXT_SCALE_MAX, TEXT_SCALE_MIN, TEXT_SCALE_STEP } from '../theme'
 import FirstSignInLayout from './FirstSignInLayout.vue'
 import ReaderFontPicker from './ui/ReaderFontPicker.vue'
+import SimpleModeSwitch from './ui/SimpleModeSwitch.vue'
 import { readerFontFamily } from '../readerFonts'
 
 const TITLES = ['Which Bible translation?', 'Text size and font', 'Which read-aloud voice?']
@@ -21,6 +22,11 @@ const step = ref(1)
 const busy = ref(false)
 const error = ref('')
 const translation = ref('')
+const chosenSimpleMode = ref<boolean | null>(null)
+const simpleMode = computed({
+  get: () => chosenSimpleMode.value ?? settings.simpleMode,
+  set: (value: boolean) => { chosenSimpleMode.value = value }
+})
 const chosenScale = ref<number | null>(null)
 const chosenSpacing = ref<boolean | null>(null)
 const chosenFont = ref<ReaderFont | null | undefined>(undefined)
@@ -87,6 +93,7 @@ async function next(skip = false) {
   if (skip) voice.value = ''
   sample.stop()
   const choices: SetupPreferences = {}
+  if (chosenSimpleMode.value !== null) choices.simpleMode = chosenSimpleMode.value
   if (translation.value) choices.defaultModuleName = translation.value
   if (chosenScale.value !== null) choices.textScale = chosenScale.value
   if (chosenSpacing.value !== null) choices.extraSpacing = chosenSpacing.value
@@ -111,6 +118,8 @@ async function next(skip = false) {
   >
     <form @submit.prevent="next()">
       <template v-if="step === 1">
+        <SimpleModeSwitch v-model="simpleMode" />
+        <p>Keep just Read, Listen and Notes in navigation. You can change this anytime in Settings.</p>
         <p>Choose the Bible you want to read.</p>
         <p
           v-if="library.loading"

@@ -60,6 +60,25 @@ afterEach(() => {
 })
 
 describe('account reader sync', () => {
+  it('persists simple mode per member and never carries it to another account', async () => {
+    const { settings } = await login('first')
+    expect(settings.simpleMode).toBe(false)
+    settings.setSimpleMode(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ simpleMode: true })
+    }))
+    await login('second')
+    expect(settings.simpleMode).toBe(false)
+    settings.setSimpleMode(false)
+    settings.activateUser(null)
+    expect(settings.simpleMode).toBe(false)
+    await login('first')
+    expect(settings.simpleMode).toBe(true)
+    await login('second')
+    expect(settings.simpleMode).toBe(false)
+  })
+
   it('restores cream and soft blue from separate member caches when accounts switch', async () => {
     const { settings } = await login('first')
     settings.setTheme('cream')

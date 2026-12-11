@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
 import { useLibrary } from '../stores/library'
 import { useUi } from '../stores/ui'
@@ -17,6 +17,7 @@ import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
+import { readerPlaybackKey, type ReaderPlayback } from '../composables/readerPlayback'
 import { useReducedMotion } from '../composables/useReducedMotion'
 import { useScheduledReading } from '../composables/useScheduledReading'
 import { isLineBreak, segLead } from '../utils/text'
@@ -264,6 +265,25 @@ const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start aud
     : listeningComplete.value ? (listeningChapterComplete.value ? 'Replay chapter' : 'Replay read-aloud')
       : audioPaused.value ? 'Resume read-aloud' : 'Pause read-aloud')
 
+// The simple navigation drives the same controller as the standard Listen bar.
+const playback = inject(readerPlaybackKey, null)
+const simplePlayback: ReaderPlayback = {
+  label: computed(() => !listening.value ? 'Listen'
+    : needsAudioGesture.value ? 'Start audio'
+      : listeningError.value ? 'Retry audio'
+        : listeningComplete.value ? 'Replay'
+          : audioPaused.value ? 'Resume' : 'Pause'),
+  available: computed(() => hasTTS.value && !!reader.loadedPassage?.verses.length && !scheduledReading.value),
+  toggle: () => { if (simplePlayback.available.value) togglePlay() },
+  stop: stopListening
+}
+if (playback) {
+  playback.value = simplePlayback
+  onBeforeUnmount(() => {
+    if (playback.value === simplePlayback) playback.value = null
+  })
+}
+
 // The verse being read aloud outranks both the highlight and the selection tint; everything
 // else is the shared selection presentation (usePassageMenu).
 function verseBg(n: number): string {
@@ -373,6 +393,7 @@ async function selectionWordStudy(keys: string[]) {
 // reads as plain prose and the reveal follows the brought-forward passage; it falls back to the
 // whole chapter once the selection clears, so an open word-study card is never a dead end.
 function wordsTappableIn(n: number): boolean {
+  if (settings.simpleMode) return false
   if (settings.showStrongs) return true
   if (!wordStudyOn.value) return false
   const vs = reader.selectedVerses
@@ -478,7 +499,7 @@ function closeCommentary() {
 
 // Selection opens connections without moving keyboard focus away from the verse.
 watch(() => reader.selectedVerses.join(','), (selection) => {
-  if (selection) {
+  if (selection && !settings.simpleMode) {
     connectionsOpen.value = true
     toolsOpen.value = true
   }
@@ -670,6 +691,7 @@ function menuNote() {
   <div
     v-if="reader.ready && reader.installedBibles.length === 0"
     class="empty-screen"
+    :class="{ 'simple-empty': settings.simpleMode }"
   >
     <div class="empty-card">
       <div class="empty-mark" />
@@ -690,7 +712,7 @@ function menuNote() {
   <div
     v-else
     class="read"
-    :class="{ 'ink-theme': settings.theme === 'ink' }"
+    :class="{ 'ink-theme': settings.theme === 'ink', 'simple-read': settings.simpleMode }"
     @keydown.esc="onReadEscape"
   >
     <!-- top bar -->
@@ -725,6 +747,7 @@ function menuNote() {
                   :key="b.code"
                   class="book-item hover-soft"
                   :class="{ active: (draftBook ?? reader.book) === b.code }"
+                  :aria-pressed="(draftBook ?? reader.book) === b.code"
                   @click="draftBook = b.code"
                 >
                   {{ b.name }}
@@ -737,6 +760,7 @@ function menuNote() {
                 :key="n"
                 class="chapter-cell"
                 :class="{ active: (draftBook ?? reader.book) === reader.book && n === reader.chapter }"
+                :aria-current="(draftBook ?? reader.book) === reader.book && n === reader.chapter ? 'true' : undefined"
                 @click="pickChapter(n)"
               >
                 {{ n }}
@@ -789,7 +813,10 @@ function menuNote() {
               class="trans-tag"
             >{{ moduleFullName(m) }}</span>
           </button>
-          <div class="trans-foot">
+          <div
+            v-if="!settings.simpleMode"
+            class="trans-foot"
+          >
             <button
               class="link"
               @click="transOpen = false; ui.go('study')"
@@ -802,6 +829,7 @@ function menuNote() {
 
       <div class="spacer" />
       <button
+        v-if="!settings.simpleMode"
         class="ghost hover-ink"
         @click="ui.go('study')"
       >
@@ -820,7 +848,7 @@ function menuNote() {
           aria-controls="reader-text-size"
           @click="toggleTextSize"
         >
-          Aa
+          {{ settings.simpleMode ? 'Text size' : 'Aa' }}
         </button>
         <div
           v-if="textSizeOpen"
@@ -836,7 +864,7 @@ function menuNote() {
             aria-label="Decrease scripture text size"
             @click="settings.bumpTextScale(-0.05)"
           >
-            –
+            {{ settings.simpleMode ? 'Smaller' : '–' }}
           </button>
           <span aria-live="polite">{{ settings.textScalePct }}</span>
           <button
@@ -845,11 +873,21 @@ function menuNote() {
             aria-label="Increase scripture text size"
             @click="settings.bumpTextScale(0.05)"
           >
-            +
+            {{ settings.simpleMode ? 'Larger' : '+' }}
           </button>
         </div>
       </div>
       <button
+        v-if="settings.simpleMode"
+        type="button"
+        class="simple-add-note"
+        :disabled="!reader.loadedPassage?.verses.length"
+        @click="menuNote"
+      >
+        Add note
+      </button>
+      <button
+        v-if="!settings.simpleMode"
         ref="toolsToggleEl"
         class="tools-toggle hover-line"
         aria-controls="passage-tools"
@@ -859,6 +897,7 @@ function menuNote() {
         Tools
       </button>
       <button
+        v-if="!settings.simpleMode"
         class="listen"
         :class="{ disabled: !hasTTS }"
         :disabled="!hasTTS || !!scheduledReading || !reader.loadedPassage?.verses.length"
@@ -869,6 +908,14 @@ function menuNote() {
         Listen
       </button>
     </div>
+
+    <p
+      v-if="settings.simpleMode && !hasTTS"
+      class="simple-audio-notice"
+      role="status"
+    >
+      Read aloud is unavailable. Choose a voice in Settings.
+    </p>
 
     <!-- body -->
     <div
@@ -1030,11 +1077,12 @@ function menuNote() {
                     data-selection-ignore
                     :aria-label="`Show ${notesOnVerse(v.n).length} notes on verse ${v.n}`"
                     @click.stop="revealNotes(v.n)"
-                  >✎</button>{{ ' ' }}</span>
+                  >{{ settings.simpleMode ? 'Notes' : '✎' }}</button>{{ ' ' }}</span>
                 <InlineNote
                   v-for="note in expandedAt(v.n)"
                   :key="note.id"
                   :note="note"
+                  :simple="settings.simpleMode"
                 />
                 <div
                   v-for="note in deletedAt(v.n)"
@@ -1070,6 +1118,15 @@ function menuNote() {
               </div>
             </div>
           </template>
+          <button
+            v-if="settings.simpleMode && plan.enabled && reader.loadedPassage"
+            type="button"
+            class="simple-mark-read"
+            :aria-pressed="plan.isChapterRead(reader.loadedPassage.book, reader.loadedPassage.chapter)"
+            @click="plan.toggleChapter(reader.loadedPassage.book, reader.loadedPassage.chapter)"
+          >
+            {{ plan.isChapterRead(reader.loadedPassage.book, reader.loadedPassage.chapter) ? 'Chapter read ✓ (mark unread)' : 'Mark chapter read' }}
+          </button>
           <nav
             v-if="reader.book"
             class="chapter-nav chapter-nav-bottom"
@@ -1099,7 +1156,7 @@ function menuNote() {
         </div>
 
         <div
-          v-if="toolsOpen"
+          v-if="toolsOpen && !settings.simpleMode"
           class="tools-backdrop"
           aria-hidden="true"
           @click="closeTools"
@@ -1107,6 +1164,7 @@ function menuNote() {
 
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Handle Escape bubbling from passage-tool controls. -->
         <aside
+          v-if="!settings.simpleMode"
           id="passage-tools"
           ref="toolsEl"
           class="rail-side"
@@ -1341,6 +1399,7 @@ function menuNote() {
       ref="textActions"
       :word-study="{ key: strongsKey, entry: strongsEntry, error: strongsError, loading: strongsLoading }"
       :root="selectionRoot"
+      :simple="settings.simpleMode"
       :avoid="toolsOpen ? toolsEl : null"
       @clear-word-study="clearWordStudy"
       @open="dismiss"
@@ -1350,6 +1409,7 @@ function menuNote() {
     <PassageActions
       v-if="menuOpen"
       :ref-label="selectionLabel"
+      :simple="settings.simpleMode"
       :highlight-available="highlightActionAvailable"
       :highlight-label="highlightActionLabel"
       :pos="menuPos"
@@ -1370,6 +1430,7 @@ function menuNote() {
       class="listenbar"
     >
       <button
+        v-if="!settings.simpleMode"
         class="seek"
         type="button"
         :disabled="!canPlayPrevious"
@@ -1380,6 +1441,7 @@ function menuNote() {
         ←
       </button>
       <button
+        v-if="!settings.simpleMode"
         class="play"
         :class="{ recovery: needsAudioGesture || listeningError || (preparingAudio && !audioPaused && reducedMotion) }"
         :aria-busy="preparingAudio && !audioPaused"
@@ -1406,6 +1468,7 @@ function menuNote() {
         </template>
       </button>
       <button
+        v-if="!settings.simpleMode"
         class="seek"
         type="button"
         :disabled="!canPlayNext"
@@ -2600,5 +2663,50 @@ h1 {
     grid-template-columns: repeat(3, minmax(44px, 1fr));
     padding: 8px;
   }
+}
+
+/* The standard reader is unchanged. In Simple mode keep only reading controls,
+   give them room to wrap, and let the same passage remain visible during audio. */
+.simple-add-note, .simple-mark-read {
+  min-height: 44px; min-width: 44px; padding: 8px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); color: var(--ink); font: 600 16px var(--font-ui); cursor: pointer;
+}
+.simple-add-note:disabled { opacity: .6; cursor: default; }
+.simple-mark-read { display: block; margin: 12px 0; }
+.simple-read .topbar { height: auto; min-height: 64px; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.simple-read .chip, .simple-read .chapter-step, .simple-read .book-item,
+.simple-read .chapter-cell, .simple-read .trans-item { min-height: 44px; min-width: 44px; font-size: 16px; }
+.simple-read .chapter-cell[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: -4px; font-weight: bold; }
+.simple-read .text-size-control { flex: 0 0 auto; width: auto; }
+.simple-read .text-size-button { width: auto; min-width: 44px; padding: 0 8px; font: 600 16px var(--font-ui); }
+.simple-read .chip-label { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+.simple-read .chip-code { display: none; }
+.simple-read .chip-full-name { display: block; }
+.simple-read .text-size-popover { width: 246px; }
+.simple-read .text-size-step { font-size: 15px; padding: 6px; }
+.simple-read :deep(.note-composer button), .simple-read :deep(.inline-note button),
+.simple-read :deep(.inline-note a), .simple-read .inline-undo button,
+.simple-read :deep(.note-composer input), .simple-read :deep(.inline-note input),
+.simple-empty .empty-btn { min-height: 44px; min-width: 44px; }
+.simple-read :deep(.inline-note a) { display: inline-flex; align-items: center; }
+.simple-read .chapter-step-label { white-space: normal; overflow: visible; }
+.simple-read .chapter-grid { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+.simple-read .verse-note-marker { width: auto; height: auto; padding: 0 4px; }
+.simple-read .listenbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.simple-read .listen-meta { flex: 1; }
+.simple-read .listen-track { flex: 1 0 100%; order: 1; }
+.simple-read .listen-close { min-height: 44px; min-width: 44px; font-size: 16px; }
+.simple-audio-notice { margin: 0; padding: 8px 12px; font-size: 15px; }
+@media (max-width: 768px) {
+  .simple-read .topbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .simple-read .topbar > .pick:first-child, .simple-read .trans-pick,
+  .simple-read .text-size-control { grid-column: auto; width: 100%; max-width: none; }
+  .simple-read .text-size-control { grid-column: auto; }
+  .simple-read .text-size-button { width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+  .simple-read .panel { top: auto; bottom: calc(80px + env(safe-area-inset-bottom)); max-height: 60dvh; }
+  .simple-read .book-cols { height: 52dvh; }
+  .simple-read .text-size-popover { left: 0; transform: none; }
+  .simple-read .chapter-step { padding: 8px; }
+  .simple-read .listen-title { white-space: normal; }
 }
 </style>

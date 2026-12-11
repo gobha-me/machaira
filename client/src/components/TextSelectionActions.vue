@@ -10,6 +10,7 @@ import StrongsCard from './StrongsCard.vue'
 
 const props = defineProps<{
   root: HTMLElement | null
+  simple?: boolean
   avoid?: HTMLElement | null
   wordStudy?: { key: string | null; entry: StrongsPayload | null; error: string | null; loading: boolean }
 }>()
@@ -162,6 +163,7 @@ onUnmounted(() => {
       v-if="chosen"
       ref="toolbar"
       class="text-selection-actions"
+      :class="{ simple }"
       role="group"
       aria-label="Selected text actions"
       :style="placement ? {
@@ -171,12 +173,14 @@ onUnmounted(() => {
     >
       <div class="actions">
         <button
+          v-if="!simple"
           type="button"
           @click="related"
         >
           Find related
         </button>
         <button
+          v-if="!simple"
           type="button"
           :aria-expanded="studying"
           @click="chosen.words.length === 1 ? study([chosen.words[0]!.key]) : studying = !studying"
@@ -191,7 +195,7 @@ onUnmounted(() => {
         </button>
       </div>
       <button
-        v-if="studying"
+        v-if="studying && !simple"
         type="button"
         class="close-study"
         aria-label="Close word study"
@@ -199,7 +203,7 @@ onUnmounted(() => {
       >
         Close
       </button>
-      <template v-if="studying">
+      <template v-if="studying && !simple">
         <p
           v-if="wordStudy?.key"
           class="lookup-key"
@@ -278,6 +282,7 @@ button {
   font: inherit;
   font-size: 12px;
 }
+.simple button { min-width: 44px; font-size: 16px; }
 button:hover { background: var(--paper); }
 .lookup-result { padding: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .lookup-key { font-weight: 600; }
