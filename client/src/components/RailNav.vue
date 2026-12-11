@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { useSettings } from '../stores/settings'
 import {
   BookOpen, NotebookTabs, Search as SearchIcon, PenLine, Menu,
-  Settings as SettingsIcon, Library as LibraryIcon, Map as MapIcon, CalendarCheck
+  Settings as SettingsIcon, Library as LibraryIcon, Map as MapIcon, CalendarCheck, Headphones, Pause, Play
 } from '@lucide/vue'
 import { useUi, SCREENS } from '../stores/ui'
 import { useReadingPlan } from '../stores/readingPlan'
 import type { ScreenId } from '../stores/ui'
 import ModalDialog from './ui/ModalDialog.vue'
 
+const props = defineProps<{ listenLabel?: string; listenDisabled?: boolean }>()
+const emit = defineEmits<{ listen: [] }>()
+const settings = useSettings()
+const route = useRoute()
 const ui = useUi()
+const listenLabel = computed(() => props.listenLabel ?? 'Listen')
+const listenIcon = computed(() => listenLabel.value === 'Pause' ? Pause
+  : listenLabel.value === 'Listen' ? Headphones : Play)
 const plan = useReadingPlan()
 
 // The Plan tab is opt-in — it only appears once the reading plan is turned on.
@@ -43,6 +52,7 @@ function chooseMore(id: ScreenId) {
   ui.go(id)
   closeMore()
 }
+watch(() => settings.simpleMode, (simple) => { if (simple) closeMore() })
 function resize() {
   if (!phone.matches) closeMore()
 }
@@ -56,77 +66,118 @@ onUnmounted(() => phone.removeEventListener('change', resize))
     class="rail"
     aria-label="Main navigation"
   >
-    <div class="brand">
-      <div class="brand-mark" />
-      <div class="brand-name serif">
-        Sword
-      </div>
-    </div>
-    <div class="rail-items">
+    <div
+      v-if="settings.simpleMode"
+      class="simple-nav"
+    >
       <button
-        v-for="s in visibleScreens"
-        :key="s.id"
-        class="rail-btn hover-soft"
-        :aria-current="ui.screen === s.id ? 'page' : undefined"
-        @click="ui.go(s.id)"
-      >
-        <span
-          class="rail-dot"
-          :style="{ background: ui.screen === s.id ? 'var(--accent)' : 'transparent' }"
-        />
-        <span
-          class="rail-label"
-          :style="{
-            color: ui.screen === s.id ? 'var(--accent)' : 'var(--muted)',
-            fontWeight: ui.screen === s.id ? 700 : 500
-          }"
-        >{{ s.label }}</span>
-      </button>
-    </div>
-    <div class="rail-foot">
-      ⌘K<br>search
-    </div>
-    <div class="tab-bar">
-      <button
-        v-for="tab in phoneTabs"
-        :key="tab.id"
         type="button"
-        class="tab"
-        :class="{ active: ui.screen === tab.id }"
-        :aria-current="ui.screen === tab.id ? 'page' : undefined"
-        @click="ui.go(tab.id)"
+        :aria-current="route.name === 'read' ? 'page' : undefined"
+        @click="ui.go('read')"
+      >
+        <BookOpen
+          :size="24"
+          aria-hidden="true"
+        />
+        Read
+      </button>
+      <button
+        type="button"
+        :disabled="listenDisabled"
+        @click="emit('listen')"
       >
         <component
-          :is="tab.icon"
+          :is="listenIcon"
           :size="24"
-          :stroke-width="1.75"
           aria-hidden="true"
-          focusable="false"
         />
-        <span class="tab-label">{{ tab.label }}</span>
+        {{ listenLabel }}
       </button>
       <button
-        ref="moreButton"
         type="button"
-        class="tab"
-        :class="{ active: moreActive }"
-        :aria-current="moreActive ? 'page' : undefined"
-        aria-haspopup="dialog"
-        :aria-expanded="moreOpen"
-        @click="openMore"
+        :aria-current="ui.screen === 'journal' ? 'page' : undefined"
+        @click="ui.go('journal')"
       >
-        <Menu
+        <PenLine
           :size="24"
-          :stroke-width="1.75"
           aria-hidden="true"
-          focusable="false"
         />
-        <span class="tab-label">More</span>
+        Notes
       </button>
     </div>
+    <template v-else>
+      <div class="brand">
+        <div class="brand-mark" />
+        <div class="brand-name serif">
+          Sword
+        </div>
+      </div>
+      <div class="rail-items">
+        <button
+          v-for="s in visibleScreens"
+          :key="s.id"
+          class="rail-btn hover-soft"
+          :aria-current="ui.screen === s.id ? 'page' : undefined"
+          @click="ui.go(s.id)"
+        >
+          <span
+            class="rail-dot"
+            :style="{ background: ui.screen === s.id ? 'var(--accent)' : 'transparent' }"
+          />
+          <span
+            class="rail-label"
+            :style="{
+              color: ui.screen === s.id ? 'var(--accent)' : 'var(--muted)',
+              fontWeight: ui.screen === s.id ? 700 : 500
+            }"
+          >{{ s.label }}</span>
+        </button>
+      </div>
+      <div class="rail-foot">
+        ⌘K<br>search
+      </div>
+      <div class="tab-bar">
+        <button
+          v-for="tab in phoneTabs"
+          :key="tab.id"
+          type="button"
+          class="tab"
+          :class="{ active: ui.screen === tab.id }"
+          :aria-current="ui.screen === tab.id ? 'page' : undefined"
+          @click="ui.go(tab.id)"
+        >
+          <component
+            :is="tab.icon"
+            :size="24"
+            :stroke-width="1.75"
+            aria-hidden="true"
+            focusable="false"
+          />
+          <span class="tab-label">{{ tab.label }}</span>
+        </button>
+        <button
+          ref="moreButton"
+          type="button"
+          class="tab"
+          :class="{ active: moreActive }"
+          :aria-current="moreActive ? 'page' : undefined"
+          aria-haspopup="dialog"
+          :aria-expanded="moreOpen"
+          @click="openMore"
+        >
+          <Menu
+            :size="24"
+            :stroke-width="1.75"
+            aria-hidden="true"
+            focusable="false"
+          />
+          <span class="tab-label">More</span>
+        </button>
+      </div>
+    </template>
   </nav>
   <ModalDialog
-    v-if="moreOpen"
+    v-if="moreOpen && !settings.simpleMode"
     labelledby="more-title"
     placement="above-phone-bar"
     @close="closeMore"
@@ -174,6 +225,15 @@ onUnmounted(() => phone.removeEventListener('change', resize))
   align-items: center;
   padding: 22px 0 18px;
 }
+.simple-nav { display: flex; flex-direction: column; width: 100%; gap: 6px; padding: 0 4px; }
+.simple-nav button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  min-height: 64px; min-width: 44px; width: 100%; padding: 6px 2px;
+  border: 2px solid transparent; border-radius: 8px; background: none; color: var(--ink);
+  font: 600 16px/1.2 var(--font-ui); cursor: pointer; overflow-wrap: anywhere;
+}
+.simple-nav button[aria-current="page"] { border-color: var(--accent); background: var(--soft); }
+.simple-nav button:disabled { opacity: .6; cursor: default; }
 .brand {
   display: flex;
   flex-direction: column;
@@ -292,6 +352,8 @@ onUnmounted(() => phone.removeEventListener('change', resize))
     border-right: 0;
     background: var(--paper);
   }
+  .rail:has(.simple-nav) { height: auto; min-height: calc(64px + env(safe-area-inset-bottom)); }
+  .simple-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 3px; }
   .brand,
   .rail-items,
   .rail-foot {
