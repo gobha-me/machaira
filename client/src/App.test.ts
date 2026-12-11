@@ -441,6 +441,48 @@ describe('first sign-in', () => {
     expect(completeSetup).toHaveBeenCalledOnce()
   })
 
+  it('uses the explicitly chosen browser default for the verse after going back from voice setup', async () => {
+    vi.mocked(api.authStatus).mockResolvedValue({
+      state: 'authenticated', user: { ...forced, mustChangePassword: false }
+    })
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: { browserVoiceURI: voiceURI }, updated_at: 1 })
+    const savePreferences = vi.spyOn(api, 'savePreferences').mockImplementation(async (value) => value)
+    const completeSetup = vi.spyOn(api, 'completeSetup').mockResolvedValue(undefined)
+    class Utterance {
+      voice: SpeechSynthesisVoice | null = null
+      constructor(readonly text: string) {}
+    }
+    const voices = [{ voiceURI, name: 'English Voice', lang: 'en-US', default: false, localService: true }]
+    const speak = vi.fn<(utterance: Utterance) => void>()
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', { paused: false, getVoices: () => voices, cancel: vi.fn(), speak })
+
+    const app = await startApp('/settings')
+    document.body.append(app.element)
+    await clickButton(app, 'Next')
+    // Happy DOM misvalidates decimal range steps, so submit the form directly.
+    await app.get('form').trigger('submit')
+    await flushPromises()
+    const voicePicker = control<HTMLSelectElement>(app, 'Read-aloud voice')
+    await voicePicker.setValue(voiceURI)
+    await voicePicker.setValue('')
+    await clickButton(app, 'Try it')
+    expect(speak).toHaveBeenLastCalledWith(expect.objectContaining({ text: READER_FONT_SAMPLE, voice: null }))
+
+    await clickButton(app, 'Back')
+    expectStep(app, 2)
+    await clickButton(app, 'Hear this verse')
+    expect(speak).toHaveBeenCalledTimes(2)
+    expect(speak).toHaveBeenLastCalledWith(expect.objectContaining({ text: READER_FONT_SAMPLE, voice: null }))
+    expect(savePreferences).not.toHaveBeenCalled()
+
+    await app.get('form').trigger('submit')
+    await flushPromises()
+    await clickButton(app, 'Finish and read')
+    expect(savePreferences).toHaveBeenCalledWith({ preferences: { browserVoiceURI: null }, updated_at: expect.any(Number) })
+    expect(completeSetup).toHaveBeenCalledOnce()
+  })
+
   it('skips all three steps without saving any preference, even after editing each step', async () => {
     vi.mocked(api.authStatus).mockResolvedValue({
       state: 'authenticated', user: { ...forced, mustChangePassword: false }

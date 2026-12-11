@@ -23,8 +23,16 @@ const translation = ref('')
 const chosenScale = ref<number | null>(null)
 const chosenSpacing = ref<boolean | null>(null)
 const chosenFont = ref<ReaderFont | null | undefined>(undefined)
-const voice = ref('')
+const chosenVoice = ref<string>()
 const voices = ref<SpeechSynthesisVoice[]>([])
+const browserVoice = computed(() => (chosenVoice.value ?? settings.browserVoiceURI) || null)
+const voice = computed({
+  get: () => {
+    const uri = browserVoice.value
+    return uri && voices.value.some((item) => item.voiceURI === uri) ? uri : ''
+  },
+  set: (value: string) => { chosenVoice.value = value }
+})
 const textScale = computed({
   get: () => chosenScale.value ?? settings.textScale,
   set: (value: number) => { chosenScale.value = value }
@@ -45,7 +53,7 @@ const sample = createReadAloudController({
   verses: () => [{ n: 1, text: READER_FONT_SAMPLE }],
   startVerse: () => 1,
   config: () => ({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }),
-  browserVoice: () => voice.value || null
+  browserVoice: () => browserVoice.value
 })
 const { active, completed, error: sampleError, supported } = sample
 
@@ -83,14 +91,14 @@ async function next(skip = false) {
     step.value += 1
     return
   }
-  if (skip) voice.value = ''
+  if (skip) chosenVoice.value = undefined
   sample.stop()
   const choices: SetupPreferences = {}
   if (translation.value) choices.defaultModuleName = translation.value
   if (chosenScale.value !== null) choices.textScale = chosenScale.value
   if (chosenSpacing.value !== null) choices.extraSpacing = chosenSpacing.value
   if (chosenFont.value !== undefined) choices.readerFont = chosenFont.value
-  if (voice.value) choices.browserVoiceURI = voice.value
+  if (chosenVoice.value !== undefined) choices.browserVoiceURI = chosenVoice.value || null
 
   busy.value = true
   try {
@@ -181,7 +189,7 @@ async function next(skip = false) {
           :text-scale="textScale"
           :line-height="settings.lineHeight"
           :extra-spacing="extraSpacing"
-          :browser-voice="voice || settings.browserVoiceURI || null"
+          :browser-voice="browserVoice"
         />
       </template>
 
