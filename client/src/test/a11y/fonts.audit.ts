@@ -2,6 +2,7 @@
 // and Instrument Sans v4 (UI), including a fallback-detection self-test.
 import { test, expect, type Page } from '@playwright/test'
 import { mockApp } from './fixtures/app'
+import { READER_FONT_SAMPLE } from '../../readerFonts'
 
 const origin = 'http://127.0.0.1:4178'
 const preload = '/fonts/newsreader-v26-latin-normal.woff2'
@@ -169,12 +170,12 @@ test('member font choice loads real faces in Reader, Settings and teleported con
     await renderedFamily(prose, 'Newsreader')
     for (const [id, label] of [['atkinson', 'Atkinson Hyperlegible'], ['opendyslexic', 'OpenDyslexic'], ['lexend', 'Lexend']] as const) {
       await settings()
-      const option = page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: label, exact: true })
+      const option = page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: `${label} ${READER_FONT_SAMPLE}`, exact: true })
       await option.click()
       await expect(option).toHaveAttribute('aria-pressed', 'true')
       await expect(page.locator('html')).toHaveAttribute('data-reader-font', id)
       await expect.poll(() => saved.get('font-a')?.preferences.readerFont).toBe(id)
-      await renderedFamily('.font-sample', label)
+      await renderedFamily('[aria-pressed="true"] .font-sample', label)
       expect(await page.locator('#tts-local-model').evaluate(element => getComputedStyle(element).fontFamily)).toContain(label)
       await info.attach(`settings-${id}`, { body: await page.screenshot(), contentType: 'image/png' })
       await loadReader(page)
@@ -194,13 +195,13 @@ test('member font choice loads real faces in Reader, Settings and teleported con
     await signIn('font-b')
     await renderedFamily(prose, 'Newsreader')
     await settings()
-    await page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: 'OpenDyslexic' }).click()
+    await page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: `OpenDyslexic ${READER_FONT_SAMPLE}`, exact: true }).click()
     await expect.poll(() => saved.get('font-b')?.preferences.readerFont).toBe('opendyslexic')
     await page.getByRole('button', { name: 'Sign out' }).click()
     await signIn('font-a')
     await renderedFamily(prose, 'Lexend')
     await settings()
-    await page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: 'Default', exact: true }).click()
+    await page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: `Default ${READER_FONT_SAMPLE}`, exact: true }).click()
     await expect.poll(() => saved.get('font-a')?.preferences.readerFont).toBeNull()
     await loadReader(page)
     await renderedFamily(prose, 'Newsreader')

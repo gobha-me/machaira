@@ -13,7 +13,10 @@ watch(() => props.title, focusHeading, { flush: 'post' })
 
 <template>
   <main class="first-sign-in">
-    <section class="first-sign-in-card">
+    <section
+      class="first-sign-in-card"
+      :class="{ 'font-comparison-step': step === 2 }"
+    >
       <p
         v-if="step"
         id="first-sign-in-step"
@@ -50,6 +53,9 @@ watch(() => props.title, focusHeading, { flush: 'post' })
   border-radius: 14px;
   background: var(--card);
   line-height: 1.5;
+}
+@media (min-width: 640px) {
+  .font-comparison-step { width: min(100%, 640px); }
 }
 h1 {
   margin: 0 0 12px;

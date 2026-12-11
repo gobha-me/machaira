@@ -18,6 +18,7 @@ import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
+import { READER_FONT_SAMPLE } from '../readerFonts'
 
 vi.mock('../services/db', () => ({
   exportAll: vi.fn(),
@@ -181,13 +182,102 @@ it('offers the four font options and previews the selected face without forcing 
     const options = getByRole(wrapper.element, 'group', { name: 'Reader font' })
     const user = userEvent.setup()
     for (const [label, value] of [['Atkinson Hyperlegible', 'atkinson'], ['OpenDyslexic', 'opendyslexic'], ['Lexend', 'lexend'], ['Default', null]] as const) {
-      const button = getByRole(options, 'button', { name: label })
+      const button = getByRole(options, 'button', { name: `${label} ${READER_FONT_SAMPLE}` })
       await user.click(button)
       expect(settings.readerFont ?? null).toBe(value)
       expect(button.getAttribute('aria-pressed')).toBe('true')
-      expect(wrapper.get<HTMLElement>('.font-sample').element.style.fontFamily).toContain(value ? label : 'Newsreader')
+      expect(wrapper.get<HTMLElement>('[aria-pressed="true"] .font-sample').element.style.fontFamily).toContain(value ? label : 'Newsreader')
     }
   } finally { wrapper.unmount(); vi.restoreAllMocks() }
+})
+
+describe('reading font comparison', () => {
+  const verse = 'Your word is a lamp to my feet, and a light for my path.'
+  const chosen = { voiceURI: 'member-voice', name: 'Member voice', lang: 'en-US', localService: true, default: false }
+  class Utterance {
+    voice: SpeechSynthesisVoice | null = null
+    onstart: (() => void) | null = null
+    onend: (() => void) | null = null
+    constructor(readonly text: string) {}
+  }
+
+  it('shows all four faces on the same verse and applies the tapped sample immediately', async () => {
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    const pinia = createPinia()
+    const settings = useSettings(pinia)
+    settings.textScale = 1.3
+    settings.extraSpacing = true
+    const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    try {
+      const group = getByRole(wrapper.element, 'group', { name: 'Reader font' })
+      const cards = getAllByRole(group, 'button')
+      expect(cards).toHaveLength(4)
+      for (const [name, family, value] of [
+        ['Default', 'Newsreader', null],
+        ['Atkinson Hyperlegible', 'Atkinson Hyperlegible', 'atkinson'],
+        ['OpenDyslexic', 'OpenDyslexic', 'opendyslexic'],
+        ['Lexend', 'Lexend', 'lexend']
+      ] as const) {
+        const card = getByRole(group, 'button', { name: `${name} ${verse}` })
+        const sample = card.querySelector<HTMLElement>('.font-sample')!
+        expect(sample?.textContent?.trim()).toBe(verse)
+        expect(sample.style.fontFamily).toContain(family)
+        expect(sample.style.fontSize).toBe('26px')
+        expect(sample.style.letterSpacing).toBe('0.03em')
+        expect(sample.style.wordSpacing).toBe('0.12em')
+        await userEvent.setup().click(sample)
+        expect(settings.readerFont ?? null).toBe(value)
+        expect(cards.filter(button => button.getAttribute('aria-pressed') === 'true')).toEqual([card])
+        expect(card.textContent).toContain('Selected')
+        expect(card.textContent).toContain('✓')
+        expect(cards.filter(button => button.textContent?.includes('Selected'))).toEqual([card])
+      }
+    } finally { wrapper.unmount(); vi.restoreAllMocks() }
+  })
+
+  it.each([
+    { preference: chosen.voiceURI, expected: chosen },
+    { preference: null, expected: null },
+    { preference: 'unavailable', expected: null }
+  ])('speaks the comparison verse with $preference, or the browser default', async ({ preference, expected }) => {
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    const utterances: Utterance[] = []
+    const cancel = vi.fn()
+    vi.stubGlobal('speechSynthesis', {
+      paused: false, cancel, getVoices: () => [chosen],
+      speak(utterance: Utterance) {
+        utterances.push(utterance)
+        utterance.onstart?.()
+      }
+    })
+    const remote = vi.spyOn(api, 'ttsSpeech')
+    const pinia = createPinia()
+    useSettings(pinia).browserVoiceURI = preference
+    // No chosen voice must use the browser default even with another site provider first.
+    useTtsProvider(pinia).config = {
+      order: ['local', 'browser'], remoteAudioCacheSize: 4, cloud: null,
+      local: { provider: 'openai-compatible', baseUrl: 'http://tts.example/v1', model: 'kokoro', voice: 'af_heart', hasApiKey: false }
+    }
+    const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    try {
+      const hear = getByRole(wrapper.element, 'button', { name: 'Hear this verse' })
+      expect(hear.tagName).toBe('BUTTON')
+      await userEvent.setup().click(hear)
+      await flushPromises()
+      expect(utterances.map(({ text, voice }) => ({ text, voice }))).toEqual([{ text: verse, voice: expected }])
+      expect(remote).not.toHaveBeenCalled()
+      await userEvent.setup().click(getByRole(wrapper.element, 'button', { name: 'Stop sample' }))
+      expect(cancel).toHaveBeenCalled()
+      expect(getByRole(wrapper.element, 'button', { name: 'Hear this verse' })).toBe(hear)
+      await userEvent.setup().click(hear)
+      await flushPromises()
+      utterances.at(-1)!.onend?.()
+      await flushPromises()
+      expect(getByRole(wrapper.element, 'button', { name: 'Hear this verse' })).toBe(hear)
+      expect(utterances).toHaveLength(2)
+    } finally { wrapper.unmount(); vi.unstubAllGlobals(); vi.restoreAllMocks() }
+  })
 })
 
 describe('Settings theme controls', () => {

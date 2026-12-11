@@ -9,10 +9,9 @@ import { useSettings, type SetupPreferences } from '../stores/settings'
 import { TEXT_SCALE_MAX, TEXT_SCALE_MIN, TEXT_SCALE_STEP } from '../theme'
 import FirstSignInLayout from './FirstSignInLayout.vue'
 import ReaderFontPicker from './ui/ReaderFontPicker.vue'
-import { readerFontFamily } from '../readerFonts'
+import { READER_FONT_SAMPLE } from '../readerFonts'
 
 const TITLES = ['Which Bible translation?', 'Text size and font', 'Which read-aloud voice?']
-const SAMPLE = 'Your word is a lamp to my feet, and a light for my path.'
 const auth = useAuth()
 const library = useLibrary()
 const reader = useReader()
@@ -43,7 +42,7 @@ const defaultTranslation = computed(() =>
   reader.installedBibles.find((bible) => bible.name === reader.effectiveDefaultModule)?.label
 )
 const sample = createReadAloudController({
-  verses: () => [{ n: 1, text: SAMPLE }],
+  verses: () => [{ n: 1, text: READER_FONT_SAMPLE }],
   startVerse: () => 1,
   config: () => ({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }),
   browserVoice: () => voice.value || null
@@ -177,22 +176,13 @@ async function next(skip = false) {
             Extra spacing between letters and words
           </label>
         </div>
-        <figure>
-          <blockquote
-            class="serif"
-            :style="{
-              fontSize: `${20 * textScale}px`,
-              fontFamily: readerFontFamily(font),
-              lineHeight: settings.lineHeight,
-              letterSpacing: extraSpacing ? '0.03em' : undefined,
-              wordSpacing: extraSpacing ? '0.12em' : undefined
-            }"
-          >
-            {{ SAMPLE }}
-          </blockquote>
-          <figcaption>Psalm 119:105</figcaption>
-        </figure>
-        <ReaderFontPicker v-model="font" />
+        <ReaderFontPicker
+          v-model="font"
+          :text-scale="textScale"
+          :line-height="settings.lineHeight"
+          :extra-spacing="extraSpacing"
+          :browser-voice="voice || settings.browserVoiceURI || null"
+        />
       </template>
 
       <template v-else>
@@ -293,15 +283,6 @@ label { font-weight: 600; }
   gap: 12px;
 }
 .spacing-choice input { margin: 0; }
-figure {
-  margin: 0;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow-wrap: anywhere;
-}
-blockquote { margin: 0; }
-figcaption { margin-top: 4px; color: var(--muted); }
 .other-actions {
   display: flex;
   flex-wrap: wrap;
