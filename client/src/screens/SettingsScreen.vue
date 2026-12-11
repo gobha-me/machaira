@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { localProviderEndpoint } from '@machaira/scripture'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences } from '@machaira/scripture'
+import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences, type ReadingMode } from '@machaira/scripture'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
 import { useReader } from '../stores/reader'
@@ -1089,6 +1089,26 @@ async function cancelSemanticIndex(): Promise<void> {
               :value="width"
             >
               {{ width }} px
+            </option>
+          </select>
+        </div>
+        <div class="row bordered reading-select-row">
+          <label
+            class="row-title"
+            for="reader-reading-mode"
+          >Reading mode</label>
+          <div class="spacer" />
+          <select
+            id="reader-reading-mode"
+            class="setting-select"
+            :value="settings.effectiveReadingMode"
+            @change="settings.setReadingMode(($event.target as HTMLSelectElement).value as ReadingMode)"
+          >
+            <option value="scroll">
+              Scroll
+            </option>
+            <option value="pages">
+              Pages
             </option>
           </select>
         </div>
@@ -2695,6 +2715,9 @@ h1 {
   min-width: 0;
   max-width: 260px;
   text-overflow: ellipsis;
+}
+#reader-reading-mode {
+  min-height: 44px;
 }
 .provider-input {
   width: 220px;
