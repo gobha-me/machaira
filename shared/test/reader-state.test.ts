@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  dyslexiaPresetValues,
   parsePreferences,
   parseReadingCursor,
   parseUserPreferences,
@@ -84,6 +85,12 @@ describe('account-synced reader contracts', () => {
         assert.equal(parsePreferences({ theme: 'paper', [key]: value }), null, key)
       }
     }
+  })
+
+  it('round-trips E-ink while retaining an accent for other themes and preserves E-ink in the dyslexia preset', () => {
+    const value = { preferences: { theme: 'eink', accent: '#3B5280' }, updated_at: 42 }
+    assert.deepEqual(parseUserPreferences(value), value)
+    assert.equal(dyslexiaPresetValues('eink').theme, 'eink')
   })
 
   it('validates themes and complete six-digit accent colors', () => {

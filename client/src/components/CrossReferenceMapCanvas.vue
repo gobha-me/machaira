@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch 
 import type { CrossReferenceMapPayload, CrossReferenceMapEdge, CrossReferenceMapNode } from '@machaira/scripture'
 import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
 
-const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean }>(), { canOpen: true })
+const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean; monochrome?: boolean }>(), { canOpen: true })
 const emit = defineEmits<{ preview: [edge: CrossReferenceMapEdge | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
 const viewport = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -29,7 +29,7 @@ const axis = computed(() => {
     left: (16 + index * step) * view.value.scale + view.value.x,
     width: step * view.value.scale,
     top: (size.value.height - 40) * view.value.scale + view.value.y,
-    color: mapArcColor(index, props.payload.nodes.length)
+    color: props.monochrome ? '#000000' : mapArcColor(index, props.payload.nodes.length)
   })).filter((item) => item.width > 0 && item.left + item.width > 0 && item.left < size.value.width && item.top >= 0 && item.top < size.value.height)
 })
 const labels = computed(() => new Map(props.payload.nodes.map((node) => [node.id, node.label])))
@@ -73,16 +73,24 @@ function draw() {
     ? hitMapArc(arcs, (point.x - view.value.x) / view.value.scale, (point.y - view.value.y) / view.value.scale, 6 / view.value.scale) : null
   emit('preview', selected.value?.edge ?? null)
   const positions = new Map(props.payload.nodes.map((node, index) => [node.id, index]))
+  if (props.monochrome && props.similarity) ctx.setLineDash([6 / view.value.scale, 4 / view.value.scale])
   const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
   const stroke = (arc: MapArc, highlight = false) => {
     const weight = mapArcWeight(arc.edge.count, maximumCount)
     ctx.beginPath()
     ctx.moveTo(arc.x1, arc.y)
     ctx.quadraticCurveTo((arc.x1 + arc.x2) / 2, arc.y - arc.rise * 2, arc.x2, arc.y)
-    ctx.strokeStyle = mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance)
-    ctx.globalAlpha = highlight ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
     // Preserve legible strokes as geometry zooms; link counts still determine their relative weight.
-    ctx.lineWidth = (highlight ? Math.max(2.5, weight.width) : weight.width) / view.value.scale
+    if (props.monochrome) {
+      ctx.strokeStyle = '#000000'
+      ctx.globalAlpha = 1
+      const width = Math.max(1.5, weight.width)
+      ctx.lineWidth = (highlight ? width + 1.25 : width) / view.value.scale
+    } else {
+      ctx.strokeStyle = mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance)
+      ctx.globalAlpha = highlight ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
+      ctx.lineWidth = (highlight ? Math.max(2.5, weight.width) : weight.width) / view.value.scale
+    }
     ctx.stroke()
   }
   // Draw the strongest connections last so faint pairs cannot obscure them.
@@ -185,6 +193,7 @@ function panWithKeyboard(event: KeyboardEvent) {
 }
 function reset() { releaseGesture(); view.value = initialMapViewport(); clearHover(); schedule() }
 watch(() => [props.payload, props.distances, props.similarity, props.maximum], reset)
+watch(() => props.monochrome, schedule)
 onMounted(() => {
   observer = new ResizeObserver(schedule)
   observer.observe(canvas.value!)

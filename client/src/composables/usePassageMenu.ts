@@ -1,5 +1,6 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
+import { useSettings } from '../stores/settings'
 import { crossReferencesForVerses } from '../utils/crossReferences'
 import { hasNativeTextSelection } from '../utils/textSelection'
 import {
@@ -8,6 +9,8 @@ import {
   touchSelectionAction,
   type NativeTouchSuppression
 } from '../utils/longPress'
+
+const underlineStyles = ['solid', 'dashed', 'double', 'dotted'] as const
 
 interface UsePassageMenuOptions {
   // A tagged-word lookup never changes the verse selection.
@@ -18,6 +21,20 @@ interface UsePassageMenuOptions {
 // The reader store owns the selection.
 export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   const reader = useReader()
+  const settings = useSettings()
+  const monochrome = computed(() => settings.theme === 'eink')
+  const highlightPresentations = computed(() => {
+    const colors = [...new Set(Object.values(reader.highlights))].sort()
+    return new Map(colors.map((color, index) => [color, {
+      underline: underlineStyles[index % underlineStyles.length],
+      label: colors.length > 1 ? '[' + (index + 1) + ']' : null
+    }]))
+  })
+
+  function highlightPresentation(n: number) {
+    const color = monochrome.value ? reader.highlightColor(n) : null
+    return color ? highlightPresentations.value.get(color) : undefined
+  }
 
   const menuPos = ref({ x: 0, y: 0 })
   // Starts dismissed: the selection lives in the shared store, so a screen can mount with one
@@ -57,6 +74,7 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
 
   // A highlight wins over the selection tint.
   function verseBg(n: number): string {
+    if (monochrome.value) return 'transparent'
     const hl = reader.highlightColor(n)
     if (hl) return hl
     if (reader.selectedVerses.includes(n)) return 'color-mix(in oklab, var(--accent) 12%, transparent)'
@@ -227,6 +245,8 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     selectionLabel,
     highlightActionAvailable,
     highlightActionLabel,
+    highlightPresentation,
+    monochrome,
     selectionCrossReferences,
     crossReferencesAvailable,
     crossReferencesReason,
