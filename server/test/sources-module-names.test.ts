@@ -18,7 +18,7 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   export const getGeneralBookEntries = mock.fn(async () => [])
   export const listRepositories = unexpected
   export const listAvailableModules = unexpected
-  export const listInstalledModules = unexpected
+  export const listInstalledModules = mock.fn(unexpected)
   export const uninstallModule = unexpected
   export const listCatalog = unexpected
   export const refreshRepoConfig = unexpected
@@ -27,12 +27,13 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   export const SWORD_DATA_DIR = ''
 `)}`
 
-describe('SWORD module name validation (issue #311)', () => {
+describe('SWORD source routes', () => {
   let app: FastifyInstance
   let address: URL
   let ensureRepoConfig: Mock<() => Promise<void>>
   let installModule: Mock<(repository: string, name: string, progress: (value: number) => void) => Promise<void>>
   let getGeneralBookEntries: Mock<(name: string, limit: number) => Promise<unknown[]>>
+  let listInstalledModules: Mock<() => Promise<unknown[]>>
 
   before(async () => {
     register(`data:text/javascript,${encodeURIComponent(`
@@ -47,19 +48,25 @@ describe('SWORD module name validation (issue #311)', () => {
       ensureRepoConfig: typeof ensureRepoConfig
       installModule: typeof installModule
       getGeneralBookEntries: typeof getGeneralBookEntries
+      listInstalledModules: typeof listInstalledModules
     }
-    ;({ ensureRepoConfig, installModule, getGeneralBookEntries } = sword)
+    ;({ ensureRepoConfig, installModule, getGeneralBookEntries, listInstalledModules } = sword)
     const { registerSources } = await import('../src/routes/sources.js')
     app = Fastify({ logger: false })
     // Route-isolated validation tests supply the same account metadata and
     // visibility service as buildApp, without opening a native SWORD home.
     const db = openDatabase(':memory:')
     db.prepare(`INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
-      VALUES ('fixture', 'Fixture', 'fixture', 'hash', 'member', 1)`).run()
+      VALUES ('fixture', 'Fixture', 'fixture', 'hash', 'member', 1),
+        ('other', 'Other', 'other', 'hash', 'member', 1)`).run()
     app.decorate('translationVisibility', new TranslationVisibilityService(db))
     app.decorateRequest('authUser', null)
     app.addHook('onRequest', async request => {
-      request.authUser = { id: 'fixture', username: 'Fixture', role: 'member', mustChangePassword: false, setupCompleted: true }
+      const other = request.headers['x-test-member'] === 'other'
+      request.authUser = {
+        id: other ? 'other' : 'fixture', username: other ? 'Other' : 'Fixture',
+        role: 'member', mustChangePassword: false, setupCompleted: true
+      }
     })
     app.addHook('onClose', async () => { db.close() })
     await registerSources(app)
@@ -120,6 +127,35 @@ describe('SWORD module name validation (issue #311)', () => {
       assert.deepEqual(getGeneralBookEntries.mock.calls.map(call => call.arguments), [[name, 17]])
     })
   }
+
+  it('restores a hidden translation only for the member who reinstalls it', async (t) => {
+    listInstalledModules.mock.mockImplementation(async () => [{ name: 'WEB', installed: true, kind: 'scripture' }])
+    t.after(() => listInstalledModules.mock.restore())
+    const installed = async (member: string) => {
+      const response = await app.inject({ url: '/api/sources/installed', headers: { 'x-test-member': member } })
+      assert.equal(response.statusCode, 200)
+      const translation = response.json<{ modules: { name: string; visible: boolean }[] }>().modules
+        .find(row => row.name === 'WEB')
+      assert.ok(translation)
+      return translation
+    }
+
+    for (const member of ['fixture', 'other']) {
+      const hidden = await app.inject({
+        method: 'PUT', url: '/api/sources/WEB/visibility',
+        headers: { 'x-test-member': member }, payload: { visible: false }
+      })
+      assert.equal(hidden.statusCode, 200)
+      assert.equal((await installed(member)).visible, false)
+    }
+    const otherBefore = await installed('other')
+
+    const reinstalled = await install('WEB')
+    assert.equal(reinstalled.statusCode, 200)
+    assert.equal(reinstalled.body, 'event: done\ndata: {"module":"WEB"}\n\n')
+    assert.equal((await installed('fixture')).visible, true)
+    assert.deepEqual(await installed('other'), otherBefore)
+  })
 
   it('retains the required-field message for whitespace-only module or repository', async () => {
     for (const response of [await install('  \t '), await install('WEB', '  ')]) {
