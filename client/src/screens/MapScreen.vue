@@ -242,7 +242,7 @@ async function open(reference: string) {
             :maximum="maximum"
             :theme="settings.theme"
             :can-open="canOpen && !navigating"
-            @preview="hoverDetail = $event ? describe($event.edge, !book, $event.distance) : ''"
+            @preview="hoverDetail = $event ? describe($event.edge, !book, similarity ? $event.distance : null) : ''"
             @open="open($event.sample.target)"
             @select="selectNode"
           >
