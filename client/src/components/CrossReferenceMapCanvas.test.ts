@@ -19,7 +19,7 @@ const payload: CrossReferenceMapPayload = {
 let wrapper: VueWrapper
 let frames: Map<number, FrameRequestCallback>
 let nextFrame: number
-const context = { scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), stroke: vi.fn() }
+const context = { scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), stroke: vi.fn(), setLineDash: vi.fn() }
 const disconnect = vi.fn()
 async function draw() {
   const pending = [...frames.values()]
@@ -55,6 +55,23 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   document.body.innerHTML = ''
+})
+
+describe('map stroke patterns', () => {
+  it.each([
+    ['turning similarity off', { similarity: false }],
+    ['leaving E-ink', { monochrome: false }]
+  ] as const)('resets a dashed stroke when %s', async (_action, nextProps) => {
+    await render()
+    await wrapper.setProps({ monochrome: true, similarity: true, distances: [0.2] })
+    await draw()
+    expect(context.setLineDash).toHaveBeenLastCalledWith([6, 4])
+
+    context.setLineDash.mockClear()
+    await wrapper.setProps(nextProps)
+    await draw()
+    expect(context.setLineDash).toHaveBeenLastCalledWith([])
+  })
 })
 
 describe('map pointer interactions and recovery', () => {

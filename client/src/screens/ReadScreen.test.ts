@@ -1370,6 +1370,26 @@ describe('read-aloud listening bar', () => {
     expect(audios[0]!.play).toHaveBeenCalledTimes(3) // unlock and two verses
   })
 
+  it('uses no background tint for the spoken, highlighted or selected verse in E-ink', async () => {
+    await configureLocalAudio()
+    vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    const settings = useSettings()
+    const reader = useReader()
+    reader.highlights = { 'KJV/John/1/1': '#ffcc00' }
+    await wrapper.get('.verse[data-verse="2"] .vnum').trigger('click')
+    await wrapper.get('button.listen').trigger('click')
+    await flushPromises()
+
+    const backgrounds = observeVerseBackgrounds()
+    const spoken = wrapper.get('.verse[data-verse="2"]')
+    expect(spoken.classes()).toEqual(expect.arrayContaining(['is-selected', 'is-reading']))
+    settings.theme = 'eink'
+    await flushPromises()
+    expect(backgrounds(0)).toBe('transparent')
+    expect(backgrounds(1)).toBe('transparent')
+    expect(spoken.get('.reading-badge').text()).toBe('Reading')
+  })
+
   it('keeps selection, saved highlight, and read-aloud markers on the same verse', async () => {
     await configureLocalAudio()
     vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
