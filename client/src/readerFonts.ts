@@ -1,5 +1,7 @@
 import type { ReaderFont } from '@machaira/scripture'
 
+export const READER_FONT_SAMPLE = 'Your word is a lamp to my feet, and a light for my path.'
+
 export const READER_FONTS: readonly { value: ReaderFont | null; label: string }[] = [
   { value: null, label: 'Default' },
   { value: 'atkinson', label: 'Atkinson Hyperlegible' },

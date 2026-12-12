@@ -42,7 +42,6 @@ import {
 } from '../services/api'
 import Toggle from '../components/ui/Toggle.vue'
 import ReaderFontPicker from '../components/ui/ReaderFontPicker.vue'
-import { readerFontFamily } from '../readerFonts'
 import DiscoveryCombobox from '../components/ui/DiscoveryCombobox.vue'
 import ProviderSecretInput from '../components/ui/ProviderSecretInput.vue'
 import type { DiscoveryChoice } from '../components/ui/discoveryChoices'
@@ -1038,14 +1037,12 @@ async function cancelSemanticIndex(): Promise<void> {
             <div class="row-sub">
               Applies to scripture and the app interface
             </div>
-            <p
-              class="font-sample"
-              :style="{ fontFamily: readerFontFamily(settings.readerFont ?? null), fontSize: `${20 * settings.textScale}px`, lineHeight: settings.lineHeight, letterSpacing: settings.extraSpacing ? '0.03em' : undefined, wordSpacing: settings.extraSpacing ? '0.12em' : undefined }"
-            >
-              Your word is a lamp to my feet, and a light for my path.
-            </p>
             <ReaderFontPicker
               :model-value="settings.readerFont ?? null"
+              :text-scale="settings.textScale"
+              :line-height="settings.lineHeight"
+              :extra-spacing="settings.extraSpacing"
+              :browser-voice="settings.browserVoiceURI ?? null"
               @update:model-value="settings.setReaderFont"
             />
           </div>
@@ -2530,14 +2527,7 @@ h1 {
 }
 #semantic-search { overflow-wrap: anywhere; }
 .font-choice-row .row-text { width: 100%; }
-.font-sample {
-  margin: 12px 0;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
+.font-choice-row .row-sub { margin-bottom: 12px; }
 .provider-group-heading {
   margin: 36px 0 8px;
   font-size: 24px;
