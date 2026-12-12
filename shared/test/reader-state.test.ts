@@ -224,3 +224,13 @@ it('validates complete dyslexia preset snapshots and hides them from legacy clie
     { theme: 'ink', extraSpacing: true, lineHeight: 2 }
   ]) assert.equal(parsePreferences({ dyslexiaPresetSnapshot: bad }), null)
 })
+
+it('round-trips reading modes and leaves the preference absent in older snapshots', () => {
+  assert.deepEqual(parsePreferences({ theme: 'paper' }), { theme: 'paper' })
+  for (const readingMode of ['scroll', 'pages']) {
+    assert.deepEqual(parsePreferences({ readingMode }), { readingMode })
+  }
+  for (const readingMode of [null, false, 'paged', 'Pages']) {
+    assert.equal(parsePreferences({ readingMode }), null)
+  }
+})

@@ -142,7 +142,7 @@ export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn
     } else if (key === 'PUT /api/me/preferences') {
       const input = request.postDataJSON() as UserPreferences
       if (input.updated_at > savedPreferences.updated_at) {
-        // The real reader-state API preserves omitted typography/voice keys.
+        // The real reader-state API preserves omitted display/voice keys.
         // Returning only the sent patch would incorrectly reset the active font
         // whenever a user toggles an unrelated preference like the partner drawer.
         const preserved = Object.fromEntries([...READER_TYPOGRAPHY_FIELDS, 'browserVoiceURI' as const]

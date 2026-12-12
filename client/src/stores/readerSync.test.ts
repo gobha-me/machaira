@@ -600,6 +600,41 @@ describe('account reader sync', () => {
     expect(JSON.parse(localStorage.getItem(prefsKey('reader'))!).preferences).not.toHaveProperty('pendingTypography')
   })
 
+  it('restores a queued reading mode after reload and omits it after acknowledgment', async () => {
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: { readingMode: 'scroll' }, updated_at: 50 })
+    const first = await login('reader')
+    expect(first.settings.effectiveReadingMode).toBe('scroll')
+
+    first.settings.setReadingMode('pages')
+    expect(first.settings.effectiveReadingMode).toBe('pages')
+    const cached = JSON.parse(localStorage.getItem(prefsKey('reader'))!)
+    expect(cached.preferences).toMatchObject({
+      readingMode: 'pages', pendingTypography: { readingMode: 51 }
+    })
+    expect(api.savePreferences).not.toHaveBeenCalled()
+
+    first.settings.activateUser(null)
+    setActivePinia(createPinia())
+    const { settings } = await login('reader')
+    expect(settings.effectiveReadingMode).toBe('pages')
+    await vi.advanceTimersByTimeAsync(1000)
+    const save = vi.mocked(api.savePreferences)
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      preferences: expect.objectContaining({ readingMode: 'pages' }), updated_at: cached.updated_at
+    }))
+    expect(JSON.parse(localStorage.getItem(prefsKey('reader'))!).preferences).not.toHaveProperty('pendingTypography')
+
+    save.mockImplementationOnce(async value => ({
+      ...value, preferences: { ...value.preferences, readingMode: 'scroll' }
+    }))
+    settings.setTheme('cream')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1][0].preferences).toHaveProperty('theme', 'cream')
+    expect(save.mock.calls[1][0].preferences).not.toHaveProperty('readingMode')
+    expect(settings.effectiveReadingMode).toBe('scroll')
+  })
+
   it('keeps a rejected typography save queued for retry on restore', async () => {
     vi.mocked(api.preferences).mockResolvedValue({ preferences: { maxLineWidth: 620 }, updated_at: 50 })
     const { settings } = await login('reader')
