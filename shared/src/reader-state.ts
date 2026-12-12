@@ -8,7 +8,7 @@ export interface ReadingCursor {
 
 export const READER_LINE_HEIGHTS: readonly number[] = [1.5, 1.7, 1.85, 2, 2.2]
 export const READER_LINE_WIDTHS: readonly number[] = [280, 360, 480, 620, 680, 760]
-export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont', 'dyslexiaPresetSnapshot'] as const
+export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont', 'dyslexiaPresetSnapshot', 'readingMode'] as const
 
 export type ReadingMode = 'scroll' | 'pages'
 

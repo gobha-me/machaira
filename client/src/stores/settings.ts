@@ -19,8 +19,7 @@ const KEY = 'sword.settings.v1'
 export type SetupPreferences = Pick<Partial<ReaderPreferences>,
   'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI' | 'readerFont'>
 
-const PATCHED_PREFERENCE_FIELDS = [...READER_TYPOGRAPHY_FIELDS, 'readingMode'] as const
-type PatchedPreferenceField = typeof PATCHED_PREFERENCE_FIELDS[number]
+type PatchedPreferenceField = typeof READER_TYPOGRAPHY_FIELDS[number]
 // This cache key also carries the reading mode, so existing queued edits survive an upgrade.
 type PendingTypography = Partial<Record<PatchedPreferenceField, number>>
 type CachedPreferences = UserPreferences & {
@@ -37,7 +36,7 @@ function parseCachedPreferences(value: unknown): CachedPreferences | null {
   // Keep edit revisions alongside the local snapshot so pending edits survive a reload.
   const stored = (value as CachedPreferences).preferences.pendingTypography
   const pendingTypography: PendingTypography = {}
-  for (const field of PATCHED_PREFERENCE_FIELDS) {
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
     const revision = stored?.[field]
     if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0 &&
         revision <= parsed.updated_at && parsed.preferences[field] !== undefined) {
@@ -50,7 +49,7 @@ function parseCachedPreferences(value: unknown): CachedPreferences | null {
 
 function savePreferences(value: CachedPreferences): Promise<UserPreferences> {
   const { pendingTypography, ...preferences } = value.preferences
-  for (const field of PATCHED_PREFERENCE_FIELDS) {
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
     if (pendingTypography?.[field] === undefined) delete preferences[field]
   }
   return api.savePreferences({ preferences, updated_at: value.updated_at })
@@ -71,7 +70,7 @@ function acknowledgePreferences(
   const { pendingTypography, ...preferences } = current.preferences
   if (!pendingTypography || !submitted.preferences.pendingTypography) return current
   const remaining = { ...pendingTypography }
-  for (const field of PATCHED_PREFERENCE_FIELDS) {
+  for (const field of READER_TYPOGRAPHY_FIELDS) {
     const revision = submitted.preferences.pendingTypography[field]
     if (revision !== undefined && remaining[field] === revision &&
         samePreference(remote.preferences, submitted.preferences, field)) {
@@ -187,7 +186,7 @@ export const useSettings = defineStore('settings', {
       const preferences: CachedPreferences['preferences'] = { ...this.$state }
       if (preferences.browserVoiceURI === null) delete preferences.browserVoiceURI
       // An absent preference in the account snapshot only has a display default.
-      for (const field of PATCHED_PREFERENCE_FIELDS) {
+      for (const field of READER_TYPOGRAPHY_FIELDS) {
         if (!changedPreferences.includes(field) && sync.current?.preferences[field] === undefined) {
           delete preferences[field]
         }
