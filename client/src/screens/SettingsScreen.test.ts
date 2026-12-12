@@ -18,7 +18,6 @@ import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
-import { READER_FONT_SAMPLE } from '../readerFonts'
 
 vi.mock('../services/db', () => ({
   exportAll: vi.fn(),
@@ -182,11 +181,11 @@ it('offers the four font options and previews the selected face without forcing 
     const options = getByRole(wrapper.element, 'group', { name: 'Reader font' })
     const user = userEvent.setup()
     for (const [label, value] of [['Atkinson Hyperlegible', 'atkinson'], ['OpenDyslexic', 'opendyslexic'], ['Lexend', 'lexend'], ['Default', null]] as const) {
-      const button = getByRole(options, 'button', { name: `${label} ${READER_FONT_SAMPLE}` })
+      const button = getByRole(options, 'button', { name: label })
       await user.click(button)
       expect(settings.readerFont ?? null).toBe(value)
       expect(button.getAttribute('aria-pressed')).toBe('true')
-      expect(wrapper.get<HTMLElement>('[aria-pressed="true"] .font-sample').element.style.fontFamily).toContain(value ? label : 'Newsreader')
+      expect(wrapper.get<HTMLElement>('[aria-pressed="true"] ~ .font-sample').element.style.fontFamily).toContain(value ? label : 'Newsreader')
     }
   } finally { wrapper.unmount(); vi.restoreAllMocks() }
 })
@@ -201,7 +200,7 @@ describe('reading font comparison', () => {
     constructor(readonly text: string) {}
   }
 
-  it('shows all four faces on the same verse and applies the tapped sample immediately', async () => {
+  it('shows all four faces on the same verse and applies the selected font immediately', async () => {
     vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
     const pinia = createPinia()
     const settings = useSettings(pinia)
@@ -218,19 +217,20 @@ describe('reading font comparison', () => {
         ['OpenDyslexic', 'OpenDyslexic', 'opendyslexic'],
         ['Lexend', 'Lexend', 'lexend']
       ] as const) {
-        const card = getByRole(group, 'button', { name: `${name} ${verse}` })
-        const sample = card.querySelector<HTMLElement>('.font-sample')!
+        const card = getByRole(group, 'button', { name })
+        const presentation = card.parentElement!
+        const sample = presentation.querySelector<HTMLElement>('.font-sample')!
         expect(sample?.textContent?.trim()).toBe(verse)
         expect(sample.style.fontFamily).toContain(family)
         expect(sample.style.fontSize).toBe('26px')
         expect(sample.style.letterSpacing).toBe('0.03em')
         expect(sample.style.wordSpacing).toBe('0.12em')
-        await userEvent.setup().click(sample)
+        await userEvent.setup().click(card)
         expect(settings.readerFont ?? null).toBe(value)
         expect(cards.filter(button => button.getAttribute('aria-pressed') === 'true')).toEqual([card])
-        expect(card.textContent).toContain('Selected')
-        expect(card.textContent).toContain('✓')
-        expect(cards.filter(button => button.textContent?.includes('Selected'))).toEqual([card])
+        expect(presentation.textContent).toContain('Selected')
+        expect(presentation.textContent).toContain('✓')
+        expect(cards.filter(button => button.parentElement?.textContent?.includes('Selected'))).toEqual([card])
       }
     } finally { wrapper.unmount(); vi.restoreAllMocks() }
   })
