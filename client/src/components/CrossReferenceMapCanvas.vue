@@ -5,7 +5,7 @@ import type { ThemeId } from '../theme'
 import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
 
 const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean; theme?: ThemeId | 'eink' }>(), { canOpen: true, theme: 'paper' })
-const emit = defineEmits<{ preview: [edge: CrossReferenceMapEdge | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
+const emit = defineEmits<{ preview: [arc: MapArc | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
 const viewport = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const tooltip = ref<HTMLDivElement | null>(null)
@@ -72,28 +72,29 @@ function draw() {
   arcs = mapArcs(props.payload, width, height, props.similarity ? { distances: props.distances, maximum: props.maximum } : undefined)
   selected.value = point && !selectedNode.value && !gesture?.dragged
     ? hitMapArc(arcs, (point.x - view.value.x) / view.value.scale, (point.y - view.value.y) / view.value.scale, 6 / view.value.scale) : null
-  emit('preview', selected.value?.edge ?? null)
+  emit('preview', selected.value)
   const positions = new Map(props.payload.nodes.map((node, index) => [node.id, index]))
   const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
   const monochrome = props.theme === 'eink'
-  const inspectScope = !monochrome && (props.similarity || !overview.value)
+  const inspectScope = props.similarity || !overview.value
   const active = document.activeElement
   const focusedId = active instanceof HTMLButtonElement && viewport.value?.contains(active) ? active.dataset.node : undefined
-  const inspectedNode = monochrome ? undefined : selectedNode.value?.id ?? focusedId
+  const inspectedNode = selectedNode.value?.id ?? focusedId
   // Keep source and similarity hues while giving every inspected stroke
   // enough luminance contrast on the light cards and the Ink card.
   const inspectedLightness = props.theme === 'ink' ? 70 : 30
-  const stroke = (arc: MapArc, inspected: boolean, emphasized = false) => {
+  const stroke = (arc: MapArc, inspected: boolean, incident = false) => {
     const weight = mapArcWeight(arc.edge.count, maximumCount)
     ctx.beginPath()
     ctx.moveTo(arc.x1, arc.y)
     ctx.quadraticCurveTo((arc.x1 + arc.x2) / 2, arc.y - arc.rise * 2, arc.x2, arc.y)
-    const lightness = inspected && !monochrome ? inspectedLightness : undefined
-    ctx.strokeStyle = mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance, lightness)
+    const lightness = inspected ? inspectedLightness : undefined
+    ctx.strokeStyle = monochrome ? '#000000' : mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance, lightness)
     ctx.globalAlpha = inspected ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
     // Preserve legible strokes as geometry zooms; link counts still determine their relative weight.
     const strokeWidth = inspected ? Math.max(2.5, weight.width + 0.5) : weight.width
-    ctx.lineWidth = (emphasized ? strokeWidth + 0.75 : strokeWidth) / view.value.scale
+    // Even a low-count hover must stand out over the thickest incident stroke (5.25px).
+    ctx.lineWidth = (arc === selected.value ? 6.25 : incident ? strokeWidth + 0.75 : strokeWidth) / view.value.scale
     ctx.stroke()
   }
   // Draw inspected connections over the density layer, and a hovered arc
@@ -106,7 +107,7 @@ function draw() {
     else stroke(arc, inspectScope)
   }
   for (const arc of incident) stroke(arc, true, true)
-  if (selected.value) stroke(selected.value, true, true)
+  if (selected.value) stroke(selected.value, true)
   void nextTick(placeTooltip)
 }
 function schedule() { if (!frame) frame = requestAnimationFrame(draw) }
@@ -290,7 +291,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
           name="tooltip"
           :edge="selected.edge"
           :overview="overview"
-          :distance="selected.distance"
+          :distance="similarity ? selected.distance : null"
         >
           {{ labels.get(selected.edge.source) }} {{ overview ? '↔' : '→' }} {{ labels.get(selected.edge.target) }} · {{ selected.edge.count.toLocaleString() }} links
         </slot>

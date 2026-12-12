@@ -19,7 +19,7 @@ const payload: CrossReferenceMapPayload = {
 let wrapper: VueWrapper
 let frames: Map<number, FrameRequestCallback>
 let nextFrame: number
-const context = { scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), stroke: vi.fn() }
+const context = { strokeStyle: '', lineWidth: 0, globalAlpha: 1, scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), stroke: vi.fn() }
 const disconnect = vi.fn()
 async function draw() {
   const pending = [...frames.values()]
@@ -58,6 +58,29 @@ afterEach(() => {
 })
 
 describe('map pointer interactions and recovery', () => {
+  it('highlights E-ink axis connections on hover and keyboard focus, then restores density on blur', async () => {
+    await render()
+    await wrapper.setProps({ theme: 'eink' })
+    await draw()
+    const density = { globalAlpha: context.globalAlpha, lineWidth: context.lineWidth }
+    expect(density.globalAlpha).toBeLessThan(0.55)
+    const node = wrapper.get<HTMLButtonElement>('[data-node="Gen"]')
+    await node.trigger('pointermove', { clientX: 230, clientY: 290 })
+    await draw()
+    expect(context).toMatchObject({ strokeStyle: '#000000', globalAlpha: 1 })
+    expect(context.lineWidth).toBeGreaterThan(density.lineWidth)
+    await wrapper.get('.map-viewport').trigger('pointerleave')
+    await draw()
+    expect(context).toMatchObject(density)
+    node.element.focus()
+    await draw()
+    expect(context).toMatchObject({ strokeStyle: '#000000', globalAlpha: 1 })
+    expect(context.lineWidth).toBeGreaterThan(density.lineWidth)
+    node.element.blur()
+    await draw()
+    expect(context).toMatchObject(density)
+  })
+
   it('zooms at the cursor, hit-tests transformed arcs, and resets at scope changes', async () => {
     await render()
     const canvas = wrapper.get('canvas')

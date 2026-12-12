@@ -76,7 +76,8 @@ for (const theme of themes) for (const width of widths) {
       expect(density.every(stroke => stroke.opacity < 0.55)).toBe(true)
       const arc = arcs.find(({ edge }) => [edge.source, edge.target].includes('Rev'))!
 
-      await canvas.hover({ position: { x: (arc.x1 + arc.x2) / 2, y: arc.y - arc.rise } })
+      const hoverArc = () => canvas.hover({ position: { x: (arc.x1 + arc.x2) / 2, y: arc.y - arc.rise } })
+      await hoverArc()
       await expect.poll(async () => (await foreground()).length).toBe(1)
       assertContrast(await foreground())
       expect((await foreground())[0]!.width).toBeGreaterThan(density.find(stroke => stroke.end === arc.x2)!.width)
@@ -85,12 +86,39 @@ for (const theme of themes) for (const width of widths) {
       await revelation.hover()
       await expect.poll(async () => (await foreground()).length).toBe(1)
       assertContrast(await foreground())
+      await page.getByRole('heading', { name: 'The cross-link map' }).hover()
+      await expect.poll(foreground).toHaveLength(0)
+      const viewport = page.getByRole('region', { name: 'Map viewport' })
+      await viewport.focus()
       await page.keyboard.press('Tab')
       const genesis = page.getByRole('button', { name: 'Gen — Explore Genesis' })
+      await expect(genesis).toBeFocused()
+      await expect.poll(foreground).toHaveLength(arcs.length)
+      assertContrast(await foreground())
+      await page.keyboard.press('Shift+Tab')
+      await expect(viewport).toBeFocused()
+      await expect.poll(strokes).toEqual(density)
+
       await genesis.focus()
-      await page.getByRole('heading', { name: 'The cross-link map' }).hover()
       await expect.poll(async () => (await foreground()).length).toBe(arcs.length)
       assertContrast(await foreground())
+
+      await genesis.blur()
+      await expect.poll(strokes).toEqual(density)
+
+      const tooltip = page.getByRole('tooltip')
+      const live = page.locator('.hover-detail[aria-live="polite"]')
+      const similarity = page.getByRole('checkbox', { name: /filter by embedding similarity/i })
+      await similarity.check()
+      await hoverArc()
+      // The two directed Genesis/Revelation scores merge into one overview arc.
+      await expect(tooltip).toContainText('L2 distance 1.00')
+      await expect(live).toHaveText(await tooltip.innerText())
+      await similarity.uncheck()
+      await hoverArc()
+      await expect(tooltip).toContainText('2 links')
+      await expect(tooltip).not.toContainText('L2 distance')
+      await expect(live).toHaveText(await tooltip.innerText())
 
       await genesis.press('Enter')
       await expect(page.getByRole('heading', { name: 'Genesis', exact: true })).toBeVisible()
@@ -102,7 +130,16 @@ for (const theme of themes) for (const width of widths) {
       await expect.poll(async () => Math.max(...(await foreground()).map(stroke => stroke.width)))
         .toBeGreaterThan(Math.max(...bookStrokes.map(stroke => stroke.width)))
 
-      await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
+      const bookArc = mapArcs(mapFixture({ book: 'Gen' }), dimensions.width, dimensions.height)[0]!
+      await canvas.hover({ position: { x: (bookArc.x1 + bookArc.x2) / 2, y: bookArc.y - bookArc.rise } })
+      await expect(chapter).toBeFocused()
+      await expect(tooltip).toContainText('Genesis 1 → Revelation')
+      const highlighted = await foreground()
+      expect(highlighted).toHaveLength(bookStrokes.length)
+      expect(highlighted.at(-1)!.width).toBeGreaterThan(Math.max(...highlighted.slice(0, -1).map(s => s.width)))
+      expect(highlighted.some(s => s.width > bookStrokes[0]!.width && s.width < highlighted.at(-1)!.width)).toBe(true)
+
+      await similarity.check()
       await page.getByRole('slider').fill('1')
       await expect.poll(async () => (await strokes()).length).toBe(2)
       expect(await foreground()).toHaveLength(2)

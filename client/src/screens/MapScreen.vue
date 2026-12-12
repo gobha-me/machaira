@@ -8,6 +8,7 @@ import { useReader } from '../stores/reader'
 import { useSettings } from '../stores/settings'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { passageRoute } from '../router'
+import type { MapArc } from '../utils/crossReferenceMap'
 import { moduleLabel } from '../utils/moduleLabel'
 import CrossReferenceMapCanvas from '../components/CrossReferenceMapCanvas.vue'
 
@@ -27,7 +28,7 @@ watch(installedNames, (names) => {
     ? reader.moduleName : reader.effectiveDefaultModule ?? names[0] ?? ''
 }, { immediate: true, flush: 'sync' })
 const list = ref(false), loading = ref(false), error = ref(''), navigationError = ref(''), navigating = ref(false)
-const hovered = shallowRef<CrossReferenceMapEdge | null>(null)
+const hovered = shallowRef<MapArc | null>(null)
 const page = ref(0), similarity = ref(false), maximum = ref(2), distances = shallowRef<Array<number | null>>([])
 const similarityState = ref(''), similarityLoading = ref(false)
 const scope = computed<CrossReferenceMapScope>(() => ({ ...(book.value ? { book: book.value } : {}), ...(chapter.value ? { chapter: Number(chapter.value) } : {}) }))
@@ -254,7 +255,7 @@ async function open(reference: string) {
             class="hover-detail"
             aria-live="polite"
           >
-            {{ hovered ? describe(hovered, !book) : canOpen ? 'Hover an arc, or hover or focus an axis label, to highlight connections. Tap or click an arc to open its example target in Read.' : 'Hover an arc, or hover or focus an axis label, to highlight connections. Install a Bible to open example passages.' }}
+            {{ hovered ? describe(hovered.edge, !book, similarity ? hovered.distance : null) : canOpen ? 'Hover an arc, or hover or focus an axis label, to highlight connections. Tap or click an arc to open its example target in Read.' : 'Hover an arc, or hover or focus an axis label, to highlight connections. Install a Bible to open example passages.' }}
           </p>
           <div class="legend">
             <span>{{ similarity ? 'More similar' : 'Genesis' }}</span><span
