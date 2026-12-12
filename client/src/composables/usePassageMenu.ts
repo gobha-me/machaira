@@ -50,6 +50,7 @@ function highlightColorName(color: string): string {
 }
 
 interface UsePassageMenuOptions {
+  visibleVerses?: () => readonly { n: number }[]
   // A tagged-word lookup never changes the verse selection.
   onWordTap?: (verse: number, strongs: string[], target: HTMLElement) => void | Promise<void>
 }
@@ -61,7 +62,9 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   const settings = useSettings()
   const monochrome = computed(() => settings.theme === 'eink')
   const highlightPresentations = computed(() => {
-    const colors = [...new Set(Object.values(reader.highlights))].sort()
+    const verses = opts.visibleVerses?.() ?? reader.loadedPassage?.verses ?? []
+    const visibleColors = verses.map(({ n }) => reader.highlightColor(n)).filter(color => color !== null)
+    const colors = [...new Set(visibleColors)].sort()
     return new Map(colors.map((color, index) => [color, {
       underline: underlineStyles[index % underlineStyles.length],
       label: colors.length > 1 ? '[' + (index + 1) + ']' : null,

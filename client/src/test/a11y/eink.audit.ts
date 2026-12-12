@@ -173,6 +173,10 @@ test('E-ink separates saved highlights, selection, read-aloud and map strokes us
         utterance.dispatchEvent(new Event('start'))
         if (utterance.text.includes('In the beginning')) {
           setTimeout(() => utterance.dispatchEvent(new Event('end')), 100)
+        } else if (utterance.text.includes('formless')) {
+          utterance.dispatchEvent(new SpeechSynthesisEvent('boundary', {
+            utterance, name: 'word', charIndex: utterance.text.indexOf('formless'), charLength: 'formless'.length
+          }))
         }
       }
       const stroke = CanvasRenderingContext2D.prototype.stroke
@@ -203,6 +207,17 @@ test('E-ink separates saved highlights, selection, read-aloud and map strokes us
     await expect(second.getByText('Reading', { exact: true })).toBeVisible()
     await expectReadableBadge(second.getByText('Reading', { exact: true }))
     await expect(second).toHaveCSS('border-left', '3px double rgb(0, 0, 0)')
+
+    await expect.poll(() => second.evaluate(verse => {
+      const highlight = CSS.highlights.get('read-aloud-word')
+      const range = highlight && [...highlight][0]
+      if (!range || !verse.contains(range.startContainer)) return null
+      const style = getComputedStyle(range.startContainer.parentElement!, '::highlight(read-aloud-word)')
+      return {
+        word: range.toString(), line: style.textDecorationLine,
+        thickness: style.textDecorationThickness, color: style.textDecorationColor
+      }
+    })).toEqual({ word: 'formless', line: 'underline', thickness: '2px', color: 'rgb(0, 0, 0)' })
 
     await page.goto('/#/map')
     const canvas = page.locator('canvas')

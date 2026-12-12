@@ -173,7 +173,7 @@ const {
   onVersePointerEnd,
   onWordClick,
   dismiss
-} = usePassageMenu({ onWordTap: studyWord })
+} = usePassageMenu({ onWordTap: studyWord, visibleVerses: () => focusedVerses.value })
 
 // Mark the compared passage even when nothing is selected — on a fresh mount, and after a
 // deselect (where the followSelection watch deliberately holds the last comparison), the top bar
@@ -295,7 +295,7 @@ function menuNote() {
           v-for="v in focusedVerses"
           :key="v.n"
           class="cverse"
-          :class="[verseClass(v.n), { 'is-focused': monochrome }]"
+          :class="[verseClass(v.n), { 'is-focused': monochrome && v.n >= focus && v.n <= focusEnd }]"
           :data-verse="v.n"
           :style="{ background: cverseBg(v.n), '--highlight-underline': highlightPresentation(v.n)?.underline }"
           @mousedown="onVerseMouseDown"

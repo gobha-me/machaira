@@ -35,6 +35,7 @@
 }
 
 :root[data-theme="eink"] ::highlight(read-aloud-word) {
+  text-decoration: underline 2px var(--ink);
   background-color: transparent;
   color: var(--ink);
 }

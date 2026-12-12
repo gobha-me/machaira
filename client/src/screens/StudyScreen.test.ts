@@ -112,6 +112,17 @@ describe('passage navigation', () => {
 })
 
 describe('focused Study tools', () => {
+  it('numbers only highlight colours in the visible Study range', async () => {
+    useSettings().theme = 'eink'
+    useReader().highlights = { 'KJV/John/1/1': '#fe938a', 'KJV/John/1/2': '#0a0f7a' }
+    await flushPromises()
+    expect(wrapper.find('.highlight-label').exists()).toBe(false)
+    expect((wrapper.get('.cverse').element as HTMLElement).style.getPropertyValue('--highlight-underline')).toBe('solid')
+
+    await pick('2', true)
+    expect(wrapper.findAll('.highlight-label').map(label => label.text())).toEqual(['[2]', '[1]'])
+  })
+
   it('marks the focused verse without selecting it or using a tint in E-ink', async () => {
     const settings = useSettings()
     settings.theme = 'eink'
