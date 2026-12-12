@@ -295,7 +295,7 @@ function menuNote() {
           v-for="v in focusedVerses"
           :key="v.n"
           class="cverse"
-          :class="verseClass(v.n)"
+          :class="[verseClass(v.n), { 'is-focused': monochrome }]"
           :data-verse="v.n"
           :style="{ background: cverseBg(v.n), '--highlight-underline': highlightPresentation(v.n)?.underline }"
           @mousedown="onVerseMouseDown"
@@ -315,9 +315,9 @@ function menuNote() {
           @keydown="onVerseKeydown(v.n, $event)"
         >{{ v.n }}</button><span
           v-if="highlightPresentation(v.n)?.label"
-          class="highlight-label"
+          class="highlight-marker"
           data-selection-ignore
-        >{{ highlightPresentation(v.n)?.label }}</span><span data-selection-text><template
+        ><span class="highlight-label">{{ highlightPresentation(v.n)?.label }}</span> {{ highlightPresentation(v.n)?.colorName }}</span><span data-selection-text><template
           v-for="(seg, i) in v.segments"
           :key="i"
         ><template v-if="seg.kind === 'word'">{{ segLead(v.segments, i) }}<button

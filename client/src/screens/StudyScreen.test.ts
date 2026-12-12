@@ -112,6 +112,21 @@ describe('passage navigation', () => {
 })
 
 describe('focused Study tools', () => {
+  it('marks the focused verse without selecting it or using a tint in E-ink', async () => {
+    const settings = useSettings()
+    settings.theme = 'eink'
+    await flushPromises()
+    const first = wrapper.get('[data-verse="1"]')
+    expect(first.classes()).toContain('is-focused')
+    expect(first.classes()).not.toContain('is-selected')
+    expect((first.element as HTMLElement).style.background).toBe('transparent')
+    expect(first.get('button').attributes('aria-pressed')).toBe('false')
+
+    await pick('2')
+    expect(wrapper.find('[data-verse="1"]').exists()).toBe(false)
+    expect(wrapper.get('[data-verse="2"]').classes()).toContain('is-focused')
+  })
+
   it('clamps Compare to available verses after navigation and honors a valid explicit range', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

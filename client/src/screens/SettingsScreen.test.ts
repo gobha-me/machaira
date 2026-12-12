@@ -342,6 +342,29 @@ it('lets readers change typography alongside the existing text size and spacing 
   }
 })
 
+it('keeps E-ink when the dyslexia-friendly preset is turned on and restores the previous typography when turned off', async () => {
+  vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  settings.$patch({ theme: 'eink', readerFont: 'lexend', extraSpacing: false, lineHeight: 1.75 })
+  const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+  try {
+    const preset = getByRole(wrapper.element, 'switch', { name: 'Dyslexia-friendly' })
+    preset.click()
+    await flushPromises()
+    expect(preset.getAttribute('aria-checked')).toBe('true')
+    expect(settings.$state).toMatchObject({ theme: 'eink', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 })
+
+    preset.click()
+    await flushPromises()
+    expect(preset.getAttribute('aria-checked')).toBe('false')
+    expect(settings.$state).toMatchObject({ theme: 'eink', readerFont: 'lexend', extraSpacing: false, lineHeight: 1.75 })
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+  }
+})
+
 it('names all Settings switches, including the disabled primary comparison translation', async () => {
   const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
   const pinia = createPinia()

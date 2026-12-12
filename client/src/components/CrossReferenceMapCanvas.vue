@@ -73,7 +73,7 @@ function draw() {
     ? hitMapArc(arcs, (point.x - view.value.x) / view.value.scale, (point.y - view.value.y) / view.value.scale, 6 / view.value.scale) : null
   emit('preview', selected.value?.edge ?? null)
   const positions = new Map(props.payload.nodes.map((node, index) => [node.id, index]))
-  if (props.monochrome && props.similarity) ctx.setLineDash([6 / view.value.scale, 4 / view.value.scale])
+  ctx.setLineDash(props.monochrome && props.similarity ? [6 / view.value.scale, 4 / view.value.scale] : [])
   const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
   const stroke = (arc: MapArc, highlight = false) => {
     const weight = mapArcWeight(arc.edge.count, maximumCount)

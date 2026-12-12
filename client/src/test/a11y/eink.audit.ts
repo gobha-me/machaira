@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { mockApp } from './fixtures/app'
 import { measuredContrast } from './fixtures/renderedContrast'
 
@@ -13,6 +13,58 @@ async function chooseEink(page: Page) {
   expect((await (await saved).json()).preferences.theme).toBe('eink')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'eink')
 }
+
+async function tabTo(page: Page, control: Locator) {
+  const focused = control.and(page.locator(':focus'))
+  for (let step = 0; step < 45 && !(await focused.count()); step++) {
+    await page.keyboard.press('Tab')
+    const focus = await page.locator(':focus').evaluateAll(([element]) => {
+      if (!element || element === document.body) return null
+      const css = getComputedStyle(element)
+      return {
+        label: element.getAttribute('aria-label') || element.textContent?.trim() || element.tagName,
+        visible: css.outlineStyle !== 'none' && parseFloat(css.outlineWidth) >= 2 &&
+          css.outlineColor === 'rgb(0, 0, 0)'
+      }
+    })
+    if (focus) expect(focus.visible, focus.label).toBe(true)
+  }
+  await expect(control).toBeFocused()
+}
+
+async function expectReadableBadge(badge: Locator) {
+  await expect(badge).toBeVisible()
+  expect(await badge.evaluate(element =>
+    parseFloat(getComputedStyle(element).fontSize) /
+    parseFloat(getComputedStyle(element.closest('[data-verse]') ?? element.parentElement!).fontSize)
+  )).toBeGreaterThanOrEqual(0.8)
+}
+
+test('E-ink shows keyboard focus on Settings controls and Study selectors at 320px', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
+  try {
+    const mock = await mockApp(context, 'paper')
+    const page = await context.newPage()
+    await chooseEink(page)
+    const slate = page.getByRole('button', { name: 'Slate', exact: true })
+    await tabTo(page, slate)
+    await expect(slate).toHaveCSS('border-top', '1px solid rgb(0, 0, 0)')
+    await page.keyboard.press('Space')
+    await expect(slate).toHaveAttribute('aria-pressed', 'true')
+    await expectReadableBadge(slate.getByText('Selected'))
+    const lineHeight = page.getByLabel('Line height', { exact: true })
+    await tabTo(page, lineHeight)
+    await expect(lineHeight).toHaveCSS('appearance', 'auto')
+
+    await page.goto('/#/study')
+    const fromVerse = page.getByRole('combobox', { name: 'From verse' })
+    await tabTo(page, fromVerse)
+    await expect(fromVerse).toHaveCSS('appearance', 'auto')
+    await expect(page.locator('.cverse[data-verse="1"]')).toHaveCSS('border-left', '2px solid rgb(0, 0, 0)')
+    await expect(page.getByRole('button', { name: 'Select verse 1' })).toHaveAttribute('aria-pressed', 'false')
+    mock.assertMocked()
+  } finally { await context.close() }
+})
 
 test('E-ink keeps accessible black and white screens and saves preferences without rewriting accents', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
@@ -115,6 +167,8 @@ test('E-ink separates saved highlights, selection, read-aloud and map strokes us
     const first = page.locator('[data-verse="1"]'), second = page.locator('[data-verse="2"]')
     await expect(first.locator('.highlight-label')).toHaveText('[2]')
     await expect(second.locator('.highlight-label')).toHaveText('[1]')
+    await expectReadableBadge(first.getByText('[2] Pink'))
+    await expectReadableBadge(second.getByText('[1] Blue'))
     await expect(first.locator('[data-selection-text]')).toHaveCSS('text-decoration-style', 'dashed')
     await expect(second.locator('[data-selection-text]')).toHaveCSS('text-decoration-style', 'solid')
     await page.getByRole('button', { name: 'Select verse 1' }).press('Enter')
@@ -122,6 +176,7 @@ test('E-ink separates saved highlights, selection, read-aloud and map strokes us
     await expect(first).toHaveCSS('border-left', '2px solid rgb(0, 0, 0)')
     await page.getByRole('button', { name: 'Listen', exact: true }).click()
     await expect(second.getByText('Reading', { exact: true })).toBeVisible()
+    await expectReadableBadge(second.getByText('Reading', { exact: true }))
     await expect(second).toHaveCSS('border-left', '3px double rgb(0, 0, 0)')
 
     await page.goto('/#/map')

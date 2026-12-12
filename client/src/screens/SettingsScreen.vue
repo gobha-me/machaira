@@ -2672,7 +2672,7 @@ h1 {
   min-width: 44px;
   min-height: 44px;
   padding: 4px 8px;
-  border: 2px solid transparent;
+  border: 1px solid var(--ink);
   border-radius: 5px;
   background: var(--card);
   color: var(--ink);
@@ -2681,8 +2681,8 @@ h1 {
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.eink-accents button[aria-pressed='true'] { border-color: var(--ink); }
-.eink-accents button span { font-size: 0.75em; font-weight: 700; }
+.eink-accents button[aria-pressed='true'] { border-width: 2px; }
+.eink-accents button span { font-size: 0.8em; font-weight: 700; }
 @media (max-width: 440px) {
   .eink-accents { grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
 }

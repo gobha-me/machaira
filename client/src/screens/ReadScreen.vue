@@ -999,9 +999,9 @@ function menuNote() {
                     data-selection-ignore
                   >Reading</span><span
                     v-if="highlightPresentation(v.n)?.label"
-                    class="highlight-label"
+                    class="highlight-marker"
                     data-selection-ignore
-                  >{{ highlightPresentation(v.n)?.label }}</span><span data-selection-text><template
+                  ><span class="highlight-label">{{ highlightPresentation(v.n)?.label }}</span> {{ highlightPresentation(v.n)?.colorName }}</span><span data-selection-text><template
                     v-if="v.segments.length"
                   ><template
                     v-for="(seg, i) in v.segments"

@@ -12,6 +12,43 @@ import {
 
 const underlineStyles = ['solid', 'dashed', 'double', 'dotted'] as const
 
+function highlightColorName(color: string): string {
+  const value = color.trim()
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value)?.[1]
+  const rgb = /^rgba?\(\s*([\d.]+%?)[,\s]+([\d.]+%?)[,\s]+([\d.]+%?)\s*(?:[,/][^)]*)?\)$/i.exec(value)
+  let channels: number[]
+  if (hex) {
+    const digits = hex.length < 5 ? [...hex].map((digit) => digit + digit).join('') : hex
+    channels = [0, 2, 4].map((offset) => Number.parseInt(digits.slice(offset, offset + 2), 16))
+  } else if (rgb) {
+    channels = rgb.slice(1, 4).map((channel) => parseFloat(channel) * (channel.endsWith('%') ? 2.55 : 1))
+  } else {
+    // Preserve CSS colour names and show the stored colour value for other formats.
+    return value
+  }
+
+  const [red, green, blue] = channels as [number, number, number]
+  const brightest = Math.max(red, green, blue)
+  const darkest = Math.min(red, green, blue)
+  const range = brightest - darkest
+  if (brightest < 28) return 'Black'
+  if (darkest > 225) return 'White'
+  if (range < 18) return 'Grey'
+
+  const sector = brightest === red ? (green - blue) / range
+    : brightest === green ? 2 + (blue - red) / range : 4 + (red - green) / range
+  const hue = (sector * 60 + 360) % 360
+  if (hue < 15 || hue >= 345) return (brightest + darkest) / 2 > 170 ? 'Pink' : 'Red'
+  if (hue < 38) return 'Orange'
+  if (hue < 57) return 'Gold'
+  if (hue < 72) return 'Yellow'
+  if (hue < 165) return 'Green'
+  if (hue < 198) return 'Teal'
+  if (hue < 265) return 'Blue'
+  if (hue < 320) return 'Purple'
+  return 'Pink'
+}
+
 interface UsePassageMenuOptions {
   // A tagged-word lookup never changes the verse selection.
   onWordTap?: (verse: number, strongs: string[], target: HTMLElement) => void | Promise<void>
@@ -27,7 +64,8 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     const colors = [...new Set(Object.values(reader.highlights))].sort()
     return new Map(colors.map((color, index) => [color, {
       underline: underlineStyles[index % underlineStyles.length],
-      label: colors.length > 1 ? '[' + (index + 1) + ']' : null
+      label: colors.length > 1 ? '[' + (index + 1) + ']' : null,
+      colorName: highlightColorName(color)
     }]))
   })
 
