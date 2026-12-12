@@ -13,7 +13,7 @@ import { useSemanticIndex } from '../stores/semanticIndex'
 import { useTtsProvider } from '../stores/ttsProvider'
 import { useReadAloud } from '../composables/useReadAloud'
 import { useSttProvider } from '../stores/sttProvider'
-import { ACCENTS, REDUCE_MOTION_OPTIONS, THEMES } from '../theme'
+import { ACCENTS, ACCENT_NAMES, accentPaint, REDUCE_MOTION_OPTIONS, THEMES } from '../theme'
 import {
   exportAll,
   legacyImportComplete,
@@ -56,6 +56,7 @@ const ui = useUi()
 const semanticSection = ref<HTMLElement | null>(null)
 const studyPartnerSection = ref<HTMLElement | null>(null)
 const settings = useSettings()
+const selectedAccent = computed(() => settings.effectiveAccent.toUpperCase())
 const readingPlan = useReadingPlan()
 const reader = useReader()
 const notes = useNotes()
@@ -941,25 +942,43 @@ async function cancelSemanticIndex(): Promise<void> {
             </button>
           </div>
         </div>
-        <div class="row">
+        <div class="row accent-row">
           <div class="row-text">
-            <div class="row-title">
+            <div
+              id="accent-label"
+              class="row-title"
+            >
               Accent
             </div>
             <div class="row-sub">
               Verse numbers, highlights, and actions
             </div>
           </div>
-          <div class="spacer" />
-          <div class="swatches">
+          <div
+            class="swatches"
+            role="group"
+            aria-labelledby="accent-label"
+          >
             <button
-              v-for="c in ACCENTS"
-              :key="c"
+              v-for="color in ACCENTS"
+              :key="color"
+              type="button"
               class="swatch"
-              :title="c"
-              :style="{ background: c, boxShadow: c === settings.accent ? '0 0 0 2px var(--card), 0 0 0 4px var(--ink)' : '0 0 0 1px var(--line)' }"
-              @click="settings.setAccent(c)"
-            />
+              :aria-pressed="color === selectedAccent"
+              @click="settings.setAccent(color)"
+            >
+              <span
+                class="swatch-chip"
+                aria-hidden="true"
+                :style="{ background: accentPaint(settings.theme, color) }"
+              >
+                <span
+                  v-if="color === selectedAccent"
+                  class="swatch-check"
+                >✓</span>
+              </span>
+              <span>{{ ACCENT_NAMES[color] }}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -2616,17 +2635,54 @@ h1 {
 .seg[aria-pressed='true']::before {
   content: '\2713\00a0';
 }
+.accent-row { flex-wrap: wrap; }
 .swatches {
-  display: flex;
-  gap: 10px;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(44px, 1fr));
+  gap: 8px;
+  max-width: 100%;
+  margin-inline-start: auto;
 }
 .swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: 600 0.875rem/1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.swatch[aria-pressed="true"] { border-color: var(--ink); }
+.swatch:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.swatch-chip {
+  position: relative;
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  border: none;
-  cursor: pointer;
+}
+.swatch-check {
+  position: absolute;
+  inset-inline-end: -6px;
+  inset-block-end: -2px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+}
+@media (max-width: 440px) {
+  .swatches { width: 100%; grid-template-columns: repeat(2, minmax(44px, 1fr)); }
 }
 .stepper {
   display: flex;

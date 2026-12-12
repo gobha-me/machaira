@@ -10,6 +10,12 @@ function luminance(color: string): number {
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
 }
 
+export function contrastRatio(foreground: string, background: string): number {
+  const a = luminance(foreground)
+  const b = luminance(background)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
 export async function measuredContrast(label: Locator) {
   const colors = await label.evaluate(node => {
     const foreground = getComputedStyle(node).color
@@ -40,7 +46,5 @@ export async function measuredContrast(label: Locator) {
     if (alpha !== 255) throw new Error('No opaque rendered background behind label')
     return { foreground, background: `rgb(${r}, ${g}, ${b})` }
   })
-  const a = luminance(colors.foreground)
-  const b = luminance(colors.background)
-  return { ...colors, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) }
+  return { ...colors, ratio: contrastRatio(colors.foreground, colors.background) }
 }
