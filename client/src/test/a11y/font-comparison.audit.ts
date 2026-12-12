@@ -38,12 +38,17 @@ for (const surface of ['Settings', 'first setup'] as const) {
       }
 
       const group = page.getByRole('group', { name: 'Reader font' })
-      const cards = labels.map(name => group.getByRole('button', { name: `${name} ${verse}`, exact: true }))
       const hear = page.getByRole('button', { name: 'Hear this verse' })
       await expect(group.getByRole('button')).toHaveCount(4)
+      const cards = await group.getByRole('button').all()
+      const samples = await group.locator('.font-sample').all()
+      expect(samples).toHaveLength(4)
       for (const [index, card] of cards.entries()) {
-        await expect(card.locator('.font-sample')).toHaveText(verse)
-        await expect(card.locator('.font-sample')).toHaveCSS('font-family', new RegExp(index ? labels[index]! : 'Newsreader'))
+        await expect(group.locator('.font-name').nth(index)).toHaveText(labels[index]!)
+        await expect(card).toHaveAccessibleName(labels[index]!)
+        await expect(card).toHaveAccessibleDescription(verse)
+        await expect(samples[index]!).toHaveText(verse)
+        await expect(samples[index]!).toHaveCSS('font-family', new RegExp(index ? labels[index]! : 'Newsreader'))
       }
       await expect(hear).toBeVisible()
       await page.evaluate(() => document.fonts.ready.then(() => undefined))
@@ -74,12 +79,18 @@ for (const surface of ['Settings', 'first setup'] as const) {
       await page.setViewportSize({ width: 320, height: 640 })
       for (const card of cards) await assertTarget(card)
       await assertTarget(hear)
+      const lexendSample = samples[3]!
+      await lexendSample.scrollIntoViewIfNeeded()
+      const sampleBox = (await lexendSample.boundingBox())!
+      await page.mouse.click(sampleBox.x + sampleBox.width / 2, sampleBox.y + sampleBox.height / 2)
+      await expect(cards[3]!).toHaveAttribute('aria-pressed', 'true')
       const selected = cards[2]!
+      const selectedCard = group.locator('.font-option').nth(2)
       await selected.press('Space')
       await expect(selected).toHaveAttribute('aria-pressed', 'true')
-      await expect(selected).toContainText('Selected')
-      await expect(selected).toContainText('✓')
-      await expect(selected.getByText('Selected', { exact: true })).toHaveCSS('font-weight', /^(700|800|900)$/)
+      await expect(selectedCard).toContainText('Selected')
+      await expect(selectedCard).toContainText('✓')
+      await expect(selectedCard.getByText('Selected', { exact: true })).toHaveCSS('font-weight', /^(700|800|900)$/)
       await expect(selected).toHaveCSS('border-top-style', 'solid')
       const selectedWidth = await selected.evaluate(el => parseFloat(getComputedStyle(el).borderTopWidth))
       expect(selectedWidth).toBeGreaterThan(await cards[0]!.evaluate(el => parseFloat(getComputedStyle(el).borderTopWidth)))
