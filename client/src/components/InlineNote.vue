@@ -11,6 +11,8 @@ const ui = useUi()
 const editing = ref(false)
 const error = ref<string | null>(null)
 
+defineExpose({ editing })
+
 async function remove() {
   error.value = null
   try {

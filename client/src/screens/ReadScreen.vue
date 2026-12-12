@@ -360,6 +360,9 @@ const {
   clear: clearWordStudy
 } = useWordStudy()
 
+const wordStudyCardOpen = computed(() =>
+  wordStudyOn.value || (settings.showStrongs && (strongsEntry.value || strongsLoading.value || strongsError.value))
+)
 const textActions = ref<InstanceType<typeof TextSelectionActions> | null>(null)
 function tapReaderWord(verse: number, keys: string[], target: HTMLElement) {
   textActions.value?.openWord(verse, keys, target)
@@ -695,9 +698,14 @@ async function turnPage(direction: -1 | 1) {
   }
 }
 
+const inlineNotes = ref<InstanceType<typeof InlineNote>[]>([])
 function pageGesturePaused() {
-  return composerOpen.value || menuOpen.value || bookOpen.value || transOpen.value || textSizeOpen.value ||
-    textActions.value?.isOpen || (toolsOpen.value && window.matchMedia('(max-width: 768px)').matches)
+  if (composerOpen.value || menuOpen.value || bookOpen.value || transOpen.value || textSizeOpen.value ||
+      textActions.value?.isOpen || inlineNotes.value.some(note => note.editing)) return true
+  // The phone drawer can be closed while its cards stay mounted.
+  return window.matchMedia('(max-width: 768px)').matches
+    ? toolsOpen.value
+    : connectionsOpen.value || wordStudyCardOpen.value
 }
 
 let pagePointer: { x: number; y: number; time: number } | null = null
@@ -1185,6 +1193,7 @@ function menuNote() {
                 <InlineNote
                   v-for="note in expandedAt(v.n)"
                   :key="note.id"
+                  ref="inlineNotes"
                   :note="note"
                 />
                 <div
@@ -1347,7 +1356,7 @@ function menuNote() {
             />
 
             <div
-              v-if="wordStudyOn || (settings.showStrongs && (strongsEntry || strongsLoading || strongsError))"
+              v-if="wordStudyCardOpen"
               class="word-card"
             >
               <div class="word-card-head">
