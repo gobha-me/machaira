@@ -284,3 +284,23 @@ it('round-trips the preset snapshot, preserves compatible legacy writes and clea
     preferences: { ...snapshot, dyslexiaPresetSnapshot: null }, updated_at: 104
   })
 })
+
+it('keeps the reading mode when older clients omit it and lets members switch back to scroll', async () => {
+  const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
+  try {
+    const login = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'correct horse battery staple' } })
+    const headers = { cookie: String(login.headers['set-cookie']).split(';')[0] }
+    const write = (url: string, preferences: object, updated_at: number) =>
+      app.inject({ method: 'PUT', url, headers, payload: { preferences, updated_at } })
+    const read = () => app.inject({ url: typographyPreferencesUrl, headers })
+    assert.equal((await write(typographyPreferencesUrl, { readingMode: 'pages' }, 100)).json().preferences.readingMode, 'pages')
+    const legacyRead = await app.inject({ url: legacyPreferencesUrl, headers })
+    assert.deepEqual(legacyRead.json(), { preferences: {}, updated_at: 100 })
+    const legacyWrite = await write(legacyPreferencesUrl, { theme: 'ink', readingMode: 'scroll' }, 101)
+    assert.equal(legacyWrite.statusCode, 200)
+    assert.deepEqual(legacyWrite.json(), { preferences: { theme: 'ink' }, updated_at: 101 })
+    assert.equal((await read()).json().preferences.readingMode, 'pages')
+    assert.equal((await write(typographyPreferencesUrl, { readingMode: 'page' }, 102)).statusCode, 400)
+    assert.equal((await write(typographyPreferencesUrl, { readingMode: 'scroll' }, 103)).json().preferences.readingMode, 'scroll')
+  } finally { await app.close() }
+})
