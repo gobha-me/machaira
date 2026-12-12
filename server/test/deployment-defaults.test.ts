@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { describe, it } from 'node:test'
+import { parseEnv } from 'node:util'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
@@ -144,5 +146,20 @@ describe('effective deployment defaults', () => {
     } finally {
       db.close()
     }
+  })
+})
+
+describe('release image version defaults', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
+
+  it('matches package.json in .env.example', () => {
+    const env = parseEnv(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'))
+    assert.equal(env.MACHAIRA_VERSION, version, '.env.example MACHAIRA_VERSION must match package.json')
+  })
+
+  it('matches package.json in the compose.yaml fallback', () => {
+    const compose = readFileSync(new URL('../../compose.yaml', import.meta.url), 'utf8')
+    const fallback = compose.match(/^[ \t]+image:[^\r\n]*\$\{MACHAIRA_VERSION:-([^}\s]+)\}/m)?.[1]
+    assert.equal(fallback, version, 'compose.yaml MACHAIRA_VERSION fallback must match package.json')
   })
 })
