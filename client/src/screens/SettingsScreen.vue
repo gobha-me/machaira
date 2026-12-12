@@ -5,6 +5,7 @@ import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences, type R
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
 import { useReader } from '../stores/reader'
+import { useLibrary } from '../stores/library'
 import { useNotes } from '../stores/notes'
 import { useAuth } from '../stores/auth'
 import { useAiProvider } from '../stores/aiProvider'
@@ -59,6 +60,7 @@ const studyPartnerSection = ref<HTMLElement | null>(null)
 const settings = useSettings()
 const readingPlan = useReadingPlan()
 const reader = useReader()
+const library = useLibrary()
 const notes = useNotes()
 const auth = useAuth()
 const aiProvider = useAiProvider()
@@ -416,8 +418,9 @@ function inCompare(name: string): boolean {
 }
 
 function toggleCompare(name: string) {
-  const installed = reader.installedBibles.map((m) => m.name)
-  const current = settings.compareModuleNames ?? installed.slice() // materialize on first edit
+  const current = settings.compareModuleNames ?? library.installedModules
+    .filter((module) => module.kind === 'scripture')
+    .map((module) => module.name)
   settings.setCompareModules(
     current.includes(name) ? current.filter((n) => n !== name) : [...current, name]
   )

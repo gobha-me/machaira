@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from '@vue/server-renderer'
-import { getAllByRole, getByRole } from '@testing-library/dom'
+import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
@@ -367,6 +367,48 @@ it('names all Settings switches, including the disabled primary comparison trans
     expect(other.getAttribute('aria-checked')).toBe('false')
     expect(settings.compareModuleNames).toEqual(['WEB'])
     expect(primary.getAttribute('aria-checked')).toBe('true')
+  } finally {
+    wrapper.unmount()
+    deploymentProviders.mockRestore()
+  }
+})
+
+it.each([
+  { name: 'all translations', selection: null, restored: true },
+  { name: 'an explicit list including KJV', selection: ['WEB', 'KJV', 'ASV'], restored: true },
+  { name: 'an explicit list excluding KJV', selection: ['WEB', 'ASV'], restored: false }
+])('restores the Compare choice after hiding KJV with $name', async ({ selection, restored }) => {
+  const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  const library = useLibrary(pinia)
+  settings.compareModuleNames = selection
+  library.modules = ['WEB', 'KJV', 'ASV'].map(name => ({
+    ...pathologicalModule, id: name, name, abbreviation: name, installed: true, visible: true
+  }))
+  library.modules.push(
+    { ...pathologicalModule, id: 'missing', name: 'Missing' },
+    { ...pathologicalModule, id: 'commentary', name: 'Commentary', kind: 'commentary', installed: true }
+  )
+  const translation = library.modules.find(module => module.name === 'KJV')!
+  const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const kjvSwitch = { name: 'Compare KJV' }
+    expect(getByRole(wrapper.element, 'switch', kjvSwitch).getAttribute('aria-checked')).toBe(String(restored))
+
+    translation.visible = false
+    await flushPromises()
+    expect(queryByRole(wrapper.element, 'switch', kjvSwitch)).toBeNull()
+    const asv = getByRole(wrapper.element, 'switch', { name: 'Compare ASV' })
+    expect(asv.getAttribute('aria-checked')).toBe('true')
+    await userEvent.click(asv)
+    expect(asv.getAttribute('aria-checked')).toBe('false')
+
+    translation.visible = true
+    await flushPromises()
+    expect(getByRole(wrapper.element, 'switch', kjvSwitch).getAttribute('aria-checked')).toBe(String(restored))
+    expect(settings.compareModuleNames).toEqual(restored ? ['WEB', 'KJV'] : ['WEB'])
   } finally {
     wrapper.unmount()
     deploymentProviders.mockRestore()
