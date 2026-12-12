@@ -10,6 +10,7 @@ const props = defineProps<{
   highlightLabel: string
   pos: { x: number; y: number }
   connections?: boolean
+  simple?: boolean
   crossReferencesAvailable: boolean
   crossReferencesReason: string
 }>()
@@ -66,30 +67,35 @@ const style = computed<CSSProperties>(() => {
       <div
         ref="root"
         class="passage-actions"
+        :class="{ simple }"
         role="toolbar"
         aria-label="Passage actions"
         :style="style"
       >
         <span class="pa-ref">{{ refLabel }}</span>
         <button
+          v-if="!simple"
           class="pa-act hover-soft"
           @click="$emit('word-study')"
         >
           Word study
         </button>
         <button
+          v-if="!simple"
           class="pa-act hover-soft"
           @click="$emit('compare')"
         >
           Compare
         </button>
         <button
+          v-if="!simple"
           class="pa-act hover-soft"
           @click="$emit('commentary')"
         >
           Commentary
         </button>
         <button
+          v-if="!simple"
           class="pa-act hover-soft"
           :disabled="!crossReferencesAvailable"
           :title="connections ? 'Show connections' : crossReferencesAvailable ? 'Show cross-references' : crossReferencesReason"
@@ -154,6 +160,7 @@ const style = computed<CSSProperties>(() => {
   white-space: nowrap;
   font-family: inherit;
 }
+.passage-actions.simple .pa-act { min-width: 44px; min-height: 44px; font-size: 16px; }
 .pa-act:disabled {
   cursor: not-allowed;
   opacity: 0.42;

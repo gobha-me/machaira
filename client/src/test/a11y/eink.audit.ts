@@ -136,6 +136,31 @@ test('E-ink keeps accessible black and white screens and saves preferences witho
   } finally { await context.close() }
 })
 
+test('E-ink distinguishes disabled chapter and verse controls at 320px', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
+  try {
+    const mock = await mockApp(context, 'paper')
+    await context.addInitScript(() => {
+      speechSynthesis.speak = utterance => { utterance.dispatchEvent(new Event('start')) }
+    })
+    const page = await context.newPage()
+    await chooseEink(page)
+    await page.goto('/#/read/WEB/Gen/1')
+    const chapterNav = page.getByRole('navigation', { name: 'Chapter navigation above passage' })
+    await page.getByRole('button', { name: 'Listen', exact: true }).click()
+    for (const [unavailable, available] of [
+      [chapterNav.getByRole('button', { name: 'Previous chapter' }), chapterNav.getByRole('button', { name: /^Next chapter/ })],
+      [page.getByRole('button', { name: 'Previous verse' }), page.getByRole('button', { name: 'Next verse' })]
+    ] as const) {
+      await expect(unavailable).toBeDisabled()
+      await expect(unavailable).toHaveCSS('border-top', '1px dashed rgb(0, 0, 0)')
+      await expect(available).toBeEnabled()
+      await expect(available).toHaveCSS('border-top-style', 'solid')
+    }
+    mock.assertMocked()
+  } finally { await context.close() }
+})
+
 test('E-ink separates saved highlights, selection, read-aloud and map strokes using structure', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
   try {

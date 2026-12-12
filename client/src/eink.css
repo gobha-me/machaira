@@ -76,6 +76,10 @@
   text-decoration: underline dashed;
 }
 
+:root[data-theme="eink"] :is(.chapter-step, .seek):disabled {
+  border-style: dashed;
+}
+
 :root[data-theme="eink"] :is(.toggle, .toggle.on) {
   width: 44px;
   height: 44px;

@@ -57,6 +57,8 @@ export async function registerReaderState(app: FastifyInstance, db: MachairaData
     // dismiss it if any controlled preference changed, even from an older app.
     const previous = getPreferences(userId, true)?.preferences
     const incoming = value.preferences
+    // An older client that omits the new preference must not turn Simple mode off.
+    if (incoming.simpleMode === undefined && previous?.simpleMode !== undefined) incoming.simpleMode = previous.simpleMode
     const snapshot = incoming.dyslexiaPresetSnapshot === undefined
       ? previous?.dyslexiaPresetSnapshot : incoming.dyslexiaPresetSnapshot
     if (snapshot !== undefined) {
