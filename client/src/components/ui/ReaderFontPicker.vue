@@ -1,54 +1,171 @@
 <script setup lang="ts">
 import type { ReaderFont } from '@machaira/scripture'
-import { READER_FONTS } from '../../readerFonts'
+import { computed, onBeforeUnmount } from 'vue'
+import { createReadAloudController } from '../../composables/useReadAloud'
+import { READER_FONTS, READER_FONT_SAMPLE, readerFontFamily } from '../../readerFonts'
 
-defineProps<{ modelValue: ReaderFont | null }>()
+const props = defineProps<{
+  modelValue: ReaderFont | null
+  textScale: number
+  lineHeight: number
+  extraSpacing: boolean
+  browserVoice: string | null
+}>()
 defineEmits<{ 'update:modelValue': [value: ReaderFont | null] }>()
+
+const sample = createReadAloudController({
+  verses: () => [{ n: 1, text: READER_FONT_SAMPLE }],
+  startVerse: () => 1,
+  // Like the first-setup voice preview, always use the device's speech.
+  // An unset or unavailable member voice leaves the utterance voice unset,
+  // allowing the browser to choose its default.
+  config: () => ({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }),
+  browserVoice: () => props.browserVoice
+})
+const { active, completed, error, supported } = sample
+const playingSample = computed(() => active.value && !completed.value && !error.value)
+onBeforeUnmount(() => {
+  if (active.value) sample.stop()
+})
 </script>
 
 <template>
-  <div
-    class="font-options"
-    role="group"
-    aria-label="Reader font"
-  >
+  <div class="font-comparison">
+    <div class="sample-intro">
+      Choose a font by selecting its sample (Psalm 119:105).
+    </div>
     <button
-      v-for="option in READER_FONTS"
-      :key="option.value ?? 'default'"
+      class="hear-verse"
       type="button"
-      :aria-pressed="modelValue === option.value"
-      @click="$emit('update:modelValue', option.value)"
+      :disabled="!supported"
+      @click="playingSample ? sample.stop() : sample.start()"
     >
-      {{ option.label }}
+      {{ playingSample ? 'Stop sample' : 'Hear this verse' }}
     </button>
+    <div
+      v-if="!supported"
+      class="sample-status"
+    >
+      Read-aloud is unavailable on this device.
+    </div>
+    <div
+      v-else-if="error"
+      class="sample-status"
+      role="alert"
+    >
+      Could not play the sample. You can still choose a font.
+    </div>
+    <div
+      v-else-if="completed"
+      class="sample-status"
+      role="status"
+    >
+      Sample finished.
+    </div>
+    <div
+      class="font-options"
+      role="group"
+      aria-label="Reader font"
+    >
+      <button
+        v-for="option in READER_FONTS"
+        :key="option.value ?? 'default'"
+        type="button"
+        :aria-pressed="modelValue === option.value"
+        @click="$emit('update:modelValue', option.value)"
+      >
+        <span class="font-heading">
+          <span class="font-name">{{ option.label }}</span>
+          <strong
+            v-if="modelValue === option.value"
+            class="selected-badge"
+            aria-hidden="true"
+          >
+            <span>✓</span> <span>Selected</span>
+          </strong>
+        </span>
+        <span
+          class="font-sample"
+          :style="{
+            fontFamily: readerFontFamily(option.value),
+            fontSize: `${20 * textScale}px`,
+            lineHeight,
+            letterSpacing: extraSpacing ? '0.03em' : undefined,
+            wordSpacing: extraSpacing ? '0.12em' : undefined
+          }"
+        >{{ READER_FONT_SAMPLE }}</span>
+      </button>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.font-comparison {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.sample-intro, .sample-status {
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .font-options {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   width: 100%;
 }
-.font-options button {
+@media (min-width: 640px) {
+  .font-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.font-options button, .hear-verse {
   min-height: 44px;
   min-width: 44px;
-  padding: 8px;
+  padding: 10px;
   border: 1px solid var(--muted);
   border-radius: 8px;
   background: var(--paper);
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
-  line-height: 1.3;
+  font-size: 14px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
+.hear-verse {
+  justify-self: start;
+  font-weight: 700;
+}
+.hear-verse:disabled {
+  cursor: default;
+}
+.font-options button {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  text-align: left;
+}
 .font-options button[aria-pressed="true"] {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--paper);
-  font-weight: 650;
+  border: 2px solid var(--ink);
+  padding: 9px;
+}
+.font-options button:focus-visible, .hear-verse:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.font-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.font-name { font-weight: 600; }
+.selected-badge { font-weight: 700; }
+.font-sample {
+  display: block;
+  font-weight: 400;
+  text-align: left;
 }
 </style>
