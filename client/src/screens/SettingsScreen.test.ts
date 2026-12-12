@@ -172,6 +172,46 @@ it('places translation, reading plan and library controls before the advanced pr
   }
 })
 
+it.each([
+  { name: 'WEB is visible', webInstalled: true, webVisible: true, genevaInstalled: true, expected: 'Automatic (WEB)' },
+  { name: 'WEB is hidden', webInstalled: true, webVisible: false, genevaInstalled: true, expected: 'Automatic (Geneva 1599)' },
+  { name: 'WEB is not installed', webInstalled: false, webVisible: false, genevaInstalled: true, expected: 'Automatic (Geneva 1599)' },
+  { name: 'no translation is visible', webInstalled: true, webVisible: false, genevaInstalled: false, expected: 'Automatic' }
+])('labels Automatic when $name', async ({ webInstalled, webVisible, genevaInstalled, expected }) => {
+  const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  useLibrary(pinia).modules = [
+    { ...pathologicalModule, id: 'geneva', name: 'enggnv1599eb', description: 'Geneva Bible', installed: genevaInstalled },
+    { ...pathologicalModule, id: 'web', name: 'WEB', abbreviation: 'WEB', installed: webInstalled, visible: webVisible }
+  ]
+  const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const select = wrapper.get<HTMLSelectElement>('[aria-label="Default translation"]')
+    const automatic = select.get('option[value=""]')
+    expect(automatic.text()).toBe(expected)
+    expect(select.attributes('title')).toBe(expected)
+    expect(select.element.value).toBe('')
+
+    if (genevaInstalled) {
+      await select.setValue('enggnv1599eb')
+      expect(automatic.text()).toBe(expected)
+      expect(select.attributes('title')).toBe('Geneva 1599 — Geneva Bible')
+    }
+
+    if (!webVisible) {
+      settings.defaultModuleName = 'WEB'
+      await flushPromises()
+      expect(select.element.value).toBe('')
+      expect(select.attributes('title')).toBe(expected)
+    }
+  } finally {
+    wrapper.unmount()
+    deploymentProviders.mockRestore()
+  }
+})
+
 it('offers the four font options and previews the selected face without forcing a choice', async () => {
   vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
   const pinia = createPinia()

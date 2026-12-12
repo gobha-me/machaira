@@ -160,10 +160,15 @@ const embeddingBatchSizeValid = computed(() => Number.isSafeInteger(embeddingBat
   && embeddingBatchSize.value >= 1 && embeddingBatchSize.value <= 64)
 const visibleDefaultModule = computed(() =>
   reader.installedBibles.some(module => module.name === settings.defaultModuleName) ? settings.defaultModuleName ?? '' : '')
+const automaticModuleLabel = computed(() => {
+  const bibles = reader.installedBibles
+  // Match the reader's fresh-start fallback for an unset default.
+  const module = bibles.find((item) => item.name.toUpperCase() === 'WEB') ?? bibles[0]
+  return module ? `Automatic (${module.label})` : 'Automatic'
+})
 const defaultModuleLabel = computed(() => {
-  if (!settings.defaultModuleName) return 'Automatic (WEB)'
   const module = reader.installedBibles.find((item) => item.name === settings.defaultModuleName)
-  return module ? `${module.label} — ${module.description}` : settings.defaultModuleName
+  return module ? `${module.label} — ${module.description}` : automaticModuleLabel.value
 })
 
 const PROVIDER_DEFAULTS: Record<AiProviderKind, string> = {
@@ -1147,7 +1152,7 @@ async function cancelSemanticIndex(): Promise<void> {
             @change="settings.setDefaultModule(($event.target as HTMLSelectElement).value || null)"
           >
             <option value="">
-              Automatic (WEB)
+              {{ automaticModuleLabel }}
             </option>
             <option
               v-for="m in reader.installedBibles"
