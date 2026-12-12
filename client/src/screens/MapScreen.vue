@@ -27,7 +27,7 @@ watch(installedNames, (names) => {
     ? reader.moduleName : reader.effectiveDefaultModule ?? names[0] ?? ''
 }, { immediate: true, flush: 'sync' })
 const list = ref(false), loading = ref(false), error = ref(''), navigationError = ref(''), navigating = ref(false)
-const hovered = shallowRef<CrossReferenceMapEdge | null>(null)
+const hoverDetail = ref('')
 const page = ref(0), similarity = ref(false), maximum = ref(2), distances = shallowRef<Array<number | null>>([])
 const similarityState = ref(''), similarityLoading = ref(false)
 const scope = computed<CrossReferenceMapScope>(() => ({ ...(book.value ? { book: book.value } : {}), ...(chapter.value ? { chapter: Number(chapter.value) } : {}) }))
@@ -61,7 +61,7 @@ watch([scope, retry], async (_value, _old, onCleanup) => {
   const controller = new AbortController()
   let current = true
   onCleanup(() => { current = false; controller.abort() })
-  payload.value = null; error.value = ''; hovered.value = null; page.value = 0; loading.value = true
+  payload.value = null; error.value = ''; hoverDetail.value = ''; page.value = 0; loading.value = true
   try {
     const data = await api.crossReferenceMap(scope.value, controller.signal)
     if (!current) return
@@ -85,7 +85,7 @@ watch([payload, moduleName, eligible], async (_value, _old, onCleanup) => {
   } catch { if (current) similarityState.value = 'unavailable' }
   finally { if (current) similarityLoading.value = false }
 }, { immediate: true, flush: 'sync' })
-watch([similarity, maximum], () => { page.value = 0; hovered.value = null })
+watch([similarity, maximum], () => { page.value = 0; hoverDetail.value = '' })
 const similarityAvailable = computed(() => eligible.value && similarityState.value === 'ready' && distances.value.some((distance) => distance !== null))
 
 let navigationGeneration = 0
@@ -242,7 +242,7 @@ async function open(reference: string) {
             :maximum="maximum"
             :theme="settings.theme"
             :can-open="canOpen && !navigating"
-            @preview="hovered = $event"
+            @preview="hoverDetail = $event ? describe($event.edge, !book, $event.distance) : ''"
             @open="open($event.sample.target)"
             @select="selectNode"
           >
@@ -254,7 +254,7 @@ async function open(reference: string) {
             class="hover-detail"
             aria-live="polite"
           >
-            {{ hovered ? describe(hovered, !book) : canOpen ? 'Hover an arc, or hover or focus an axis label, to highlight connections. Tap or click an arc to open its example target in Read.' : 'Hover an arc, or hover or focus an axis label, to highlight connections. Install a Bible to open example passages.' }}
+            {{ hoverDetail || (canOpen ? 'Hover an arc, or hover or focus an axis label, to highlight connections. Tap or click an arc to open its example target in Read.' : 'Hover an arc, or hover or focus an axis label, to highlight connections. Install a Bible to open example passages.') }}
           </p>
           <div class="legend">
             <span>{{ similarity ? 'More similar' : 'Genesis' }}</span><span
@@ -363,7 +363,7 @@ input { accent-color: var(--accent); }
 .map-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 h2 { font-size: 14px; font-weight: 600; margin: 0; }
 .map-meta > span { font-size: 11px; color: var(--muted); text-align: right; }
-.hover-detail { min-height: 34px; font-size: 12px; line-height: 1.5; color: var(--muted); margin: 6px 0 10px; }
+.hover-detail { min-height: 34px; font-size: 14px; line-height: 1.5; color: var(--muted); margin: 6px 0 10px; }
 .legend { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 10px; color: var(--muted); }
 .spectrum { width: 120px; height: 3px; background: linear-gradient(90deg, hsl(25 60% 48%), hsl(120 60% 48%), hsl(210 60% 48%), hsl(285 60% 48%)); }
 .spectrum.similarity { background: linear-gradient(90deg, hsl(265 65% 48%), hsl(155 65% 48%), hsl(45 65% 48%)); }

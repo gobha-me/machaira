@@ -1,9 +1,9 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type BrowserContext, type Locator } from '@playwright/test'
 import { mapArcs } from '../../utils/crossReferenceMap'
 import { mockApp, themes, widths } from './fixtures/app'
-import { mapFixture } from './fixtures/map'
+import { mapDistances, mapFixture } from './fixtures/map'
 
-interface Stroke { color: string; opacity: number; width: number; end: number }
+interface Stroke { color: string; opacity: number; width: number; end: number; dash: number[] }
 
 function luminance(color: string) {
   const channels = color.match(/^#[0-9a-f]{6}$/i)
@@ -17,32 +17,97 @@ function luminance(color: string) {
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
 }
 
+async function recordStrokes(context: BrowserContext) {
+  await context.addInitScript(() => {
+    let end = 0
+    let painted: Stroke[] = []
+    const { translate, quadraticCurveTo, stroke } = CanvasRenderingContext2D.prototype
+    CanvasRenderingContext2D.prototype.translate = function (x, y) {
+      if (this.canvas.closest('.map-viewport')) painted = []
+      return translate.call(this, x, y)
+    }
+    CanvasRenderingContext2D.prototype.quadraticCurveTo = function (cpx, cpy, x, y) {
+      if (this.canvas.closest('.map-viewport')) end = x
+      return quadraticCurveTo.call(this, cpx, cpy, x, y)
+    }
+    CanvasRenderingContext2D.prototype.stroke = function (path?: Path2D) {
+      if (this.canvas.closest('.map-viewport')) {
+        painted.push({ color: String(this.strokeStyle), opacity: this.globalAlpha, width: this.lineWidth, end, dash: this.getLineDash() })
+        this.canvas.dataset.strokes = JSON.stringify(painted)
+      }
+      if (path) return stroke.call(this, path)
+      return Reflect.apply(stroke, this, [])
+    }
+  })
+}
+
+function readStrokes(canvas: Locator): Promise<Stroke[]> {
+  return canvas.evaluate(el => JSON.parse(el.getAttribute('data-strokes') ?? '[]'))
+}
+
+test('Map similarity keeps the density overview when the threshold excludes no distances at 320px', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
+  try {
+    const mock = await mockApp(context, 'paper')
+    const distances = [0.5, 1.5, 0.9, 1.9]
+    await context.route('**/api/cross-reference-map/similarity', route =>
+      route.fulfill({ json: { state: 'ready', distances } }))
+    await recordStrokes(context)
+    const page = await context.newPage()
+    await page.goto('/#/map')
+    const canvas = page.locator('.map-viewport canvas')
+    const dimensions = await canvas.evaluate(el => ({ width: el.clientWidth, height: el.clientHeight }))
+    const payload = mapFixture()
+    const arcs = mapArcs(payload, dimensions.width, dimensions.height)
+    const weights = async () => (await readStrokes(canvas)).map(({ end, opacity, width }) => ({ end, opacity, width }))
+    await expect.poll(async () => (await weights()).length).toBe(arcs.length)
+    const density = await weights()
+    const sourceColors = (await readStrokes(canvas)).map(stroke => stroke.color)
+    expect(density.every(stroke => stroke.opacity < 0.55)).toBe(true)
+
+    await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
+    const slider = page.getByRole('slider')
+    await expect(slider).toHaveValue('2')
+    await expect.poll(async () => (await readStrokes(canvas)).map(stroke => stroke.color))
+      .not.toEqual(sourceColors)
+    await expect.poll(weights).toEqual(density)
+    await slider.fill('1.95')
+    await expect.poll(weights).toEqual(density)
+
+    await slider.fill('1')
+    const filtered = mapArcs(payload, dimensions.width, dimensions.height, { distances, maximum: 1 })
+    await expect.poll(async () => (await readStrokes(canvas)).map(stroke => stroke.end).sort((a, b) => a - b))
+      .toEqual(filtered.map(arc => arc.x2).sort((a, b) => a - b))
+    expect((await readStrokes(canvas)).every(stroke => stroke.opacity === 1 && stroke.width >= 2.5)).toBe(true)
+    mock.assertMocked()
+  } finally { await context.close() }
+})
+
+test('Map live hover text uses the same paired L2 distance as the visual tooltip at 320px', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
+  try {
+    const mock = await mockApp(context, 'paper')
+    const page = await context.newPage()
+    await page.goto('/#/map')
+    await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
+    const canvas = page.locator('.map-viewport canvas')
+    const dimensions = await canvas.evaluate(el => ({ width: el.clientWidth, height: el.clientHeight }))
+    const arcs = mapArcs(mapFixture(), dimensions.width, dimensions.height, { distances: mapDistances({}), maximum: 2 })
+    const arc = arcs.find(({ edge }) => [edge.source, edge.target].includes('Rev'))!
+    await canvas.hover({ position: { x: (arc.x1 + arc.x2) / 2, y: arc.y - arc.rise } })
+    const tooltip = page.getByRole('tooltip')
+    await expect(tooltip).toContainText('L2 distance 1.00')
+    await expect(page.locator('.hover-detail[aria-live="polite"]')).toHaveText(await tooltip.innerText())
+    mock.assertMocked()
+  } finally { await context.close() }
+})
+
 for (const theme of themes) for (const width of widths) {
   test(`Map inspection strokes clear 3:1 at ${theme}/${width}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
     try {
       const mock = await mockApp(context, theme)
-      await context.addInitScript(() => {
-        let end = 0
-        let painted: Array<{ color: string; opacity: number; width: number; end: number }> = []
-        const { translate, quadraticCurveTo, stroke } = CanvasRenderingContext2D.prototype
-        CanvasRenderingContext2D.prototype.translate = function (x, y) {
-          if (this.canvas.closest('.map-viewport')) painted = []
-          return translate.call(this, x, y)
-        }
-        CanvasRenderingContext2D.prototype.quadraticCurveTo = function (cpx, cpy, x, y) {
-          if (this.canvas.closest('.map-viewport')) end = x
-          return quadraticCurveTo.call(this, cpx, cpy, x, y)
-        }
-        CanvasRenderingContext2D.prototype.stroke = function (path?: Path2D) {
-          if (this.canvas.closest('.map-viewport')) {
-            painted.push({ color: String(this.strokeStyle), opacity: this.globalAlpha, width: this.lineWidth, end })
-            this.canvas.dataset.strokes = JSON.stringify(painted)
-          }
-          if (path) return stroke.call(this, path)
-          return Reflect.apply(stroke, this, [])
-        }
-      })
+      await recordStrokes(context)
       const page = await context.newPage()
       await page.goto('/#/map')
       const canvas = page.locator('.map-viewport canvas')
@@ -57,7 +122,7 @@ for (const theme of themes) for (const width of widths) {
         expect(bounds.width).toBeGreaterThanOrEqual(44)
         expect(bounds.height).toBeGreaterThanOrEqual(44)
       }
-      const strokes = (): Promise<Stroke[]> => canvas.evaluate(el => JSON.parse(el.getAttribute('data-strokes') ?? '[]'))
+      const strokes = () => readStrokes(canvas)
       const foreground = async () => (await strokes()).filter(stroke => stroke.opacity === 1)
       const card = await canvas.evaluate(el => getComputedStyle(el.closest('.map-card')!).backgroundColor)
       const assertContrast = (paint: Stroke[]) => {
@@ -105,6 +170,16 @@ for (const theme of themes) for (const width of widths) {
       await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
       await page.getByRole('slider').fill('1')
       await expect.poll(async () => (await strokes()).length).toBe(2)
+      expect(await foreground()).toHaveLength(2)
+      assertContrast(await foreground())
+      const filtered = { distances: mapDistances({ book: 'Gen' }), maximum: 1 }
+      const inspected = mapArcs(mapFixture({ book: 'Gen' }), dimensions.width, dimensions.height, filtered)
+        .find(({ edge }) => edge.target === 'Rev')!
+      await canvas.hover({ position: { x: (inspected.x1 + inspected.x2) / 2, y: inspected.y - inspected.rise } })
+      await expect.poll(async () => (await strokes()).at(-1)?.end).toBe(inspected.x2)
+      const hovered = await strokes()
+      expect(hovered.at(-1)!.dash.length).toBeGreaterThan(0)
+      expect(hovered.slice(0, -1).every(stroke => stroke.dash.length === 0)).toBe(true)
       expect(await foreground()).toHaveLength(2)
       assertContrast(await foreground())
       await page.getByRole('button', { name: 'Show accessible list' }).click()

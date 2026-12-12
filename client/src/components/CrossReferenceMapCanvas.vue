@@ -5,7 +5,7 @@ import type { ThemeId } from '../theme'
 import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
 
 const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean; theme?: ThemeId | 'eink' }>(), { canOpen: true, theme: 'paper' })
-const emit = defineEmits<{ preview: [edge: CrossReferenceMapEdge | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
+const emit = defineEmits<{ preview: [arc: Pick<MapArc, 'edge' | 'distance'> | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
 const viewport = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const tooltip = ref<HTMLDivElement | null>(null)
@@ -72,11 +72,14 @@ function draw() {
   arcs = mapArcs(props.payload, width, height, props.similarity ? { distances: props.distances, maximum: props.maximum } : undefined)
   selected.value = point && !selectedNode.value && !gesture?.dragged
     ? hitMapArc(arcs, (point.x - view.value.x) / view.value.scale, (point.y - view.value.y) / view.value.scale, 6 / view.value.scale) : null
-  emit('preview', selected.value?.edge ?? null)
+  emit('preview', selected.value)
   const positions = new Map(props.payload.nodes.map((node, index) => [node.id, index]))
   const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
   const monochrome = props.theme === 'eink'
-  const inspectScope = !monochrome && (props.similarity || !overview.value)
+  // Similarity can recolor the overview without excluding any scored edges.
+  const thresholdExcludesEdges = props.similarity && props.distances.some(distance =>
+    distance !== null && Number.isFinite(distance) && distance > props.maximum)
+  const inspectScope = !monochrome && (!overview.value || thresholdExcludesEdges)
   const active = document.activeElement
   const focusedId = active instanceof HTMLButtonElement && viewport.value?.contains(active) ? active.dataset.node : undefined
   const inspectedNode = monochrome ? undefined : selectedNode.value?.id ?? focusedId
@@ -106,7 +109,12 @@ function draw() {
     else stroke(arc, inspectScope)
   }
   for (const arc of incident) stroke(arc, true, true)
-  if (selected.value) stroke(selected.value, true, true)
+  if (selected.value) {
+    // Put a pattern on the hovered arc so it stays identifiable among other inspected strokes.
+    if (!monochrome) ctx.setLineDash([8 / view.value.scale, 4 / view.value.scale])
+    stroke(selected.value, true, true)
+    if (!monochrome) ctx.setLineDash([])
+  }
   void nextTick(placeTooltip)
 }
 function schedule() { if (!frame) frame = requestAnimationFrame(draw) }
@@ -313,6 +321,6 @@ canvas { display: block; width: 100%; height: clamp(240px, 39vh, 380px); }
 .label-hidden { visibility: hidden; }
 .axis-node:hover, .axis-node:focus-visible { background: var(--paper); color: var(--ink); z-index: 1; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.map-tooltip { position: absolute; z-index: 2; box-sizing: border-box; max-width: min(320px, calc(100% - 16px)); padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); box-shadow: 0 3px 12px #0002; font-size: 12px; line-height: 1.5; pointer-events: none; }
+.map-tooltip { position: absolute; z-index: 2; box-sizing: border-box; max-width: min(320px, calc(100% - 16px)); padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); box-shadow: 0 3px 12px #0002; font-size: 14px; line-height: 1.5; pointer-events: none; }
 @media (max-width: 768px) { canvas { height: 240px; } .map-tools { flex-wrap: wrap; } .map-tools span { flex-basis: 100%; } }
 </style>

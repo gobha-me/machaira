@@ -19,7 +19,7 @@ const payload: CrossReferenceMapPayload = {
 let wrapper: VueWrapper
 let frames: Map<number, FrameRequestCallback>
 let nextFrame: number
-const context = { scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), stroke: vi.fn() }
+const context = { scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), setLineDash: vi.fn(), stroke: vi.fn() }
 const disconnect = vi.fn()
 async function draw() {
   const pending = [...frames.values()]
