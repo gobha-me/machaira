@@ -268,11 +268,18 @@ const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start aud
 // The simple navigation drives the same controller as the standard Listen bar.
 const playback = inject(readerPlaybackKey, null)
 const simplePlayback: ReaderPlayback = {
-  label: computed(() => !listening.value ? 'Listen'
-    : needsAudioGesture.value ? 'Start audio'
-      : listeningError.value ? 'Retry audio'
-        : listeningComplete.value ? 'Replay'
-          : audioPaused.value ? 'Resume' : 'Pause'),
+  state: computed(() => !listening.value ? 'listen'
+    : needsAudioGesture.value ? 'start'
+      : listeningError.value ? 'retry'
+        : listeningComplete.value ? 'replay'
+          : audioPaused.value ? 'resume' : 'pause'),
+  unavailable: computed(() => {
+    if (reader.loadingChapter || !reader.ready) return null
+    if (reader.error) return 'chapter-error'
+    if (scheduledReading.value) return 'scheduled-reading'
+    if (!reader.loadedPassage?.verses.length) return 'no-verses'
+    return hasTTS.value ? null : 'no-voice'
+  }),
   available: computed(() => hasTTS.value && !!reader.loadedPassage?.verses.length && !scheduledReading.value),
   toggle: () => { if (simplePlayback.available.value) togglePlay() },
   stop: stopListening
@@ -908,14 +915,6 @@ function menuNote() {
         Listen
       </button>
     </div>
-
-    <p
-      v-if="settings.simpleMode && !hasTTS"
-      class="simple-audio-notice"
-      role="status"
-    >
-      Read aloud is unavailable. Choose a voice in Settings.
-    </p>
 
     <!-- body -->
     <div
@@ -2696,7 +2695,6 @@ h1 {
 .simple-read .listen-meta { flex: 1; }
 .simple-read .listen-track { flex: 1 0 100%; order: 1; }
 .simple-read .listen-close { min-height: 44px; min-width: 44px; font-size: 16px; }
-.simple-audio-notice { margin: 0; padding: 8px 12px; font-size: 15px; }
 @media (max-width: 768px) {
   .simple-read .topbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .simple-read .topbar > .pick:first-child, .simple-read .trans-pick,

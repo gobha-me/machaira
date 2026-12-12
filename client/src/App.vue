@@ -4,7 +4,7 @@ import { computed, onMounted, onUnmounted, provide, reactive, ref, shallowRef, w
 import { RouterView, useRouter } from 'vue-router'
 import { readPassage } from './router'
 import { Settings as SettingsIcon } from '@lucide/vue'
-import { readerPlaybackKey, type ReaderPlayback } from './composables/readerPlayback'
+import { readerPlaybackKey, type ListenState, type PlaybackUnavailable, type ReaderPlayback } from './composables/readerPlayback'
 import { bookName } from './services/plan'
 import { useAuth } from './stores/auth'
 import { useSettings } from './stores/settings'
@@ -47,7 +47,17 @@ const router = useRouter()
 const playback = shallowRef<ReaderPlayback | null>(null)
 provide(readerPlaybackKey, playback)
 const listenRequest = shallowRef<symbol | null>(null)
-const listenLabel = computed(() => listenRequest.value ? 'Cancel listening' : playback.value?.label.value ?? 'Listen')
+const listenState = computed<ListenState>(() => listenRequest.value ? 'cancel' : playback.value?.state.value ?? 'listen')
+const listenStatus = ref('')
+const listenFailureMessages: Record<PlaybackUnavailable, string> = {
+  'chapter-error': 'Could not start listening because the chapter failed to load.',
+  'scheduled-reading': 'Could not start listening while a scheduled reading is opening.',
+  'no-voice': 'Could not start listening. Choose a voice in Settings.',
+  'no-verses': 'Could not start listening. Open a chapter with text and try again.'
+}
+const listenNotice = computed(() => listenStatus.value ||
+  (playback.value?.unavailable.value === 'no-voice' && !ttsProvider.loading
+    ? 'Read aloud is unavailable. Choose a voice in Settings.' : ''))
 const listenDisabled = computed(() => !listenRequest.value && (todayOpening.value ||
   (router.currentRoute.value.name === 'read' && !playback.value?.available.value)))
 const advancedRoute = computed(() => !['read', 'journal'].includes(String(router.currentRoute.value.name)))
@@ -60,14 +70,16 @@ watch([() => auth.user?.id, () => settings.simpleMode, router.currentRoute, () =
   todayOpening.value = false
 }, { flush: 'sync' })
 
-watch([
-  () => auth.user?.id, () => settings.simpleMode,
-  () => reader.moduleName, () => reader.book, () => reader.chapter
-], () => {
+watch([() => auth.user?.id, () => settings.simpleMode], () => {
   listenRequest.value = null
+  listenStatus.value = ''
+}, { flush: 'sync' })
+watch([() => reader.moduleName, () => reader.book, () => reader.chapter], (_, [module, book]) => {
+  // Discovery may set the first book after Listen has already moved to Read.
+  if (book || (module && module !== reader.moduleName)) listenRequest.value = null
+  listenStatus.value = ''
 }, { flush: 'sync' })
 watch(router.currentRoute, (route, previous) => {
-  if (!listenRequest.value) return
   if (route.name === 'read') {
     if (previous.name !== 'read') return
     // The bare Read URL is replaced once the visible passage finishes loading.
@@ -77,14 +89,24 @@ watch(router.currentRoute, (route, previous) => {
       target.book === loaded.book && target.chapter === loaded.chapter) return
   }
   listenRequest.value = null
+  listenStatus.value = ''
 }, { flush: 'sync' })
-watch([listenRequest, router.currentRoute, () => playback.value?.available.value], ([request, route, available]) => {
-  if (!request || route.name !== 'read' || !available) return
-  listenRequest.value = null
-  playback.value?.toggle()
+watch([
+  listenRequest, router.currentRoute, () => playback.value?.available.value,
+  () => playback.value?.unavailable.value, () => ttsProvider.loading
+], ([request, route, available, unavailable, loadingVoice]) => {
+  if (!request || route.name !== 'read') return
+  if (available) {
+    listenRequest.value = null
+    playback.value?.toggle()
+  } else if (unavailable && (unavailable !== 'no-voice' || !loadingVoice)) {
+    listenRequest.value = null
+    listenStatus.value = listenFailureMessages[unavailable]
+  }
 }, { flush: 'post' })
 
 async function listen() {
+  listenStatus.value = ''
   if (listenRequest.value) {
     listenRequest.value = null
     return
@@ -119,6 +141,7 @@ async function openToday() {
     return
   }
   listenRequest.value = null
+  listenStatus.value = ''
   playback.value?.stop()
   const token = ++todayGeneration
   const route = router.currentRoute.value
@@ -380,7 +403,7 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
     :class="{ 'simple-mode': settings.simpleMode }"
   >
     <RailNav
-      :listen-label="listenLabel"
+      :listen-state="listenState"
       :listen-disabled="listenDisabled"
       @listen="listen"
     />
@@ -420,6 +443,12 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
           role="status"
         >
           {{ todayOpening ? 'Opening today’s reading…' : todayStatus }}
+        </p>
+        <p
+          class="listen-status"
+          role="status"
+        >
+          {{ listenNotice }}
         </p>
       </header>
       <header
@@ -516,7 +545,8 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
 .simple-toolbar { justify-content: flex-start; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
 .simple-toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; font-size: 16px; font-weight: 600; }
 .simple-toolbar button[aria-current="page"] { border-color: var(--accent); text-decoration: underline; }
-.today-status { flex-basis: 100%; margin: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.today-status, .listen-status { flex-basis: 100%; margin: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.listen-status:empty { position: absolute; }
 .simple-mode .feature-error button { min-height: 44px; min-width: 44px; }
 .global-toolbar button.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .feature-errors {

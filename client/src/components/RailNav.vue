@@ -10,16 +10,23 @@ import { useUi, SCREENS } from '../stores/ui'
 import { useReadingPlan } from '../stores/readingPlan'
 import type { ScreenId } from '../stores/ui'
 import ModalDialog from './ui/ModalDialog.vue'
+import type { ListenState } from '../composables/readerPlayback'
 
-const props = defineProps<{ listenLabel?: string; listenDisabled?: boolean }>()
+const props = defineProps<{ listenState?: ListenState; listenDisabled?: boolean }>()
 const emit = defineEmits<{ listen: [] }>()
 const settings = useSettings()
 const route = useRoute()
 const ui = useUi()
-const listenLabel = computed(() => props.listenLabel ?? 'Listen')
-const listenIcon = computed(() => listenLabel.value === 'Cancel listening' ? X
-  : listenLabel.value === 'Pause' ? Pause
-    : listenLabel.value === 'Listen' ? Headphones : Play)
+const listenActions = {
+  listen: { label: 'Listen', icon: Headphones },
+  cancel: { label: 'Cancel listening', icon: X },
+  start: { label: 'Start audio', icon: Play },
+  retry: { label: 'Retry audio', icon: Play },
+  replay: { label: 'Replay', icon: Play },
+  resume: { label: 'Resume', icon: Play },
+  pause: { label: 'Pause', icon: Pause }
+} satisfies Record<ListenState, { label: string; icon: typeof Play }>
+const listenAction = computed(() => listenActions[props.listenState ?? 'listen'])
 const plan = useReadingPlan()
 
 // The Plan tab is opt-in — it only appears once the reading plan is turned on.
@@ -88,11 +95,11 @@ onUnmounted(() => phone.removeEventListener('change', resize))
         @click="emit('listen')"
       >
         <component
-          :is="listenIcon"
+          :is="listenAction.icon"
           :size="24"
           aria-hidden="true"
         />
-        {{ listenLabel }}
+        {{ listenAction.label }}
       </button>
       <button
         type="button"
