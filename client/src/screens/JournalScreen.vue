@@ -4,11 +4,13 @@ import ConnectionsGraph from '../components/ConnectionsGraph.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import { api, type ConnectionNode, type ConnectionsPayload } from '../services/api'
 import { useNotes } from '../stores/notes'
+import { useSettings } from '../stores/settings'
 import { useReader } from '../stores/reader'
 import { useUi, type ScreenId } from '../stores/ui'
 import { resolveConnectionSeeds } from '../utils/connectionsGraph'
 
 const notes = useNotes()
+const settings = useSettings()
 const reader = useReader()
 const ui = useUi()
 const tagDraft = ref('')
@@ -93,7 +95,7 @@ async function loadConnections(): Promise<void> {
   selectedConnectionId.value = null
   connectionsError.value = null
   connectionWarnings.value = []
-  if (!note || note.refs.length === 0) {
+  if (settings.simpleMode || !note || note.refs.length === 0) {
     connectionsLoading.value = false
     return
   }
@@ -163,7 +165,7 @@ async function openConnection(screen: Extract<ScreenId, 'read' | 'study'>): Prom
 
 // Disown the preflight synchronously, before a late chapter response can commit.
 watch([noteKey, selectedConnectionId, () => ui.screen], cancelNavigation, { flush: 'sync' })
-watch([noteKey, () => reader.moduleName], ([key], [previousKey]) => {
+watch([noteKey, () => reader.moduleName, () => settings.simpleMode], ([key], [previousKey]) => {
   // A successful owned open may itself change the reader's translation. Do
   // not reset its graph selection before the accepted navigation can route.
   if (mounted && (key !== previousKey || !openingConnection.value)) void loadConnections()
@@ -184,19 +186,22 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <div class="journal">
+  <div
+    class="journal"
+    :class="{ 'simple-notes': settings.simpleMode }"
+  >
     <!-- list -->
     <div class="list-col">
       <div class="list-head">
         <h1 class="jtitle">
-          Journal
+          {{ settings.simpleMode ? 'Notes' : 'Journal' }}
         </h1>
         <div class="spacer" />
         <button
           class="new hover-accent"
           @click="noteAction(() => notes.create())"
         >
-          New
+          {{ settings.simpleMode ? 'New note' : 'New' }}
         </button>
       </div>
       <p
@@ -266,6 +271,7 @@ onScopeDispose(() => {
         <input
           class="title-input serif"
           :value="notes.current.title"
+          aria-label="Note title"
           placeholder="Untitled note"
           @input="onTitle"
         >
@@ -320,6 +326,7 @@ onScopeDispose(() => {
           <input
             v-model="tagDraft"
             class="tag-input"
+            aria-label="Add tag"
             placeholder="+ tag"
             @keydown.enter="addTag"
           >
@@ -342,7 +349,10 @@ onScopeDispose(() => {
     </div>
 
     <!-- real passage connections -->
-    <div class="conn-col">
+    <div
+      v-if="!settings.simpleMode"
+      class="conn-col"
+    >
       <div class="conn-head">
         <div class="conn-label">
           Connections
@@ -792,4 +802,7 @@ onScopeDispose(() => {
   .list-col { max-height: 230px; overflow-y: auto; }
   .editor-col { padding-top: 34px; }
 }
+.simple-notes .refs, .simple-notes .tags-row { flex-wrap: wrap; }
+.simple-notes :deep(button) { min-height: 44px; min-width: 44px; font-size: 15px; }
+.simple-notes input { min-height: 44px; min-width: 44px; }
 </style>
