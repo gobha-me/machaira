@@ -47,6 +47,7 @@ export interface ReaderPreferences {
   showFootnotes: boolean
   showStrongs: boolean
   studyPartnerOpen: boolean
+  simpleMode: boolean
   defaultModuleName: string | null
   compareModuleNames: string[] | null
   commentaryModuleName: string | null
@@ -123,6 +124,7 @@ export function parsePreferences(value: unknown, includeTypography = true): Part
     showFootnotes: (input) => typeof input === 'boolean',
     showStrongs: (input) => typeof input === 'boolean',
     studyPartnerOpen: (input) => typeof input === 'boolean',
+    simpleMode: (input) => typeof input === 'boolean',
     defaultModuleName: (input) => input === null || validModuleName(input),
     compareModuleNames: (input) => input === null || (Array.isArray(input) && input.length <= 128 && input.every(validModuleName)),
     commentaryModuleName: (input) => input === null || validModuleName(input),

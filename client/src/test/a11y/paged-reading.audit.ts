@@ -117,6 +117,7 @@ test('middle-third verse actions and inline editor coexist with paging at 320px'
   await page.setViewportSize({ width: 320, height: 740 })
   await expect.poll(async () => (await visibleText(page)).verticalOverflow).toBe(0)
   expect(await page.locator('.body').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+  expect(await pageStatus(page).evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(14)
   for (const control of [next(page), previous(page)]) {
     const box = (await control.boundingBox())!
     expect(box.width).toBeGreaterThanOrEqual(44)
