@@ -59,8 +59,8 @@ const connections: ConnectionsPayload = {
   semanticState: 'ready', warnings: []
 }
 
-export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { compare = false, readerFont, startAnonymous = false, visibility = false }: { compare?: boolean; startAnonymous?: boolean; visibility?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
-  const preferences = { preferences: { theme, accent: '#8A3B34', defaultModuleName: 'WEB', ...(readerFont ? { readerFont } : {}) }, updated_at: now }
+export async function mockApp(context: BrowserContext, theme: Theme, firstSignIn = false, { accent = '#8A3B34', compare = false, readerFont, startAnonymous = false, visibility = false }: { accent?: string; compare?: boolean; startAnonymous?: boolean; visibility?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
+  const preferences = { preferences: { theme, accent, defaultModuleName: 'WEB', ...(readerFont ? { readerFont } : {}) }, updated_at: now }
   let savedPreferences: UserPreferences = preferences
   const user = { id: 'audit', username: 'Audit reader', role: 'member', mustChangePassword: firstSignIn, setupCompleted: !firstSignIn }
   const unexpected: string[] = []
