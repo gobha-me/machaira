@@ -56,19 +56,7 @@
       {
         "screen": "map similarity",
         "theme": "paper",
-        "viewport": 320,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map similarity",
-        "theme": "paper",
         "viewport": 1280,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map similarity",
-        "theme": "ink",
-        "viewport": 320,
         "maxNodes": 66
       },
       {
@@ -80,19 +68,7 @@
       {
         "screen": "map similarity",
         "theme": "cream",
-        "viewport": 320,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map similarity",
-        "theme": "cream",
         "viewport": 1280,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map similarity",
-        "theme": "softBlue",
-        "viewport": 320,
         "maxNodes": 66
       },
       {
