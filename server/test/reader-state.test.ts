@@ -60,8 +60,8 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
 
     const url = '/api/me/preferences'
     const accountTints = [
-      { cookie: ownerCookie, saved: { preferences: { theme: 'cream' }, updated_at: 103 } },
-      { cookie: memberCookie, saved: { preferences: { theme: 'softBlue' }, updated_at: 103 } }
+      { cookie: ownerCookie, saved: { preferences: { theme: 'cream', simpleMode: true }, updated_at: 103 } },
+      { cookie: memberCookie, saved: { preferences: { theme: 'softBlue', simpleMode: false }, updated_at: 103 } }
     ]
     for (const { cookie, saved } of accountTints) {
       const response = await app.inject({ method: 'PUT', url, headers: { cookie }, payload: saved })
@@ -73,6 +73,13 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
       assert.equal(response.statusCode, 200)
       assert.deepEqual(response.json(), saved)
     }
+    // Old clients omitting this preference preserve it; explicit false switches it off.
+    const older = await app.inject({ method: 'PUT', url, headers: { cookie: ownerCookie },
+      payload: { preferences: { theme: 'paper' }, updated_at: 104 } })
+    assert.deepEqual(older.json(), { preferences: { theme: 'paper', simpleMode: true }, updated_at: 104 })
+    const off = await app.inject({ method: 'PUT', url, headers: { cookie: ownerCookie },
+      payload: { preferences: { simpleMode: false }, updated_at: 105 } })
+    assert.deepEqual(off.json(), { preferences: { simpleMode: false }, updated_at: 105 })
   } finally { await app.close() }
 })
 
@@ -91,7 +98,8 @@ it('rejects malformed, oversized and coercible inputs without changing stored da
       ]],
       [typographyPreferencesUrl, prefs, [
         { preferences: null }, { preferences: [] }, { preferences: { theme: 'sepia' } },
-        { preferences: { followAlong: 'false' } }, { preferences: { textScale: 0.89 } }, { preferences: { textScale: 1.41 } },
+        { preferences: { followAlong: 'false' } },
+        ...['false', 0, 1, null, [], {}].map((simpleMode) => ({ preferences: { simpleMode } })), { preferences: { textScale: 0.89 } }, { preferences: { textScale: 1.41 } },
         { preferences: { ...prefs.preferences, lineHeight: '2.2' }, updated_at: 101 },
         { preferences: { ...prefs.preferences, maxLineWidth: 761 }, updated_at: 101 },
         { preferences: { ...prefs.preferences, verseLayout: 'poetry' }, updated_at: 101 },

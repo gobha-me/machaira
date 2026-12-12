@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import userEvent from '@testing-library/user-event'
-import { nextTick } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { getByLabelText, getByRole, queryByRole, within } from '@testing-library/dom'
 import App from './App.vue'
 import ReadScreen from './screens/ReadScreen.vue'
@@ -26,6 +26,7 @@ import { useChatConversations } from './stores/chatConversations'
 import { useReadingPlan } from './stores/readingPlan'
 import { useAiProvider } from './stores/aiProvider'
 import { READER_FONT_SAMPLE } from './readerFonts'
+import * as scheduledReading from './composables/useScheduledReading'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -861,6 +862,220 @@ describe('general-book reader navigation', () => {
     expect(router.currentRoute.value.path).toBe('/search')
     expect(app.get('button.result').text()).toContain(title)
     expect(api.search).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Simple mode navigation', () => {
+  const speak = vi.fn()
+
+  beforeEach(() => {
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: { simpleMode: true }, updated_at: 10 })
+    vi.mocked(api.readingCursor).mockResolvedValue({ moduleName: 'WEB', book: 'Gen', chapter: 1, updated_at: 10 })
+    vi.mocked(api.chapter).mockImplementation(async (_module, _book, chapter) => simplePassage(chapter))
+    vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    speak.mockClear()
+    vi.stubGlobal('SpeechSynthesisUtterance', class {
+      constructor(readonly text: string) {}
+    })
+    vi.stubGlobal('speechSynthesis', { speak, cancel: vi.fn() })
+  })
+
+  function simplePassage(chapter: number): ChapterPayload {
+    const data = passage(chapter)
+    data.verses[0]!.text = `Text of Genesis ${chapter}`
+    return data
+  }
+
+  function button(app: VueWrapper, name: string) {
+    return new DOMWrapper(getByRole<HTMLButtonElement>(app.element, 'button', { name }))
+  }
+
+  async function listenWhileChapterLoads(app: VueWrapper) {
+    const pending = deferred<ChapterPayload>()
+    vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
+    const loading = useReader().setChapter(2)
+    expect(api.chapter).toHaveBeenLastCalledWith('WEB', 'Gen', 2)
+    await button(app, 'Listen').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('read')
+    expect(useReader().loadingChapter).toBe(true)
+    expect(speak).not.toHaveBeenCalled()
+    return async () => {
+      pending.resolve(simplePassage(2))
+      await loading
+      await flushPromises()
+    }
+  }
+
+  it.each(['/journal', '/settings'])('plays once when the requested passage finishes loading from %s', async (path) => {
+    const app = await startApp(path)
+    const finishLoading = await listenWhileChapterLoads(app)
+
+    await finishLoading()
+
+    expect(app.get('.read h1').text()).toBe('Genesis 2')
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/2')
+    expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Text of Genesis 2' }))
+    expect(button(app, 'Pause').element.disabled).toBe(false)
+  })
+
+  it.each(['Cancel listening', 'Notes'])('discards pending playback when the user chooses %s', async (action) => {
+    const app = await startApp('/journal')
+    const finishLoading = await listenWhileChapterLoads(app)
+
+    await button(app, action).trigger('click')
+    await flushPromises()
+    await finishLoading()
+    if (action === 'Notes') await button(app, 'Read').trigger('click')
+    await flushPromises()
+
+    expect(app.get('.read h1').text()).toBe('Genesis 2')
+    expect(speak).not.toHaveBeenCalled()
+    expect(button(app, 'Listen').element.disabled).toBe(false)
+  })
+
+  it('cancels pending playback when the reader changes chapters', async () => {
+    const app = await startApp('/journal')
+    const finishLoading = await listenWhileChapterLoads(app)
+    const next = app.get('.chapter-nav-top [aria-label="Next chapter: Genesis 3"]')
+
+    await next.trigger('click')
+    await flushPromises()
+    await finishLoading()
+
+    expect(app.get('.read h1').text()).toBe('Genesis 3')
+    expect(speak).not.toHaveBeenCalled()
+    expect(button(app, 'Listen').element.disabled).toBe(false)
+  })
+
+  function expectListenUnavailable(app: VueWrapper, message: string) {
+    expect(app.findAll('[role="status"]').map((status) => status.text())).toContain(message)
+    expect(button(app, 'Listen').element.disabled).toBe(true)
+    expect(queryByRole(app.element, 'button', { name: 'Cancel listening' })).toBeNull()
+    expect(speak).not.toHaveBeenCalled()
+  }
+
+  it('clears pending playback when no voice is available after loading', async () => {
+    vi.stubGlobal('speechSynthesis', undefined)
+    const app = await startApp('/journal')
+    const finishLoading = await listenWhileChapterLoads(app)
+
+    await finishLoading()
+
+    expectListenUnavailable(app, 'Could not start listening. Choose a voice in Settings.')
+  })
+
+  it('clears pending playback when the chapter fails to load', async () => {
+    const app = await startApp('/journal')
+    const pending = deferred<ChapterPayload>()
+    vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
+    const loading = useReader().setChapter(2)
+    await button(app, 'Listen').trigger('click')
+    await flushPromises()
+    expect(button(app, 'Cancel listening').element.disabled).toBe(false)
+
+    pending.reject(new Error('Chapter request failed'))
+    await loading
+    await flushPromises()
+
+    expectListenUnavailable(app, 'Could not start listening because the chapter failed to load.')
+  })
+
+  it('clears pending playback when a scheduled reading is opening', async () => {
+    vi.spyOn(scheduledReading, 'useScheduledReading').mockReturnValue({
+      requested: ref({ book: 'Gen', chapter: 2 }),
+      requestedLabel: computed(() => 'Genesis 2'),
+      error: ref(null),
+      open: vi.fn()
+    })
+    const app = await startApp('/journal')
+
+    await button(app, 'Listen').trigger('click')
+    await flushPromises()
+
+    expectListenUnavailable(app, 'Could not start listening while a scheduled reading is opening.')
+  })
+
+  it('keeps a cold Listen request while the first passage is discovered', async () => {
+    const installed = await api.catalog()
+    vi.mocked(api.catalog).mockResolvedValueOnce({ ...installed, modules: [] })
+    const app = await startApp('/journal')
+    const reader = useReader()
+    expect(router.currentRoute.value.name).toBe('journal')
+    expect(reader.loadedPassage).toBeNull()
+    expect(reader.book).toBeNull()
+
+    const books = await api.books('WEB')
+    const discovery = deferred<typeof books>()
+    const chapter = deferred<ChapterPayload>()
+    vi.mocked(api.books).mockReturnValueOnce(discovery.promise)
+    vi.mocked(api.chapter).mockReturnValueOnce(chapter.promise)
+    await useLibrary().load(true)
+    expect(reader.loadingChapter).toBe(true)
+
+    await button(app, 'Listen').trigger('click')
+    await flushPromises()
+    discovery.resolve(books)
+    await flushPromises()
+    expect(reader.book).toBe('Gen')
+    expect(button(app, 'Cancel listening').element.disabled).toBe(false)
+    chapter.resolve(simplePassage(1))
+    await flushPromises()
+
+    expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Text of Genesis 1' }))
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/1')
+  })
+
+  it('opens a delayed Today’s reading from Read and updates the passage URL', async () => {
+    vi.mocked(readingPlanDb.get).mockResolvedValue({ id: 'plan', enabled: true, startDate: null, completed: [] })
+    const app = await startApp('/read/WEB/Gen/2')
+    const pending = deferred<ChapterPayload>()
+    vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
+    const today = button(app, "Today's reading")
+
+    await today.trigger('click')
+    await flushPromises()
+    expect(api.chapter).toHaveBeenLastCalledWith('WEB', 'Gen', 1)
+    expect(today.element.disabled).toBe(true)
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/2')
+
+    pending.resolve(simplePassage(1))
+    await flushPromises()
+
+    expect(app.get('.read h1').text()).toBe('Genesis 1')
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/1')
+    expect(today.element.disabled).toBe(false)
+    expect(button(app, 'Listen').element.disabled).toBe(false)
+    expect(app.text()).not.toContain('Opening today’s reading…')
+  })
+
+  it('clears a pending Today’s reading when the reader navigates to a different chapter', async () => {
+    vi.mocked(readingPlanDb.get).mockResolvedValue({ id: 'plan', enabled: true, startDate: null, completed: [] })
+    const app = await startApp('/read/WEB/Gen/2')
+    const pending = deferred<ChapterPayload>()
+    vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
+    const today = button(app, "Today's reading")
+
+    await today.trigger('click')
+    await flushPromises()
+    expect(api.chapter).toHaveBeenLastCalledWith('WEB', 'Gen', 1)
+    expect(today.element.disabled).toBe(true)
+    expect(button(app, 'Listen').element.disabled).toBe(true)
+    expect(app.text()).toContain('Opening today’s reading…')
+
+    await router.push('/read/WEB/Gen/3')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('read')
+    expect(app.get('.read h1').text()).toBe('Genesis 3')
+    expect(today.element.disabled).toBe(false)
+    expect(button(app, 'Listen').element.disabled).toBe(false)
+    expect(app.text()).not.toContain('Opening today’s reading…')
+
+    pending.resolve(simplePassage(1))
+    await flushPromises()
+    expect(app.get('.read h1').text()).toBe('Genesis 3')
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/3')
   })
 })
 

@@ -17,7 +17,7 @@ import {
 
 const KEY = 'sword.settings.v1'
 export type SetupPreferences = Pick<Partial<ReaderPreferences>,
-  'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI' | 'readerFont'>
+  'defaultModuleName' | 'textScale' | 'extraSpacing' | 'browserVoiceURI' | 'readerFont' | 'simpleMode'>
 
 type TypographyField = typeof READER_TYPOGRAPHY_FIELDS[number]
 type PendingTypography = Partial<Record<TypographyField, number>>
@@ -100,6 +100,7 @@ function defaults(): ReaderPreferences {
     showFootnotes: true,
     showStrongs: false,
     studyPartnerOpen: false,
+    simpleMode: false,
     defaultModuleName: null,
     compareModuleNames: null,
     commentaryModuleName: null,
@@ -213,6 +214,10 @@ export const useSettings = defineStore('settings', {
       }
       // Both typography edits and the snapshot must share one persisted revision.
       this.persist('readerFont', 'lineHeight', 'dyslexiaPresetSnapshot')
+    },
+    setSimpleMode(enabled: boolean) {
+      this.simpleMode = enabled
+      this.persist()
     },
     setTheme(theme: ThemeId) {
       const dismissed = this.dismissDyslexiaPresetIf(this.theme !== theme)

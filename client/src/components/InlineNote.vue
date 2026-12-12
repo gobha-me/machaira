@@ -5,7 +5,7 @@ import { useNotes } from '../stores/notes'
 import { useUi } from '../stores/ui'
 import MarkdownContent from './MarkdownContent.vue'
 
-const props = defineProps<{ note: Note }>()
+const props = defineProps<{ note: Note; simple?: boolean }>()
 const notes = useNotes()
 const ui = useUi()
 const editing = ref(false)
@@ -58,7 +58,7 @@ function openJournal() {
     <a
       href="#/journal"
       @click.prevent="openJournal"
-    >Open in Journal</a>
+    >{{ simple ? 'Open in Notes' : 'Open in Journal' }}</a>
     <button
       :disabled="notes.deleting[note.id]"
       @click="remove"
