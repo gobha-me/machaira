@@ -17,7 +17,7 @@ function parsePreferencesPatch(body: unknown): UserPreferences | string {
   const value = parseUserPreferences({ preferences: body.set, updated_at: body.at })
   if (!value) return 'Invalid preference value or millisecond timestamp "at"'
   // PUT drops unknown keys. PATCH must reject the entire edit if any were dropped.
-  if (Object.keys(body.set).length !== Object.keys(value.preferences).length) return 'Unknown preference key in "set"'
+  if (Object.keys(body.set).some(key => !Object.hasOwn(value.preferences, key))) return 'Unknown preference key in "set"'
   return value
 }
 
@@ -61,16 +61,18 @@ export async function registerReaderState(app: FastifyInstance, db: MachairaData
     updated_at = excluded.updated_at
     WHERE excluded.updated_at > user_preferences.updated_at`)
 
-  // json_set preserves explicit JSON nulls. PATCH follows request order, even on timestamp ties.
+  // json_set preserves explicit JSON nulls. Ignore stale PATCHes and let the later request win ties.
   const setPreference = db.prepare(`INSERT INTO user_preferences (user_id, preferences_json, updated_at)
     VALUES (@userId, json_object(@key, json(@value)), @at) ON CONFLICT(user_id) DO UPDATE SET
     preferences_json = json_set(user_preferences.preferences_json, '$.' || @key, json(@value)),
-    updated_at = excluded.updated_at`)
+    updated_at = excluded.updated_at
+    WHERE excluded.updated_at >= user_preferences.updated_at`)
   const patchPreferences = db.transaction((userId: string, { preferences: set, updated_at: at }: UserPreferences) => {
     for (const [key, value] of Object.entries(set)) {
       setPreference.run({ userId, key, value: JSON.stringify(value), at })
     }
     const result = getPreferences(userId, true)!
+    if (at < result.updated_at) return result
     const touchesPreset = ['theme', 'extraSpacing', 'readerFont', 'lineHeight', 'dyslexiaPresetSnapshot']
       .some(key => Object.hasOwn(set, key))
     if (touchesPreset && result.preferences.dyslexiaPresetSnapshot && !presetMatches(result.preferences)) {

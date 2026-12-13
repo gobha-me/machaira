@@ -39,9 +39,35 @@ it('PATCH preserves the latest choices on other devices and returns the full typ
   assert.deepEqual(phone.json(), { preferences: expected, updated_at: 103 })
   assert.deepEqual(await read(), phone.json())
 
+  const legacy = await app.inject({
+    method: 'PUT', url, headers: { cookie }, payload: { preferences: { theme: 'paper', defaultModuleName: 'WEB' }, updated_at: 101 }
+  })
+  assert.equal(legacy.statusCode, 200)
+  assert.deepEqual(await read(), phone.json())
+
   const clear = await patch({ set: { readerFont: null, browserVoiceURI: null }, at: 104 })
   assert.deepEqual(clear.json(), { preferences: { ...expected, readerFont: null, browserVoiceURI: null }, updated_at: 104 })
   assert.deepEqual(await read(), clear.json())
+})
+
+it('ignores a delayed PATCH and keeps the timestamp that guards against stale legacy PUTs', async (t) => {
+  const { app, cookie, patch, read } = await setup(t)
+  const current = { preferences: { theme: 'ink', defaultModuleName: 'KJV' }, updated_at: 103 }
+  assert.equal((await patch({ set: { defaultModuleName: 'KJV' }, at: 102 })).statusCode, 200)
+  assert.deepEqual((await patch({ set: { theme: 'ink' }, at: 103 })).json(), current)
+
+  const delayed = await patch({ set: { theme: 'paper', simpleMode: true }, at: 50 })
+  assert.equal(delayed.statusCode, 200)
+  assert.deepEqual(delayed.json(), current)
+  assert.deepEqual(await read(), current)
+
+  const legacy = await app.inject({
+    method: 'PUT', url, headers: { cookie },
+    payload: { preferences: { theme: 'cream', defaultModuleName: 'WEB' }, updated_at: 60 }
+  })
+  assert.equal(legacy.statusCode, 200)
+  assert.deepEqual(legacy.json(), current)
+  assert.deepEqual(await read(), current)
 })
 
 it('PATCH rejects the entire request for invalid fields or malformed envelopes', async (t) => {
