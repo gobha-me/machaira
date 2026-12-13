@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  dyslexiaPresetValues,
   parsePreferences,
   parseReadingCursor,
   parseUserPreferences,
@@ -84,6 +85,12 @@ describe('account-synced reader contracts', () => {
         assert.equal(parsePreferences({ theme: 'paper', [key]: value }), null, key)
       }
     }
+  })
+
+  it('round-trips E-ink while retaining an accent for other themes and preserves E-ink in the dyslexia preset', () => {
+    const value = { preferences: { theme: 'eink', accent: '#3B5280' }, updated_at: 42 }
+    assert.deepEqual(parseUserPreferences(value), value)
+    assert.equal(dyslexiaPresetValues('eink').theme, 'eink')
   })
 
   it('validates themes and complete six-digit accent colors', () => {
@@ -223,4 +230,14 @@ it('validates complete dyslexia preset snapshots and hides them from legacy clie
     { ...dyslexiaPresetSnapshot, lineHeight: 3 }, { ...dyslexiaPresetSnapshot, unexpected: 1 },
     { theme: 'ink', extraSpacing: true, lineHeight: 2 }
   ]) assert.equal(parsePreferences({ dyslexiaPresetSnapshot: bad }), null)
+})
+
+it('round-trips reading modes and leaves the preference absent in older snapshots', () => {
+  assert.deepEqual(parsePreferences({ theme: 'paper' }), { theme: 'paper' })
+  for (const readingMode of ['scroll', 'pages']) {
+    assert.deepEqual(parsePreferences({ readingMode }), { readingMode })
+  }
+  for (const readingMode of [null, false, 'paged', 'Pages']) {
+    assert.equal(parsePreferences({ readingMode }), null)
+  }
 })

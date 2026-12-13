@@ -8,7 +8,9 @@ export interface ReadingCursor {
 
 export const READER_LINE_HEIGHTS: readonly number[] = [1.5, 1.7, 1.85, 2, 2.2]
 export const READER_LINE_WIDTHS: readonly number[] = [280, 360, 480, 620, 680, 760]
-export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont', 'dyslexiaPresetSnapshot'] as const
+export const READER_TYPOGRAPHY_FIELDS = ['lineHeight', 'maxLineWidth', 'verseLayout', 'readerFont', 'dyslexiaPresetSnapshot', 'readingMode'] as const
+
+export type ReadingMode = 'scroll' | 'pages'
 
 export type ReaderFont = 'atkinson' | 'opendyslexic' | 'lexend'
 
@@ -19,20 +21,20 @@ export interface DyslexiaPresetSnapshot {
   lineHeight: number
 }
 
-/** One coordinated preset; Ink is never changed to a light page. */
+/** Preserve themes chosen for dark or monochrome reading when applying the preset. */
 export function dyslexiaPresetValues(theme: ReaderPreferences['theme']): DyslexiaPresetSnapshot {
-  return { theme: theme === 'ink' ? 'ink' : 'cream', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 }
+  return { theme: theme === 'ink' || theme === 'eink' ? theme : 'cream', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 }
 }
 
 export interface ReaderPreferences {
-  /** `cream` and `softBlue` are light reading-comfort tints; `paper` and `ink` are the base themes. */
-  theme: 'paper' | 'ink' | 'cream' | 'softBlue'
+  theme: 'paper' | 'ink' | 'cream' | 'softBlue' | 'eink'
   accent: string
   textScale: number
   extraSpacing: boolean
   lineHeight: number
   maxLineWidth: number
   verseLayout: 'paragraph' | 'verse-per-line'
+  readingMode?: ReadingMode
   /** Null/absent uses the default scripture and UI font pairing. */
   readerFont?: ReaderFont | null
   /** Present and non-null only while the preset is active; null explicitly dismisses it. */
@@ -62,7 +64,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function validTheme(value: unknown): boolean {
-  return value === 'paper' || value === 'ink' || value === 'cream' || value === 'softBlue'
+  return value === 'paper' || value === 'ink' || value === 'cream' || value === 'softBlue' || value === 'eink'
 }
 
 function validReaderFont(value: unknown): boolean {
@@ -110,6 +112,7 @@ export function parsePreferences(value: unknown, includeTypography = true): Part
     lineHeight: validLineHeight,
     maxLineWidth: (input) => typeof input === 'number' && READER_LINE_WIDTHS.includes(input),
     verseLayout: (input) => input === 'paragraph' || input === 'verse-per-line',
+    readingMode: (input) => input === 'scroll' || input === 'pages',
     readerFont: validReaderFont,
     dyslexiaPresetSnapshot: validDyslexiaSnapshot,
     followAlong: (input) => typeof input === 'boolean',

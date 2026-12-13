@@ -1,13 +1,16 @@
 // Design tokens transcribed from the Sword.dc.html prototype (applyVars()).
 
-export type ThemeId = 'paper' | 'ink' | 'cream' | 'softBlue'
+import type { ReaderPreferences } from '@machaira/scripture'
+
+export type ThemeId = ReaderPreferences['theme']
 
 /** Settings order and labels. Cream and soft blue are reading-comfort background tints. */
 export const THEMES: readonly { id: ThemeId; label: string }[] = [
   { id: 'paper', label: 'Paper' },
   { id: 'cream', label: 'Cream' },
   { id: 'softBlue', label: 'Soft blue' },
-  { id: 'ink', label: 'Ink' }
+  { id: 'ink', label: 'Ink' },
+  { id: 'eink', label: 'E-ink' }
 ]
 
 export interface Palette {
@@ -56,6 +59,15 @@ export const PALETTES: Record<ThemeId, Palette> = {
     line: '#CAD5E2',
     soft: '#D8E2ED',
     gold: '#6D5419'
+  },
+  eink: {
+    paper: '#FFFFFF',
+    card: '#FFFFFF',
+    ink: '#000000',
+    muted: '#000000',
+    line: '#000000',
+    soft: '#FFFFFF',
+    gold: '#000000'
   }
 }
 
@@ -80,7 +92,6 @@ export const TEXT_SCALE_MAX = 1.4
 export const TEXT_SCALE_STEP = 0.05
 
 // Themes whose display redraws slowly (e-ink) and so reduce motion unless the member opts out.
-// The E-ink theme (#255) joins this set when it lands; current themes keep motion by default.
 const MOTION_REDUCING_THEMES: ReadonlySet<string> = new Set(['eink'])
 
 export type ReduceMotion = 'system' | 'on' | 'off'
@@ -117,7 +128,9 @@ export function applyVars(
   el.style.setProperty('--gold', p.gold)
   el.dataset.theme = opts.theme
   const dark = opts.theme === 'ink'
-  el.style.setProperty('--accent', dark ? INK_ACCENTS[opts.accent.toUpperCase()] ?? opts.accent : opts.accent)
-  el.style.setProperty('--on-accent', dark ? p.paper : ON_ACCENT)
+  const monochrome = opts.theme === 'eink'
+  const accent = dark ? INK_ACCENTS[opts.accent.toUpperCase()] ?? opts.accent : opts.accent
+  el.style.setProperty('--accent', monochrome ? p.ink : accent)
+  el.style.setProperty('--on-accent', dark || monochrome ? p.paper : ON_ACCENT)
   el.style.setProperty('--vs', String(opts.textScale))
 }

@@ -1,5 +1,6 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
+import { useSettings } from '../stores/settings'
 import { crossReferencesForVerses } from '../utils/crossReferences'
 import { hasNativeTextSelection } from '../utils/textSelection'
 import {
@@ -9,7 +10,47 @@ import {
   type NativeTouchSuppression
 } from '../utils/longPress'
 
+const underlineStyles = ['solid', 'dashed', 'double', 'dotted'] as const
+
+function highlightColorName(color: string): string {
+  const value = color.trim()
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value)?.[1]
+  const rgb = /^rgba?\(\s*([\d.]+%?)[,\s]+([\d.]+%?)[,\s]+([\d.]+%?)\s*(?:[,/][^)]*)?\)$/i.exec(value)
+  let channels: number[]
+  if (hex) {
+    const digits = hex.length < 5 ? [...hex].map((digit) => digit + digit).join('') : hex
+    channels = [0, 2, 4].map((offset) => Number.parseInt(digits.slice(offset, offset + 2), 16))
+  } else if (rgb) {
+    channels = rgb.slice(1, 4).map((channel) => parseFloat(channel) * (channel.endsWith('%') ? 2.55 : 1))
+  } else {
+    // Preserve CSS colour names and show the stored colour value for other formats.
+    return value
+  }
+
+  const [red, green, blue] = channels as [number, number, number]
+  const brightest = Math.max(red, green, blue)
+  const darkest = Math.min(red, green, blue)
+  const range = brightest - darkest
+  if (brightest < 28) return 'Black'
+  if (darkest > 225) return 'White'
+  if (range < 18) return 'Grey'
+
+  const sector = brightest === red ? (green - blue) / range
+    : brightest === green ? 2 + (blue - red) / range : 4 + (red - green) / range
+  const hue = (sector * 60 + 360) % 360
+  if (hue < 15 || hue >= 345) return (brightest + darkest) / 2 > 170 ? 'Pink' : 'Red'
+  if (hue < 38) return 'Orange'
+  if (hue < 57) return 'Gold'
+  if (hue < 72) return 'Yellow'
+  if (hue < 165) return 'Green'
+  if (hue < 198) return 'Teal'
+  if (hue < 265) return 'Blue'
+  if (hue < 320) return 'Purple'
+  return 'Pink'
+}
+
 interface UsePassageMenuOptions {
+  visibleVerses?: () => readonly { n: number }[]
   // A tagged-word lookup never changes the verse selection.
   onWordTap?: (verse: number, strongs: string[], target: HTMLElement) => void | Promise<void>
 }
@@ -18,6 +59,23 @@ interface UsePassageMenuOptions {
 // The reader store owns the selection.
 export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
   const reader = useReader()
+  const settings = useSettings()
+  const monochrome = computed(() => settings.theme === 'eink')
+  const highlightPresentations = computed(() => {
+    const verses = opts.visibleVerses?.() ?? reader.loadedPassage?.verses ?? []
+    const visibleColors = verses.map(({ n }) => reader.highlightColor(n)).filter(color => color !== null)
+    const colors = [...new Set(visibleColors)].sort()
+    return new Map(colors.map((color, index) => [color, {
+      underline: underlineStyles[index % underlineStyles.length],
+      label: colors.length > 1 ? '[' + (index + 1) + ']' : null,
+      colorName: highlightColorName(color)
+    }]))
+  })
+
+  function highlightPresentation(n: number) {
+    const color = monochrome.value ? reader.highlightColor(n) : null
+    return color ? highlightPresentations.value.get(color) : undefined
+  }
 
   const menuPos = ref({ x: 0, y: 0 })
   // Starts dismissed: the selection lives in the shared store, so a screen can mount with one
@@ -57,6 +115,7 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
 
   // A highlight wins over the selection tint.
   function verseBg(n: number): string {
+    if (monochrome.value) return 'transparent'
     const hl = reader.highlightColor(n)
     if (hl) return hl
     if (reader.selectedVerses.includes(n)) return 'color-mix(in oklab, var(--accent) 12%, transparent)'
@@ -227,6 +286,8 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     selectionLabel,
     highlightActionAvailable,
     highlightActionLabel,
+    highlightPresentation,
+    monochrome,
     selectionCrossReferences,
     crossReferencesAvailable,
     crossReferencesReason,
