@@ -279,8 +279,8 @@ export function availableBrowserVoices(): SpeechSynthesisVoice[] {
 
 function browserEnvironment(): ReadAloudEnvironment {
   const speechAvailable = typeof window !== 'undefined'
-    && 'speechSynthesis' in window
-    && typeof SpeechSynthesisUtterance !== 'undefined'
+    && !!window.speechSynthesis
+    && typeof SpeechSynthesisUtterance === 'function'
   const audioAvailable = typeof Audio !== 'undefined'
     && typeof URL !== 'undefined'
     && typeof URL.createObjectURL === 'function'

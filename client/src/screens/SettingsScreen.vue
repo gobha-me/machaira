@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { localProviderEndpoint } from '@machaira/scripture'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences } from '@machaira/scripture'
+import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences, type ReadingMode } from '@machaira/scripture'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
 import { useReader } from '../stores/reader'
+import { useLibrary } from '../stores/library'
 import { useNotes } from '../stores/notes'
 import { useAuth } from '../stores/auth'
 import { useAiProvider } from '../stores/aiProvider'
@@ -41,6 +42,7 @@ import {
   type TtsTier
 } from '../services/api'
 import Toggle from '../components/ui/Toggle.vue'
+import SimpleModeSwitch from '../components/ui/SimpleModeSwitch.vue'
 import ReaderFontPicker from '../components/ui/ReaderFontPicker.vue'
 import DiscoveryCombobox from '../components/ui/DiscoveryCombobox.vue'
 import ProviderSecretInput from '../components/ui/ProviderSecretInput.vue'
@@ -59,6 +61,7 @@ const settings = useSettings()
 const selectedAccent = computed(() => settings.effectiveAccent.toUpperCase())
 const readingPlan = useReadingPlan()
 const reader = useReader()
+const library = useLibrary()
 const notes = useNotes()
 const auth = useAuth()
 const aiProvider = useAiProvider()
@@ -160,10 +163,15 @@ const embeddingBatchSizeValid = computed(() => Number.isSafeInteger(embeddingBat
   && embeddingBatchSize.value >= 1 && embeddingBatchSize.value <= 64)
 const visibleDefaultModule = computed(() =>
   reader.installedBibles.some(module => module.name === settings.defaultModuleName) ? settings.defaultModuleName ?? '' : '')
+const automaticModuleLabel = computed(() => {
+  const bibles = reader.installedBibles
+  // Match the reader's fresh-start fallback for an unset default.
+  const module = bibles.find((item) => item.name.toUpperCase() === 'WEB') ?? bibles[0]
+  return module ? `Automatic (${module.label})` : 'Automatic'
+})
 const defaultModuleLabel = computed(() => {
-  if (!settings.defaultModuleName) return 'Automatic (WEB)'
   const module = reader.installedBibles.find((item) => item.name === settings.defaultModuleName)
-  return module ? `${module.label} — ${module.description}` : settings.defaultModuleName
+  return module ? `${module.label} — ${module.description}` : automaticModuleLabel.value
 })
 
 const PROVIDER_DEFAULTS: Record<AiProviderKind, string> = {
@@ -416,8 +424,9 @@ function inCompare(name: string): boolean {
 }
 
 function toggleCompare(name: string) {
-  const installed = reader.installedBibles.map((m) => m.name)
-  const current = settings.compareModuleNames ?? installed.slice() // materialize on first edit
+  const current = settings.compareModuleNames ?? library.installedModules
+    .filter((module) => module.kind === 'scripture')
+    .map((module) => module.name)
   settings.setCompareModules(
     current.includes(name) ? current.filter((n) => n !== name) : [...current, name]
   )
@@ -869,11 +878,29 @@ async function cancelSemanticIndex(): Promise<void> {
 </script>
 
 <template>
-  <div class="scroll">
+  <div
+    class="scroll"
+    :class="{ 'simple-settings': settings.simpleMode }"
+  >
     <div class="wrap">
       <h1 class="serif">
         Settings
       </h1>
+
+      <div class="card">
+        <div class="row">
+          <div class="row-text">
+            <SimpleModeSwitch
+              :model-value="settings.simpleMode"
+              @update:model-value="settings.setSimpleMode"
+            />
+            <p class="simple-description">
+              Keep navigation to Read, Listen and Notes, with larger controls and one-tap Today's reading.
+              Turn off Simple mode to show all study tools again.
+            </p>
+          </div>
+        </div>
+      </div>
 
       <AccountSettings />
 
@@ -888,7 +915,7 @@ async function cancelSemanticIndex(): Promise<void> {
               Theme
             </div>
             <div class="row-sub">
-              Paper for daylight, ink for evenings, cream or soft blue for a gentler tint
+              Paper for daylight, Ink for evenings, E-ink for black and white, or a gentler tint
             </div>
           </div>
           <div class="spacer" />
@@ -897,6 +924,7 @@ async function cancelSemanticIndex(): Promise<void> {
               v-for="t in THEMES"
               :key="t.id"
               class="seg"
+              :class="{ 'eink-choice': t.id === 'eink' }"
               :aria-pressed="settings.theme === t.id"
               :style="{
                 background: settings.theme === t.id ? 'var(--accent)' : 'transparent',
@@ -955,6 +983,27 @@ async function cancelSemanticIndex(): Promise<void> {
             </div>
           </div>
           <div
+            v-if="settings.theme === 'eink'"
+            class="eink-accents"
+            role="group"
+            aria-labelledby="accent-label"
+          >
+            <button
+              v-for="color in ACCENTS"
+              :key="color"
+              type="button"
+              :aria-pressed="color === selectedAccent"
+              @click="settings.setAccent(color)"
+            >
+              {{ ACCENT_NAMES[color] }}
+              <span
+                v-if="color === selectedAccent"
+                aria-hidden="true"
+              >Selected</span>
+            </button>
+          </div>
+          <div
+            v-else
             class="swatches"
             role="group"
             aria-labelledby="accent-label"
@@ -994,7 +1043,7 @@ async function cancelSemanticIndex(): Promise<void> {
               Dyslexia-friendly
             </div>
             <div class="row-sub">
-              Atkinson Hyperlegible, extra spacing, taller lines and Cream tint (keeps Ink). Turn off to restore your previous choices, or change any of these settings separately.
+              Atkinson Hyperlegible, extra spacing, taller lines and Cream tint (keeps Ink and E-ink). Turn off to restore your previous choices, or change any of these settings separately.
             </div>
           </div>
           <div class="spacer" />
@@ -1111,6 +1160,26 @@ async function cancelSemanticIndex(): Promise<void> {
         <div class="row bordered reading-select-row">
           <label
             class="row-title"
+            for="reader-reading-mode"
+          >Reading mode</label>
+          <div class="spacer" />
+          <select
+            id="reader-reading-mode"
+            class="setting-select"
+            :value="settings.effectiveReadingMode"
+            @change="settings.setReadingMode(($event.target as HTMLSelectElement).value as ReadingMode)"
+          >
+            <option value="scroll">
+              Scroll
+            </option>
+            <option value="pages">
+              Pages
+            </option>
+          </select>
+        </div>
+        <div class="row bordered reading-select-row">
+          <label
+            class="row-title"
             for="reader-verse-layout"
           >Verse layout</label>
           <div class="spacer" />
@@ -1147,7 +1216,7 @@ async function cancelSemanticIndex(): Promise<void> {
             @change="settings.setDefaultModule(($event.target as HTMLSelectElement).value || null)"
           >
             <option value="">
-              Automatic (WEB)
+              {{ automaticModuleLabel }}
             </option>
             <option
               v-for="m in reader.installedBibles"
@@ -2613,7 +2682,7 @@ h1 {
   border-radius: 8px;
   overflow: hidden;
 }
-/* Four theme names must be able to reflow with user text-spacing
+/* Theme names must be able to reflow with user text-spacing
    overrides, rather than overflowing the card or clipping the end choice. */
 .theme-row { flex-wrap: wrap; }
 .theme-row .row-text { flex: 1 1 160px; }
@@ -2636,6 +2705,36 @@ h1 {
   content: '\2713\00a0';
 }
 .accent-row { flex-wrap: wrap; }
+.eink-choice { min-width: 44px; min-height: 44px; }
+.eink-accents {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 100%;
+  margin-left: auto;
+}
+.eink-accents button {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid var(--ink);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.eink-accents button[aria-pressed='true'] { border-width: 2px; }
+.eink-accents button span { font-size: 0.8em; font-weight: 700; }
+@media (max-width: 440px) {
+  .eink-accents { grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+}
 .swatches {
   display: grid;
   grid-template-columns: repeat(4, minmax(44px, 1fr));
@@ -2742,6 +2841,9 @@ h1 {
   max-width: 260px;
   text-overflow: ellipsis;
 }
+#reader-reading-mode {
+  min-height: 44px;
+}
 .provider-input {
   width: 220px;
   box-sizing: border-box;
@@ -2845,4 +2947,14 @@ h1 {
     max-width: none;
   }
 }
+
+.simple-description { font-size: 15px; line-height: 1.5; margin: 8px 0 0; color: var(--muted); }
+.simple-settings :deep(button), .simple-settings :deep(select), .simple-settings :deep(input) {
+  min-height: 44px;
+  min-width: 44px;
+}
+.simple-settings .swatches { flex-wrap: wrap; max-width: 100%; }
+.simple-settings :deep(.toggle) { width: 50px; border-radius: 22px; }
+.simple-settings :deep(.toggle .knob) { top: 12px; width: 20px; height: 20px; }
+.simple-settings :deep(.toggle.on .knob) { left: 27px; }
 </style>

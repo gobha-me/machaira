@@ -1,5 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test'
+import { ACCENTS } from '../../theme'
 import { mockApp, themes } from './fixtures/app'
+import { measuredContrast } from './fixtures/renderedContrast'
 
 function luminosity(rgb: readonly number[]): number {
   const linear = rgb.map(channel => {
@@ -75,3 +77,43 @@ for (const theme of themes) {
     } finally { await context.close() }
   })
 }
+
+test.describe('follow-along footnote contrast', () => {
+  test.use({ viewport: { width: 320, height: 900 }, reducedMotion: 'reduce', serviceWorkers: 'block' })
+
+  for (const theme of themes) for (const accent of ACCENTS) {
+    test(`${theme} ${accent}: a footnote outside the selection stays legible when read aloud`, async ({ context, page }, info) => {
+      const mock = await mockApp(context, theme, false, { accent })
+      await page.addInitScript(() => {
+        let current: SpeechSynthesisUtterance
+        Object.defineProperty(speechSynthesis, 'speak', {
+          value: (utterance: SpeechSynthesisUtterance) => {
+            current = utterance
+            utterance.dispatchEvent(new Event('start'))
+          }
+        })
+        document.addEventListener('advance-test-speech', () => current.dispatchEvent(new Event('end')))
+      })
+      await page.goto('/#/read/WEB/Gen/1')
+      const first = page.locator('[data-verse="1"]')
+      const spoken = page.locator('[data-verse="2"]')
+      await first.getByRole('button', { name: 'Select verse 1', exact: true }).click()
+      await expect(first).toHaveClass(/is-selected/)
+      await page.getByRole('button', { name: 'Close passage tools' }).click()
+      await page.getByRole('button', { name: 'Listen', exact: true }).click()
+      await expect(first).toHaveClass(/is-reading/)
+      await page.evaluate(() => document.dispatchEvent(new Event('advance-test-speech')))
+      await expect(spoken).toHaveClass(/is-reading/)
+      await expect(first).toHaveClass(/is-selected/)
+      await expect(spoken).not.toHaveClass(/is-selected/)
+      await expect(spoken).toHaveCSS('opacity', '1')
+      await expect(spoken).toHaveCSS('background-color', /\/ 0\.18\)$/)
+      const footnote = spoken.locator('.noteref')
+      await expect(footnote).toBeVisible()
+      const measurement = await measuredContrast(footnote)
+      await info.attach('spoken footnote contrast', { body: JSON.stringify(measurement), contentType: 'application/json' })
+      expect(measurement.ratio).toBeGreaterThanOrEqual(4.5)
+      mock.assertMocked()
+    })
+  }
+})

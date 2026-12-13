@@ -60,6 +60,25 @@ afterEach(() => {
 })
 
 describe('account reader sync', () => {
+  it('persists simple mode per member and never carries it to another account', async () => {
+    const { settings } = await login('first')
+    expect(settings.simpleMode).toBe(false)
+    settings.setSimpleMode(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.savePreferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      preferences: expect.objectContaining({ simpleMode: true })
+    }))
+    await login('second')
+    expect(settings.simpleMode).toBe(false)
+    settings.setSimpleMode(false)
+    settings.activateUser(null)
+    expect(settings.simpleMode).toBe(false)
+    await login('first')
+    expect(settings.simpleMode).toBe(true)
+    await login('second')
+    expect(settings.simpleMode).toBe(false)
+  })
+
   it('restores cream and soft blue from separate member caches when accounts switch', async () => {
     const { settings } = await login('first')
     settings.setTheme('cream')
@@ -579,6 +598,41 @@ describe('account reader sync', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(settings.$state).toMatchObject({ lineHeight: 2.2, maxLineWidth: 480 })
     expect(JSON.parse(localStorage.getItem(prefsKey('reader'))!).preferences).not.toHaveProperty('pendingTypography')
+  })
+
+  it('restores a queued reading mode after reload and omits it after acknowledgment', async () => {
+    vi.mocked(api.preferences).mockResolvedValue({ preferences: { readingMode: 'scroll' }, updated_at: 50 })
+    const first = await login('reader')
+    expect(first.settings.effectiveReadingMode).toBe('scroll')
+
+    first.settings.setReadingMode('pages')
+    expect(first.settings.effectiveReadingMode).toBe('pages')
+    const cached = JSON.parse(localStorage.getItem(prefsKey('reader'))!)
+    expect(cached.preferences).toMatchObject({
+      readingMode: 'pages', pendingTypography: { readingMode: 51 }
+    })
+    expect(api.savePreferences).not.toHaveBeenCalled()
+
+    first.settings.activateUser(null)
+    setActivePinia(createPinia())
+    const { settings } = await login('reader')
+    expect(settings.effectiveReadingMode).toBe('pages')
+    await vi.advanceTimersByTimeAsync(1000)
+    const save = vi.mocked(api.savePreferences)
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      preferences: expect.objectContaining({ readingMode: 'pages' }), updated_at: cached.updated_at
+    }))
+    expect(JSON.parse(localStorage.getItem(prefsKey('reader'))!).preferences).not.toHaveProperty('pendingTypography')
+
+    save.mockImplementationOnce(async value => ({
+      ...value, preferences: { ...value.preferences, readingMode: 'scroll' }
+    }))
+    settings.setTheme('cream')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1][0].preferences).toHaveProperty('theme', 'cream')
+    expect(save.mock.calls[1][0].preferences).not.toHaveProperty('readingMode')
+    expect(settings.effectiveReadingMode).toBe('scroll')
   })
 
   it('keeps a rejected typography save queued for retry on restore', async () => {

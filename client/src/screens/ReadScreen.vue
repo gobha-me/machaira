@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
 import { useLibrary } from '../stores/library'
 import { useUi } from '../stores/ui'
@@ -17,6 +17,8 @@ import InlineNote from '../components/InlineNote.vue'
 import NoteComposer from '../components/NoteComposer.vue'
 import { usePassageMenu } from '../composables/usePassageMenu'
 import { useReadAloud } from '../composables/useReadAloud'
+import { useReadingPages } from '../composables/useReadingPages'
+import { readerPlaybackKey, type ReaderPlayback } from '../composables/readerPlayback'
 import { useReducedMotion } from '../composables/useReducedMotion'
 import { useScheduledReading } from '../composables/useScheduledReading'
 import { isLineBreak, segLead } from '../utils/text'
@@ -169,6 +171,11 @@ async function pickChapter(n: number) {
 
 // ── Sequential chapter navigation: top/bottom controls and a horizontal swipe on touch ──
 const bodyEl = ref<HTMLElement | null>(null)
+const paged = computed(() => settings.effectiveReadingMode === 'pages')
+const {
+  viewport: readingEl, page, count: pageCount, showPage, showVerse: showPagedVerse,
+  refresh: refreshPages, onFocus: onPageFocus
+} = useReadingPages(paged)
 function chapterLabel(target: { book: string; chapter: number } | null): string {
   if (!target) return ''
   const name = reader.books.find((b) => b.code === target.book)?.name ?? target.book
@@ -187,7 +194,7 @@ const SWIPE_MAX_DURATION = 800
 let swipeStart: { x: number; y: number; time: number } | null = null
 function onSwipeStart(event: TouchEvent) {
   swipeStart = null
-  if (event.touches.length !== 1 || menuOpen.value || toolsOpen.value || bookOpen.value || transOpen.value) return
+  if (paged.value || event.touches.length !== 1 || menuOpen.value || toolsOpen.value || bookOpen.value || transOpen.value) return
   const touch = event.touches[0]
   swipeStart = { x: touch.clientX, y: touch.clientY, time: Date.now() }
 }
@@ -264,9 +271,36 @@ const playbackLabel = computed(() => needsAudioGesture.value ? 'Tap to start aud
     : listeningComplete.value ? (listeningChapterComplete.value ? 'Replay chapter' : 'Replay read-aloud')
       : audioPaused.value ? 'Resume read-aloud' : 'Pause read-aloud')
 
+// The simple navigation drives the same controller as the standard Listen bar.
+const playback = inject(readerPlaybackKey, null)
+const simplePlayback: ReaderPlayback = {
+  state: computed(() => !listening.value ? 'listen'
+    : needsAudioGesture.value ? 'start'
+      : listeningError.value ? 'retry'
+        : listeningComplete.value ? 'replay'
+          : audioPaused.value ? 'resume' : 'pause'),
+  unavailable: computed(() => {
+    if (reader.loadingChapter || !reader.ready) return null
+    if (reader.error) return 'chapter-error'
+    if (scheduledReading.value) return 'scheduled-reading'
+    if (!reader.loadedPassage?.verses.length) return 'no-verses'
+    return hasTTS.value ? null : 'no-voice'
+  }),
+  available: computed(() => hasTTS.value && !!reader.loadedPassage?.verses.length && !scheduledReading.value),
+  toggle: () => { if (simplePlayback.available.value) togglePlay() },
+  stop: stopListening
+}
+if (playback) {
+  playback.value = simplePlayback
+  onBeforeUnmount(() => {
+    if (playback.value === simplePlayback) playback.value = null
+  })
+}
+
 // The verse being read aloud outranks both the highlight and the selection tint; everything
 // else is the shared selection presentation (usePassageMenu).
 function verseBg(n: number): string {
+  if (monochrome.value) return 'transparent'
   if (isSpoken(n)) {
     return 'color-mix(in oklab, var(--accent) 18%, transparent)'
   }
@@ -318,7 +352,6 @@ const chapterNotes = computed(() => {
 const wordStudyOn = ref(false)
 const toolsOpen = ref(false)
 const connectionsOpen = ref(false)
-const readingEl = ref<HTMLElement | null>(null)
 const toolsEl = ref<HTMLElement | null>(null)
 const railCardsEl = ref<HTMLElement | null>(null)
 const connectionsPanel = ref<InstanceType<typeof ConnectionsPanel> | null>(null)
@@ -355,6 +388,9 @@ const {
   clear: clearWordStudy
 } = useWordStudy()
 
+const wordStudyCardOpen = computed(() =>
+  wordStudyOn.value || (settings.showStrongs && (strongsEntry.value || strongsLoading.value || strongsError.value))
+)
 const textActions = ref<InstanceType<typeof TextSelectionActions> | null>(null)
 function tapReaderWord(verse: number, keys: string[], target: HTMLElement) {
   textActions.value?.openWord(verse, keys, target)
@@ -373,6 +409,7 @@ async function selectionWordStudy(keys: string[]) {
 // reads as plain prose and the reveal follows the brought-forward passage; it falls back to the
 // whole chapter once the selection clears, so an open word-study card is never a dead end.
 function wordsTappableIn(n: number): boolean {
+  if (settings.simpleMode) return false
   if (settings.showStrongs) return true
   if (!wordStudyOn.value) return false
   const vs = reader.selectedVerses
@@ -478,7 +515,7 @@ function closeCommentary() {
 
 // Selection opens connections without moving keyboard focus away from the verse.
 watch(() => reader.selectedVerses.join(','), (selection) => {
-  if (selection) {
+  if (selection && !settings.simpleMode) {
     connectionsOpen.value = true
     toolsOpen.value = true
   }
@@ -501,7 +538,9 @@ function focusReadingVerse() {
 }
 function scrollToConnection(verse: number | null) {
   void nextTick(() => {
-    if (verse !== null) readingEl.value?.querySelector(`[aria-label="Select verse ${verse}"]`)?.scrollIntoView?.({ block: 'nearest' })
+    if (verse === null) return
+    if (paged.value) showPagedVerse(verse)
+    else readingEl.value?.querySelector(`[aria-label="Select verse ${verse}"]`)?.scrollIntoView?.({ block: 'nearest' })
   })
 }
 
@@ -625,6 +664,8 @@ const {
   selectionLabel,
   highlightActionAvailable,
   highlightActionLabel,
+  highlightPresentation,
+  monochrome,
   verseBg: baseVerseBg,
   verseClass: baseVerseClass,
   onVerseClick,
@@ -637,6 +678,113 @@ const {
   onWordClick,
   dismiss
 } = usePassageMenu({ onWordTap: tapReaderWord })
+
+let lastPageChapter: { module: string; book: string; chapter: number } | null = null
+
+watch(
+  [paged, () => reader.loadedPassage, readingEl],
+  ([enabled, passage]) => {
+    if (!enabled || !passage) return
+    const lastPage = lastPageChapter?.module === passage.module && lastPageChapter.book === passage.book &&
+      lastPageChapter.chapter === passage.chapter
+    refreshPages(lastPage ? 'last' : 'first', reader.selectedVerse)
+  },
+  { flush: 'post' }
+)
+watch(
+  () => [settings.textScale, settings.lineHeight, settings.readerFont, settings.extraSpacing, settings.verseLayout],
+  () => refreshPages(),
+  { flush: 'post' }
+)
+watch(
+  [spokenVerse, () => settings.followAlong, paged],
+  ([verse, follow, enabled]) => {
+    if (enabled && follow && verse !== null) showPagedVerse(verse)
+  },
+  { flush: 'post' }
+)
+
+let turningChapter = false
+async function turnPage(direction: -1 | 1) {
+  if (!paged.value || !reader.loadedPassage || turningChapter) return
+  const active = document.activeElement
+  if (active !== readingEl.value && readingEl.value?.contains(active)) {
+    readingEl.value.focus({ preventScroll: true })
+  }
+  const next = page.value + direction
+  if (next >= 0 && next < pageCount.value) {
+    showPage(next)
+    return
+  }
+  const target = direction === 1 ? reader.nextChapter : reader.previousChapter
+  if (!target) return
+  turningChapter = true
+  if (direction === -1) lastPageChapter = { module: reader.loadedPassage.module, ...target }
+  try {
+    await goChapter(direction)
+    await nextTick()
+  } finally {
+    turningChapter = false
+    lastPageChapter = null
+  }
+}
+
+const inlineNotes = ref<InstanceType<typeof InlineNote>[]>([])
+function pageGesturePaused() {
+  if (composerOpen.value || menuOpen.value || bookOpen.value || transOpen.value || textSizeOpen.value ||
+      textActions.value?.isOpen || inlineNotes.value.some(note => note.editing)) return true
+  // The phone drawer can be closed while its cards stay mounted.
+  return window.matchMedia('(max-width: 768px)').matches
+    ? toolsOpen.value
+    : connectionsOpen.value || wordStudyCardOpen.value
+}
+
+let pagePointer: { x: number; y: number; time: number } | null = null
+function onPagePointerDown(event: PointerEvent) {
+  pagePointer = paged.value && event.isPrimary && event.button === 0 && !pageGesturePaused()
+    ? { x: event.clientX, y: event.clientY, time: Date.now() } : null
+}
+
+function onPageClick(event: MouseEvent) {
+  const pointer = pagePointer
+  pagePointer = null
+  if (!pointer || !readingEl.value || pageGesturePaused() || event.detail !== 1 || event.shiftKey ||
+      event.ctrlKey || event.altKey || event.metaKey || !window.getSelection()?.isCollapsed ||
+      !(event.target instanceof Element) || event.target.closest('button, a, input, textarea, select, form, .noteref')) return
+  // A long press or drag may end in the zone without being a tap.
+  if (Date.now() - pointer.time > 400 || Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 10) return
+  const bounds = readingEl.value.getBoundingClientRect()
+  const fraction = (event.clientX - bounds.left) / bounds.width
+  if (fraction >= 1 / 3 && fraction <= 2 / 3) return
+  event.preventDefault()
+  event.stopPropagation()
+  void turnPage(fraction < 1 / 3 ? -1 : 1)
+}
+
+function onPageKey(event: KeyboardEvent) {
+  if (!paged.value || event.defaultPrevented || pageGesturePaused() || event.isComposing || event.altKey ||
+      event.ctrlKey || event.metaKey || !(event.target instanceof HTMLElement)) return
+  if ((event.shiftKey && event.key !== ' ') || event.target.closest('input, textarea, select, [contenteditable="true"]')) return
+  let direction: -1 | 1
+  switch (event.key) {
+    case 'PageDown': case 'ArrowRight': case 'ArrowDown': direction = 1; break
+    case 'PageUp': case 'ArrowLeft': case 'ArrowUp': direction = -1; break
+    case ' ':
+      if (event.target.closest('button, a')) return
+      direction = event.shiftKey ? -1 : 1
+      break
+    default: return
+  }
+  event.preventDefault()
+  void turnPage(direction)
+}
+
+function onBodyPageKey(event: KeyboardEvent) {
+  if (event.target === document.body) onPageKey(event)
+}
+
+onMounted(() => document.addEventListener('keydown', onBodyPageKey))
+onBeforeUnmount(() => document.removeEventListener('keydown', onBodyPageKey))
 
 function menuWordStudy() {
   openWordStudy()
@@ -670,6 +818,7 @@ function menuNote() {
   <div
     v-if="reader.ready && reader.installedBibles.length === 0"
     class="empty-screen"
+    :class="{ 'simple-empty': settings.simpleMode }"
   >
     <div class="empty-card">
       <div class="empty-mark" />
@@ -690,7 +839,7 @@ function menuNote() {
   <div
     v-else
     class="read"
-    :class="{ 'ink-theme': settings.theme === 'ink' }"
+    :class="{ 'ink-theme': settings.theme === 'ink', 'simple-read': settings.simpleMode }"
     @keydown.esc="onReadEscape"
   >
     <!-- top bar -->
@@ -725,6 +874,7 @@ function menuNote() {
                   :key="b.code"
                   class="book-item hover-soft"
                   :class="{ active: (draftBook ?? reader.book) === b.code }"
+                  :aria-pressed="(draftBook ?? reader.book) === b.code"
                   @click="draftBook = b.code"
                 >
                   {{ b.name }}
@@ -737,6 +887,7 @@ function menuNote() {
                 :key="n"
                 class="chapter-cell"
                 :class="{ active: (draftBook ?? reader.book) === reader.book && n === reader.chapter }"
+                :aria-current="(draftBook ?? reader.book) === reader.book && n === reader.chapter ? 'true' : undefined"
                 @click="pickChapter(n)"
               >
                 {{ n }}
@@ -789,7 +940,10 @@ function menuNote() {
               class="trans-tag"
             >{{ moduleFullName(m) }}</span>
           </button>
-          <div class="trans-foot">
+          <div
+            v-if="!settings.simpleMode"
+            class="trans-foot"
+          >
             <button
               class="link"
               @click="transOpen = false; ui.go('study')"
@@ -802,6 +956,7 @@ function menuNote() {
 
       <div class="spacer" />
       <button
+        v-if="!settings.simpleMode"
         class="ghost hover-ink"
         @click="ui.go('study')"
       >
@@ -820,7 +975,7 @@ function menuNote() {
           aria-controls="reader-text-size"
           @click="toggleTextSize"
         >
-          Aa
+          {{ settings.simpleMode ? 'Text size' : 'Aa' }}
         </button>
         <div
           v-if="textSizeOpen"
@@ -836,7 +991,7 @@ function menuNote() {
             aria-label="Decrease scripture text size"
             @click="settings.bumpTextScale(-0.05)"
           >
-            –
+            {{ settings.simpleMode ? 'Smaller' : '–' }}
           </button>
           <span aria-live="polite">{{ settings.textScalePct }}</span>
           <button
@@ -845,11 +1000,21 @@ function menuNote() {
             aria-label="Increase scripture text size"
             @click="settings.bumpTextScale(0.05)"
           >
-            +
+            {{ settings.simpleMode ? 'Larger' : '+' }}
           </button>
         </div>
       </div>
       <button
+        v-if="settings.simpleMode"
+        type="button"
+        class="simple-add-note"
+        :disabled="!reader.loadedPassage?.verses.length"
+        @click="menuNote"
+      >
+        Add note
+      </button>
+      <button
+        v-if="!settings.simpleMode"
         ref="toolsToggleEl"
         class="tools-toggle hover-line"
         aria-controls="passage-tools"
@@ -859,6 +1024,7 @@ function menuNote() {
         Tools
       </button>
       <button
+        v-if="!settings.simpleMode"
         class="listen"
         :class="{ disabled: !hasTTS }"
         :disabled="!hasTTS || !!scheduledReading || !reader.loadedPassage?.verses.length"
@@ -874,15 +1040,57 @@ function menuNote() {
     <div
       ref="bodyEl"
       class="body"
+      :class="{ paged }"
       @touchstart.passive="onSwipeStart"
       @touchend="onSwipeEnd"
       @touchcancel="onSwipeCancel"
     >
-      <div class="cols">
+      <div
+        class="cols"
+        :style="paged ? { '--reading-width': settings.maxLineWidth + 'px' } : undefined"
+      >
+        <nav
+          v-if="paged"
+          class="page-navigation"
+          aria-label="Page navigation"
+        >
+          <button
+            class="chapter-step"
+            type="button"
+            aria-label="Previous page"
+            :disabled="!reader.loadedPassage || (page === 0 && !reader.previousChapter)"
+            @click="turnPage(-1)"
+          >
+            ←
+          </button>
+          <span
+            v-if="reader.loadedPassage"
+            role="status"
+            aria-atomic="true"
+          ><span class="sr-only">{{ reader.bookName }} {{ reader.chapter }}. </span>Page {{ page + 1 }} of {{ pageCount }}</span>
+          <button
+            class="chapter-step"
+            type="button"
+            aria-label="Next page"
+            :disabled="!reader.loadedPassage || (page === pageCount - 1 && !reader.nextChapter)"
+            @click="turnPage(1)"
+          >
+            →
+          </button>
+        </nav>
+        <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Edge taps supplement the page buttons. -->
         <div
           ref="readingEl"
           class="reading"
           :style="{ maxWidth: `${settings.maxLineWidth}px` }"
+          :role="paged ? 'region' : undefined"
+          :aria-label="paged ? 'Reading page' : undefined"
+          :aria-keyshortcuts="paged ? 'PageUp PageDown Space Shift+Space ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined"
+          :tabindex="paged ? 0 : undefined"
+          @pointerdown.capture="onPagePointerDown"
+          @click.capture="onPageClick"
+          @keydown="onPageKey"
+          @focusin="onPageFocus"
         >
           <nav
             v-if="reader.book"
@@ -972,7 +1180,7 @@ function menuNote() {
                   class="verse"
                   :class="verseClass(v.n)"
                   :data-verse="v.n"
-                  :style="{ background: verseBg(v.n) }"
+                  :style="{ background: verseBg(v.n), '--highlight-underline': highlightPresentation(v.n)?.underline }"
                   @mousedown="onVerseMouseDown"
                   @pointerdown="onVersePointerDown(v.n, $event)"
                   @pointermove="onVersePointerMove"
@@ -990,7 +1198,15 @@ function menuNote() {
                     title="Select verse; Shift+F10 opens passage actions"
                     @click.stop="onVerseClick(v.n, $event)"
                     @keydown="onVerseKeydown(v.n, $event)"
-                  >{{ v.n }}</button><span data-selection-text><template
+                  >{{ v.n }}</button><span
+                    v-if="monochrome && isSpoken(v.n)"
+                    class="reading-badge"
+                    data-selection-ignore
+                  >Reading</span><span
+                    v-if="highlightPresentation(v.n)?.label"
+                    class="highlight-marker"
+                    data-selection-ignore
+                  ><span class="highlight-label">{{ highlightPresentation(v.n)?.label }}</span> {{ highlightPresentation(v.n)?.colorName }}</span><span data-selection-text><template
                     v-if="v.segments.length"
                   ><template
                     v-for="(seg, i) in v.segments"
@@ -1030,11 +1246,13 @@ function menuNote() {
                     data-selection-ignore
                     :aria-label="`Show ${notesOnVerse(v.n).length} notes on verse ${v.n}`"
                     @click.stop="revealNotes(v.n)"
-                  >✎</button>{{ ' ' }}</span>
+                  >{{ settings.simpleMode ? 'Notes' : '✎' }}</button>{{ ' ' }}</span>
                 <InlineNote
                   v-for="note in expandedAt(v.n)"
                   :key="note.id"
+                  ref="inlineNotes"
                   :note="note"
+                  :simple="settings.simpleMode"
                 />
                 <div
                   v-for="note in deletedAt(v.n)"
@@ -1070,6 +1288,15 @@ function menuNote() {
               </div>
             </div>
           </template>
+          <button
+            v-if="settings.simpleMode && plan.enabled && reader.loadedPassage"
+            type="button"
+            class="simple-mark-read"
+            :aria-pressed="plan.isChapterRead(reader.loadedPassage.book, reader.loadedPassage.chapter)"
+            @click="plan.toggleChapter(reader.loadedPassage.book, reader.loadedPassage.chapter)"
+          >
+            {{ plan.isChapterRead(reader.loadedPassage.book, reader.loadedPassage.chapter) ? 'Chapter read ✓ (mark unread)' : 'Mark chapter read' }}
+          </button>
           <nav
             v-if="reader.book"
             class="chapter-nav chapter-nav-bottom"
@@ -1099,7 +1326,7 @@ function menuNote() {
         </div>
 
         <div
-          v-if="toolsOpen"
+          v-if="toolsOpen && !settings.simpleMode"
           class="tools-backdrop"
           aria-hidden="true"
           @click="closeTools"
@@ -1107,6 +1334,7 @@ function menuNote() {
 
         <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Handle Escape bubbling from passage-tool controls. -->
         <aside
+          v-if="!settings.simpleMode"
           id="passage-tools"
           ref="toolsEl"
           class="rail-side"
@@ -1196,7 +1424,7 @@ function menuNote() {
             />
 
             <div
-              v-if="wordStudyOn || (settings.showStrongs && (strongsEntry || strongsLoading || strongsError))"
+              v-if="wordStudyCardOpen"
               class="word-card"
             >
               <div class="word-card-head">
@@ -1341,6 +1569,7 @@ function menuNote() {
       ref="textActions"
       :word-study="{ key: strongsKey, entry: strongsEntry, error: strongsError, loading: strongsLoading }"
       :root="selectionRoot"
+      :simple="settings.simpleMode"
       :avoid="toolsOpen ? toolsEl : null"
       @clear-word-study="clearWordStudy"
       @open="dismiss"
@@ -1350,6 +1579,7 @@ function menuNote() {
     <PassageActions
       v-if="menuOpen"
       :ref-label="selectionLabel"
+      :simple="settings.simpleMode"
       :highlight-available="highlightActionAvailable"
       :highlight-label="highlightActionLabel"
       :pos="menuPos"
@@ -1370,6 +1600,7 @@ function menuNote() {
       class="listenbar"
     >
       <button
+        v-if="!settings.simpleMode"
         class="seek"
         type="button"
         :disabled="!canPlayPrevious"
@@ -1380,6 +1611,7 @@ function menuNote() {
         ←
       </button>
       <button
+        v-if="!settings.simpleMode"
         class="play"
         :class="{ recovery: needsAudioGesture || listeningError || (preparingAudio && !audioPaused && reducedMotion) }"
         :aria-busy="preparingAudio && !audioPaused"
@@ -1406,6 +1638,7 @@ function menuNote() {
         </template>
       </button>
       <button
+        v-if="!settings.simpleMode"
         class="seek"
         type="button"
         :disabled="!canPlayNext"
@@ -2600,5 +2833,123 @@ h1 {
     grid-template-columns: repeat(3, minmax(44px, 1fr));
     padding: 8px;
   }
+}
+
+.paged.body {
+  min-height: 0;
+  overflow: clip;
+}
+.paged .cols {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 12px clamp(12px, 3vw, 40px);
+  display: grid;
+  grid-template-areas: "pager tools" "passage tools";
+  grid-template-columns: minmax(0, var(--reading-width)) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px clamp(16px, 3vw, 52px);
+  justify-content: center;
+}
+.paged .rail-side {
+  grid-area: tools;
+}
+.page-navigation {
+  grid-area: pager;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.page-navigation .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.page-navigation .chapter-step {
+  justify-content: center;
+  width: 44px;
+  min-height: 44px;
+}
+.paged .reading {
+  grid-area: passage;
+  min-height: 0;
+  height: 100%;
+  padding-bottom: 0;
+  overflow: hidden;
+  scroll-behavior: auto;
+  columns: 1;
+  column-gap: 24px;
+  column-fill: auto;
+  overflow-wrap: anywhere;
+}
+.paged .reading::after {
+  display: block;
+  content: '';
+}
+.paged .verse {
+  transition: none;
+}
+.paged .chapter-nav,
+.paged .reading :deep(.note-composer) {
+  break-inside: avoid;
+}
+@media (max-width: 768px) {
+  .paged .cols {
+    grid-template-areas: "pager" "passage";
+    grid-template-columns: minmax(0, var(--reading-width));
+  }
+  .paged .rail-side {
+    grid-area: auto;
+  }
+}
+
+/* The standard reader is unchanged. In Simple mode keep only reading controls,
+   give them room to wrap, and let the same passage remain visible during audio. */
+.simple-add-note, .simple-mark-read {
+  min-height: 44px; min-width: 44px; padding: 8px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); color: var(--ink); font: 600 16px var(--font-ui); cursor: pointer;
+}
+.simple-add-note:disabled { opacity: .6; cursor: default; }
+.simple-mark-read { display: block; margin: 12px 0; }
+.simple-read .topbar { height: auto; min-height: 64px; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.simple-read .chip, .simple-read .chapter-step, .simple-read .book-item,
+.simple-read .chapter-cell, .simple-read .trans-item { min-height: 44px; min-width: 44px; font-size: 16px; }
+.simple-read .chapter-cell[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: -4px; font-weight: bold; }
+.simple-read .text-size-control { flex: 0 0 auto; width: auto; }
+.simple-read .text-size-button { width: auto; min-width: 44px; padding: 0 8px; font: 600 16px var(--font-ui); }
+.simple-read .chip-label { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+.simple-read .chip-code { display: none; }
+.simple-read .chip-full-name { display: block; }
+.simple-read .text-size-popover { width: 246px; }
+.simple-read .text-size-step { font-size: 15px; padding: 6px; }
+.simple-read :deep(.note-composer button), .simple-read :deep(.inline-note button),
+.simple-read :deep(.inline-note a), .simple-read .inline-undo button,
+.simple-read :deep(.note-composer input), .simple-read :deep(.inline-note input),
+.simple-empty .empty-btn { min-height: 44px; min-width: 44px; }
+.simple-read :deep(.inline-note a) { display: inline-flex; align-items: center; }
+.simple-read .chapter-step-label { white-space: normal; overflow: visible; }
+.simple-read .chapter-grid { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+.simple-read .verse-note-marker { width: auto; height: auto; padding: 0 4px; }
+.simple-read .listenbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+.simple-read .listen-meta { flex: 1; }
+.simple-read .listen-track { flex: 1 0 100%; order: 1; }
+.simple-read .listen-close { min-height: 44px; min-width: 44px; font-size: 16px; }
+@media (max-width: 768px) {
+  .simple-read .topbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .simple-read .topbar > .pick:first-child, .simple-read .trans-pick,
+  .simple-read .text-size-control { grid-column: auto; width: 100%; max-width: none; }
+  .simple-read .text-size-control { grid-column: auto; }
+  .simple-read .text-size-button { width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+  .simple-read .panel { top: auto; bottom: calc(80px + env(safe-area-inset-bottom)); max-height: 60dvh; }
+  .simple-read .book-cols { height: 52dvh; }
+  .simple-read .text-size-popover { left: 0; transform: none; }
+  .simple-read .chapter-step { padding: 8px; }
+  .simple-read .listen-title { white-space: normal; }
 }
 </style>

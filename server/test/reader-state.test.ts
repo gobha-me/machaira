@@ -60,8 +60,8 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
 
     const url = '/api/me/preferences'
     const accountTints = [
-      { cookie: ownerCookie, saved: { preferences: { theme: 'cream' }, updated_at: 103 } },
-      { cookie: memberCookie, saved: { preferences: { theme: 'softBlue' }, updated_at: 103 } }
+      { cookie: ownerCookie, saved: { preferences: { theme: 'cream', simpleMode: true }, updated_at: 103 } },
+      { cookie: memberCookie, saved: { preferences: { theme: 'softBlue', simpleMode: false }, updated_at: 103 } }
     ]
     for (const { cookie, saved } of accountTints) {
       const response = await app.inject({ method: 'PUT', url, headers: { cookie }, payload: saved })
@@ -73,6 +73,21 @@ it('isolates both reader resources, authenticates every method, and keeps newer 
       assert.equal(response.statusCode, 200)
       assert.deepEqual(response.json(), saved)
     }
+    // Old clients omitting this preference preserve it; explicit false switches it off.
+    const older = await app.inject({ method: 'PUT', url, headers: { cookie: ownerCookie },
+      payload: { preferences: { theme: 'paper' }, updated_at: 104 } })
+    assert.deepEqual(older.json(), { preferences: { theme: 'paper', simpleMode: true }, updated_at: 104 })
+    const off = await app.inject({ method: 'PUT', url, headers: { cookie: ownerCookie },
+      payload: { preferences: { simpleMode: false }, updated_at: 105 } })
+    assert.deepEqual(off.json(), { preferences: { simpleMode: false }, updated_at: 105 })
+
+    const eink = { preferences: { theme: 'eink', accent: '#3B5280' }, updated_at: 106 }
+    const response = await app.inject({ method: 'PUT', url, headers: { cookie: ownerCookie }, payload: eink })
+    assert.equal(response.statusCode, 200)
+    assert.deepEqual((await app.inject({ url, headers: { cookie: ownerCookie } })).json(), {
+      ...eink, preferences: { ...eink.preferences, simpleMode: false }
+    })
+    assert.deepEqual((await app.inject({ url, headers: { cookie: memberCookie } })).json(), accountTints[1]!.saved)
   } finally { await app.close() }
 })
 
@@ -91,7 +106,8 @@ it('rejects malformed, oversized and coercible inputs without changing stored da
       ]],
       [typographyPreferencesUrl, prefs, [
         { preferences: null }, { preferences: [] }, { preferences: { theme: 'sepia' } },
-        { preferences: { followAlong: 'false' } }, { preferences: { textScale: 0.89 } }, { preferences: { textScale: 1.41 } },
+        { preferences: { followAlong: 'false' } },
+        ...['false', 0, 1, null, [], {}].map((simpleMode) => ({ preferences: { simpleMode } })), { preferences: { textScale: 0.89 } }, { preferences: { textScale: 1.41 } },
         { preferences: { ...prefs.preferences, lineHeight: '2.2' }, updated_at: 101 },
         { preferences: { ...prefs.preferences, maxLineWidth: 761 }, updated_at: 101 },
         { preferences: { ...prefs.preferences, verseLayout: 'poetry' }, updated_at: 101 },
@@ -275,4 +291,24 @@ it('round-trips the preset snapshot, preserves compatible legacy writes and clea
   assert.deepEqual((await put({ ...snapshot, dyslexiaPresetSnapshot: null }, 104)).json(), {
     preferences: { ...snapshot, dyslexiaPresetSnapshot: null }, updated_at: 104
   })
+})
+
+it('keeps the reading mode when older clients omit it and lets members switch back to scroll', async () => {
+  const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
+  try {
+    const login = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'correct horse battery staple' } })
+    const headers = { cookie: String(login.headers['set-cookie']).split(';')[0] }
+    const write = (url: string, preferences: object, updated_at: number) =>
+      app.inject({ method: 'PUT', url, headers, payload: { preferences, updated_at } })
+    const read = () => app.inject({ url: typographyPreferencesUrl, headers })
+    assert.equal((await write(typographyPreferencesUrl, { readingMode: 'pages' }, 100)).json().preferences.readingMode, 'pages')
+    const legacyRead = await app.inject({ url: legacyPreferencesUrl, headers })
+    assert.deepEqual(legacyRead.json(), { preferences: {}, updated_at: 100 })
+    const legacyWrite = await write(legacyPreferencesUrl, { theme: 'ink', readingMode: 'scroll' }, 101)
+    assert.equal(legacyWrite.statusCode, 200)
+    assert.deepEqual(legacyWrite.json(), { preferences: { theme: 'ink' }, updated_at: 101 })
+    assert.equal((await read()).json().preferences.readingMode, 'pages')
+    assert.equal((await write(typographyPreferencesUrl, { readingMode: 'page' }, 102)).statusCode, 400)
+    assert.equal((await write(typographyPreferencesUrl, { readingMode: 'scroll' }, 103)).json().preferences.readingMode, 'scroll')
+  } finally { await app.close() }
 })

@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from '@vue/server-renderer'
-import { getAllByRole, getByRole } from '@testing-library/dom'
+import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
@@ -18,7 +18,6 @@ import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
-import { READER_FONT_SAMPLE } from '../readerFonts'
 
 vi.mock('../services/db', () => ({
   exportAll: vi.fn(),
@@ -173,6 +172,46 @@ it('places translation, reading plan and library controls before the advanced pr
   }
 })
 
+it.each([
+  { name: 'WEB is visible', webInstalled: true, webVisible: true, genevaInstalled: true, expected: 'Automatic (WEB)' },
+  { name: 'WEB is hidden', webInstalled: true, webVisible: false, genevaInstalled: true, expected: 'Automatic (Geneva 1599)' },
+  { name: 'WEB is not installed', webInstalled: false, webVisible: false, genevaInstalled: true, expected: 'Automatic (Geneva 1599)' },
+  { name: 'no translation is visible', webInstalled: true, webVisible: false, genevaInstalled: false, expected: 'Automatic' }
+])('labels Automatic when $name', async ({ webInstalled, webVisible, genevaInstalled, expected }) => {
+  const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  useLibrary(pinia).modules = [
+    { ...pathologicalModule, id: 'geneva', name: 'enggnv1599eb', description: 'Geneva Bible', installed: genevaInstalled },
+    { ...pathologicalModule, id: 'web', name: 'WEB', abbreviation: 'WEB', installed: webInstalled, visible: webVisible }
+  ]
+  const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const select = wrapper.get<HTMLSelectElement>('[aria-label="Default translation"]')
+    const automatic = select.get('option[value=""]')
+    expect(automatic.text()).toBe(expected)
+    expect(select.attributes('title')).toBe(expected)
+    expect(select.element.value).toBe('')
+
+    if (genevaInstalled) {
+      await select.setValue('enggnv1599eb')
+      expect(automatic.text()).toBe(expected)
+      expect(select.attributes('title')).toBe('Geneva 1599 — Geneva Bible')
+    }
+
+    if (!webVisible) {
+      settings.defaultModuleName = 'WEB'
+      await flushPromises()
+      expect(select.element.value).toBe('')
+      expect(select.attributes('title')).toBe(expected)
+    }
+  } finally {
+    wrapper.unmount()
+    deploymentProviders.mockRestore()
+  }
+})
+
 it('offers the four font options and previews the selected face without forcing a choice', async () => {
   vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
   const pinia = createPinia()
@@ -182,11 +221,11 @@ it('offers the four font options and previews the selected face without forcing 
     const options = getByRole(wrapper.element, 'group', { name: 'Reader font' })
     const user = userEvent.setup()
     for (const [label, value] of [['Atkinson Hyperlegible', 'atkinson'], ['OpenDyslexic', 'opendyslexic'], ['Lexend', 'lexend'], ['Default', null]] as const) {
-      const button = getByRole(options, 'button', { name: `${label} ${READER_FONT_SAMPLE}` })
+      const button = getByRole(options, 'button', { name: label })
       await user.click(button)
       expect(settings.readerFont ?? null).toBe(value)
       expect(button.getAttribute('aria-pressed')).toBe('true')
-      expect(wrapper.get<HTMLElement>('[aria-pressed="true"] .font-sample').element.style.fontFamily).toContain(value ? label : 'Newsreader')
+      expect(wrapper.get<HTMLElement>('[aria-pressed="true"] ~ .font-sample').element.style.fontFamily).toContain(value ? label : 'Newsreader')
     }
   } finally { wrapper.unmount(); vi.restoreAllMocks() }
 })
@@ -201,7 +240,7 @@ describe('reading font comparison', () => {
     constructor(readonly text: string) {}
   }
 
-  it('shows all four faces on the same verse and applies the tapped sample immediately', async () => {
+  it('shows all four faces on the same verse and applies the selected font immediately', async () => {
     vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
     const pinia = createPinia()
     const settings = useSettings(pinia)
@@ -218,19 +257,20 @@ describe('reading font comparison', () => {
         ['OpenDyslexic', 'OpenDyslexic', 'opendyslexic'],
         ['Lexend', 'Lexend', 'lexend']
       ] as const) {
-        const card = getByRole(group, 'button', { name: `${name} ${verse}` })
-        const sample = card.querySelector<HTMLElement>('.font-sample')!
+        const card = getByRole(group, 'button', { name })
+        const presentation = card.parentElement!
+        const sample = presentation.querySelector<HTMLElement>('.font-sample')!
         expect(sample?.textContent?.trim()).toBe(verse)
         expect(sample.style.fontFamily).toContain(family)
         expect(sample.style.fontSize).toBe('26px')
         expect(sample.style.letterSpacing).toBe('0.03em')
         expect(sample.style.wordSpacing).toBe('0.12em')
-        await userEvent.setup().click(sample)
+        await userEvent.setup().click(card)
         expect(settings.readerFont ?? null).toBe(value)
         expect(cards.filter(button => button.getAttribute('aria-pressed') === 'true')).toEqual([card])
-        expect(card.textContent).toContain('Selected')
-        expect(card.textContent).toContain('✓')
-        expect(cards.filter(button => button.textContent?.includes('Selected'))).toEqual([card])
+        expect(presentation.textContent).toContain('Selected')
+        expect(presentation.textContent).toContain('✓')
+        expect(cards.filter(button => button.parentElement?.textContent?.includes('Selected'))).toEqual([card])
       }
     } finally { wrapper.unmount(); vi.restoreAllMocks() }
   })
@@ -342,6 +382,29 @@ it('lets readers change typography alongside the existing text size and spacing 
   }
 })
 
+it('keeps E-ink when the dyslexia-friendly preset is turned on and restores the previous typography when turned off', async () => {
+  vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  settings.$patch({ theme: 'eink', readerFont: 'lexend', extraSpacing: false, lineHeight: 1.75 })
+  const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+  try {
+    const preset = getByRole(wrapper.element, 'switch', { name: 'Dyslexia-friendly' })
+    preset.click()
+    await flushPromises()
+    expect(preset.getAttribute('aria-checked')).toBe('true')
+    expect(settings.$state).toMatchObject({ theme: 'eink', readerFont: 'atkinson', extraSpacing: true, lineHeight: 2 })
+
+    preset.click()
+    await flushPromises()
+    expect(preset.getAttribute('aria-checked')).toBe('false')
+    expect(settings.$state).toMatchObject({ theme: 'eink', readerFont: 'lexend', extraSpacing: false, lineHeight: 1.75 })
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+  }
+})
+
 it('names all Settings switches, including the disabled primary comparison translation', async () => {
   const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
   const pinia = createPinia()
@@ -353,7 +416,7 @@ it('names all Settings switches, including the disabled primary comparison trans
   const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
   try {
     await flushPromises()
-    const names = ['Dyslexia-friendly', 'Extra letter and word spacing', 'Footnotes', 'Strong’s numbers',
+    const names = ['Simple mode', 'Dyslexia-friendly', 'Extra letter and word spacing', 'Footnotes', 'Strong’s numbers',
       'Compare WEB', 'Compare Geneva 1599', 'Follow along', 'Bible in a year', 'Draw on the apocrypha', 'Always cite']
     expect(getAllByRole(document.body, 'switch')).toHaveLength(names.length)
     for (const name of names) expect(getByRole(document.body, 'switch', { name })).toBeDefined()
@@ -367,6 +430,48 @@ it('names all Settings switches, including the disabled primary comparison trans
     expect(other.getAttribute('aria-checked')).toBe('false')
     expect(settings.compareModuleNames).toEqual(['WEB'])
     expect(primary.getAttribute('aria-checked')).toBe('true')
+  } finally {
+    wrapper.unmount()
+    deploymentProviders.mockRestore()
+  }
+})
+
+it.each([
+  { name: 'all translations', selection: null, restored: true },
+  { name: 'an explicit list including KJV', selection: ['WEB', 'KJV', 'ASV'], restored: true },
+  { name: 'an explicit list excluding KJV', selection: ['WEB', 'ASV'], restored: false }
+])('restores the Compare choice after hiding KJV with $name', async ({ selection, restored }) => {
+  const deploymentProviders = vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+  const pinia = createPinia()
+  const settings = useSettings(pinia)
+  const library = useLibrary(pinia)
+  settings.compareModuleNames = selection
+  library.modules = ['WEB', 'KJV', 'ASV'].map(name => ({
+    ...pathologicalModule, id: name, name, abbreviation: name, installed: true, visible: true
+  }))
+  library.modules.push(
+    { ...pathologicalModule, id: 'missing', name: 'Missing' },
+    { ...pathologicalModule, id: 'commentary', name: 'Commentary', kind: 'commentary', installed: true }
+  )
+  const translation = library.modules.find(module => module.name === 'KJV')!
+  const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const kjvSwitch = { name: 'Compare KJV' }
+    expect(getByRole(wrapper.element, 'switch', kjvSwitch).getAttribute('aria-checked')).toBe(String(restored))
+
+    translation.visible = false
+    await flushPromises()
+    expect(queryByRole(wrapper.element, 'switch', kjvSwitch)).toBeNull()
+    const asv = getByRole(wrapper.element, 'switch', { name: 'Compare ASV' })
+    expect(asv.getAttribute('aria-checked')).toBe('true')
+    await userEvent.click(asv)
+    expect(asv.getAttribute('aria-checked')).toBe('false')
+
+    translation.visible = true
+    await flushPromises()
+    expect(getByRole(wrapper.element, 'switch', kjvSwitch).getAttribute('aria-checked')).toBe(String(restored))
+    expect(settings.compareModuleNames).toEqual(restored ? ['WEB', 'KJV'] : ['WEB'])
   } finally {
     wrapper.unmount()
     deploymentProviders.mockRestore()

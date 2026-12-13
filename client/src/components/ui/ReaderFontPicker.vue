@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ReaderFont } from '@machaira/scripture'
-import { computed, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, useId } from 'vue'
 import { createReadAloudController } from '../../composables/useReadAloud'
 import { READER_FONTS, READER_FONT_SAMPLE, readerFontFamily } from '../../readerFonts'
 
@@ -12,6 +12,8 @@ const props = defineProps<{
   browserVoice: string | null
 }>()
 defineEmits<{ 'update:modelValue': [value: ReaderFont | null] }>()
+const pickerId = useId()
+const options = READER_FONTS.map(option => ({ ...option, id: `${pickerId}-${option.value ?? 'default'}` }))
 
 const sample = createReadAloudController({
   verses: () => [{ n: 1, text: READER_FONT_SAMPLE }],
@@ -67,25 +69,34 @@ onBeforeUnmount(() => {
       role="group"
       aria-label="Reader font"
     >
-      <button
-        v-for="option in READER_FONTS"
-        :key="option.value ?? 'default'"
-        type="button"
-        :aria-pressed="modelValue === option.value"
-        @click="$emit('update:modelValue', option.value)"
+      <div
+        v-for="option in options"
+        :key="option.id"
+        class="font-option"
       >
-        <span class="font-heading">
+        <button
+          type="button"
+          :aria-label="option.label"
+          :aria-describedby="`${option.id}-sample`"
+          :aria-pressed="modelValue === option.value"
+          @click="$emit('update:modelValue', option.value)"
+        />
+        <span
+          class="font-heading"
+          aria-hidden="true"
+        >
           <span class="font-name">{{ option.label }}</span>
           <strong
             v-if="modelValue === option.value"
             class="selected-badge"
-            aria-hidden="true"
           >
             <span>✓</span> <span>Selected</span>
           </strong>
         </span>
         <span
+          :id="`${option.id}-sample`"
           class="font-sample"
+          aria-hidden="true"
           :style="{
             fontFamily: readerFontFamily(option.value),
             fontSize: `${20 * textScale}px`,
@@ -94,7 +105,7 @@ onBeforeUnmount(() => {
             wordSpacing: extraSpacing ? '0.12em' : undefined
           }"
         >{{ READER_FONT_SAMPLE }}</span>
-      </button>
+      </div>
     </div>
   </div>
 </template>
@@ -119,11 +130,10 @@ onBeforeUnmount(() => {
 @media (min-width: 640px) {
   .font-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.font-options button, .hear-verse {
+.font-option, .hear-verse {
   min-height: 44px;
   min-width: 44px;
   padding: 10px;
-  border: 1px solid var(--muted);
   border-radius: 8px;
   background: var(--paper);
   color: var(--ink);
@@ -131,27 +141,42 @@ onBeforeUnmount(() => {
   font-size: 14px;
   line-height: 1.5;
   overflow-wrap: anywhere;
-  cursor: pointer;
+  box-sizing: border-box;
 }
 .hear-verse {
   justify-self: start;
+  border: 1px solid var(--muted);
+  cursor: pointer;
   font-weight: 700;
 }
 .hear-verse:disabled {
   cursor: default;
 }
-.font-options button {
+.font-option {
+  padding: 11px;
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
   text-align: left;
 }
-.font-options button[aria-pressed="true"] {
-  border: 2px solid var(--ink);
-  padding: 9px;
+/* The full-card button is labelled by the font name. The verse is its description. */
+.font-option button {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--muted);
+  border-radius: inherit;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
 }
-.font-options button:focus-visible, .hear-verse:focus-visible {
+.font-option button[aria-pressed="true"] {
+  border: 2px solid var(--ink);
+}
+.font-option button:focus-visible, .hear-verse:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }

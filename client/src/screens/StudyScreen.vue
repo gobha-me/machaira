@@ -160,6 +160,8 @@ const {
   selectionLabel,
   highlightActionAvailable,
   highlightActionLabel,
+  highlightPresentation,
+  monochrome,
   verseBg,
   verseClass,
   onVerseClick,
@@ -171,13 +173,14 @@ const {
   onVersePointerEnd,
   onWordClick,
   dismiss
-} = usePassageMenu({ onWordTap: studyWord })
+} = usePassageMenu({ onWordTap: studyWord, visibleVerses: () => focusedVerses.value })
 
 // Mark the compared passage even when nothing is selected — on a fresh mount, and after a
 // deselect (where the followSelection watch deliberately holds the last comparison), the top bar
 // and the panel would otherwise point at a verse with nothing on screen indicating which one.
 // Compare follows the selection, so this can never accent a verse outside an active range.
 function cverseBg(n: number): string {
+  if (monochrome.value) return 'transparent'
   const base = verseBg(n)
   if (base !== 'transparent') return base
   if (n >= focus.value && n <= focusEnd.value)
@@ -292,9 +295,9 @@ function menuNote() {
           v-for="v in focusedVerses"
           :key="v.n"
           class="cverse"
-          :class="verseClass(v.n)"
+          :class="[verseClass(v.n), { 'is-focused': monochrome && v.n >= focus && v.n <= focusEnd }]"
           :data-verse="v.n"
-          :style="{ background: cverseBg(v.n) }"
+          :style="{ background: cverseBg(v.n), '--highlight-underline': highlightPresentation(v.n)?.underline }"
           @mousedown="onVerseMouseDown"
           @pointerdown="onVersePointerDown(v.n, $event)"
           @pointermove="onVersePointerMove"
@@ -310,7 +313,11 @@ function menuNote() {
           aria-keyshortcuts="Shift+F10"
           @click.stop="onVerseClick(v.n, $event)"
           @keydown="onVerseKeydown(v.n, $event)"
-        >{{ v.n }}</button><span data-selection-text><template
+        >{{ v.n }}</button><span
+          v-if="highlightPresentation(v.n)?.label"
+          class="highlight-marker"
+          data-selection-ignore
+        ><span class="highlight-label">{{ highlightPresentation(v.n)?.label }}</span> {{ highlightPresentation(v.n)?.colorName }}</span><span data-selection-text><template
           v-for="(seg, i) in v.segments"
           :key="i"
         ><template v-if="seg.kind === 'word'">{{ segLead(v.segments, i) }}<button
