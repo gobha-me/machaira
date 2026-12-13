@@ -3,7 +3,8 @@ import { findDisplayReferenceCandidates, type ScriptureTarget } from '@machaira/
 
 export interface MarkdownRenderOptions {
   scriptureLinks?: boolean
-  verifyReference?: (target: ScriptureTarget) => boolean
+  // null means the chapter is still unknown.
+  verifyReference?: (target: ScriptureTarget) => boolean | null
 }
 
 const explicitScheme = /^([a-z][a-z0-9+.-]*):/i
@@ -18,7 +19,7 @@ const markdown = new MarkdownIt({
 
 type MarkdownEnvironment = Env & MarkdownRenderOptions
 
-// Flag book-shaped labels outside the canon without trying to resolve them.
+// Require an explicit book cue for unknown names so prose like "Service 10:30" stays intact.
 // Only scan gaps so multi-word names like Song of Solomon take precedence.
 function citationCandidates(text: string, verified: boolean) {
   const known = findDisplayReferenceCandidates(text)
@@ -26,7 +27,7 @@ function citationCandidates(text: string, verified: boolean) {
   const candidates: typeof known = []
   let cursor = 0
   function appendUnknown(end: number) {
-    const unknown = /\b(?:[1-4]\s+)?[A-Z][a-z]{2,}\s+\d+:\d+(?:[–-]\d+)?\b/g
+    const unknown = /\bBook\s+of\s+(?:[1-4]\s+)?[A-Z][a-z]{2,}\s+\d+:\d+(?:[–-]\d+)?\b/g
     for (const match of text.slice(cursor, end).matchAll(unknown)) {
       const start = cursor + match.index
       candidates.push({ start, end: start + match[0].length, label: match[0], target: null })
@@ -78,10 +79,11 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
             rewritten.push(text)
           }
           cursor = match.end
-          if (!match.target || (verifyReference && !verifyReference(match.target))) {
-            const warning = new state.Token('text', '', 0)
-            warning.content = match.label + ' (unverified)'
-            rewritten.push(warning)
+          const verified = match.target && verifyReference ? verifyReference(match.target) : true
+          if (!match.target || !verified) {
+            const text = new state.Token('text', '', 0)
+            text.content = verified === null ? match.label : match.label + ' (unverified)'
+            rewritten.push(text)
             continue
           }
           const open = new state.Token('link_open', 'a', 1)

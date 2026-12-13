@@ -88,13 +88,6 @@ function activateLink(event: MouseEvent): void {
   font-weight: 600;
   text-decoration-line: underline;
 }
-@media (max-width: 768px), (pointer: coarse) {
-  .markdown-content :deep(.scripture-reference) {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-  }
-}
 .markdown-content :deep(code) {
   border: 1px solid var(--line);
   border-radius: 4px;

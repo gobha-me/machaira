@@ -9,7 +9,7 @@ function verseNumbers(data: ChapterPayload) {
 
 export function useCitationVerification(messages: Ref<ChatMessage[]>) {
   const reader = useReader()
-  const chapters = shallowReactive(new Map<string, Set<number> | null>())
+  const chapters = shallowReactive(new Map<string, Set<number>>())
   watch(() => reader.moduleName, () => chapters.clear(), { flush: 'sync' })
 
   function available({ book, chapter }: ScriptureTarget) {
@@ -29,23 +29,29 @@ export function useCitationVerification(messages: Ref<ChatMessage[]>) {
       if (data?.module === module) chapters.set(`${data.book}/${data.chapter}`, verseNumbers(data))
 
       // Read one chapter at a time, even when restoring a long conversation.
+      const attempted = new Set<string>()
       for (const answer of answers) {
         for (const { target } of findDisplayReferences(answer)) {
           const { book, chapter } = target
           const key = `${book}/${chapter}`
-          if (!available(target) || chapters.has(key)) continue
-          const result = await api.chapter(module, book, chapter).catch(() => null)
+          if (!available(target) || chapters.has(key) || attempted.has(key)) continue
+          attempted.add(key)
+          const result: ChapterPayload | null = await api.chapter(module, book, chapter).catch(() => null)
           if (stale) return
-          const matches = result && result.module === module && result.book === book && result.chapter === chapter
-          chapters.set(key, matches ? verseNumbers(result) : null)
+          if (result?.module === module && result.book === book && result.chapter === chapter) {
+            chapters.set(key, verseNumbers(result))
+          }
         }
       }
     }, { immediate: true })
 
   return (target: ScriptureTarget) => {
     const { book, chapter, verseStart, verseEnd } = target
+    if (!reader.moduleName || !reader.books.length) return null
+    if (!available(target)) return false
     const verses = chapters.get(`${book}/${chapter}`)
-    if (!available(target) || !verses?.size) return false
+    if (!verses) return null
+    if (!verses.size) return false
     if (verseStart === null) return true
     for (let n = verseStart; n <= (verseEnd ?? verseStart); n++) {
       if (!verses.has(n)) return false

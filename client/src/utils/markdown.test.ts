@@ -56,6 +56,16 @@ const answer = 42
     expect(html).toContain('&lt;script&gt;')
   })
 
+  it.each(['Service 10:30', 'Ratio 3:1', 'Westminster Confession 1:6', 'Article 2:4'])(
+    'preserves ordinary prose and provider links for %s',
+    label => {
+      const source = `${label} and [${label}](https://example.org/page)`
+      const html = renderMarkdown(source, { scriptureLinks: true, verifyReference: () => false })
+      expect(html).toEqual(renderMarkdown(source))
+      expect(html).toContain('href="https://example.org/page"')
+    }
+  )
+
   it('opens external web links safely while preserving local and mail links', () => {
     const html = renderMarkdown(`[web](https://example.com/path)
 [protocol relative](//example.com/path)

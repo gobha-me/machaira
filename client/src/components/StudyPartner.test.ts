@@ -274,6 +274,43 @@ describe('StudyPartner', () => {
     expect(chats.current).toBeNull()
   })
 
+  it('keeps streaming and failed lookups plain and retries once per chapter on the next reply', async () => {
+    useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
+    useAiProvider().ready = true
+    loadPassage('John', 1, 1)
+    useReader().books.push({ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 })
+    const fetchChapter = vi.spyOn(api, 'chapter')
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValue(chapter('Gen', 1, 1))
+    const chats = useChatConversations()
+    chats.activeId = 'first'
+    chats.current = {
+      id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
+      messages: [message('answer', 'assistant', 'Genesis 1:1 and Genesis 1:2.', null, 'streaming')]
+    }
+    const wrapper = mount(StudyPartner, {
+      props: { passage: { reference: 'John 1:1', module: 'WEB', content: 'The Word' } },
+      global: { plugins: [pinia] }
+    })
+    await flushPromises()
+    expect(fetchChapter).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Genesis 1:1 and Genesis 1:2.')
+    expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
+
+    chats.current.messages[0].status = 'completed'
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Genesis 1:1 and Genesis 1:2.')
+    expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
+
+    chats.current.messages.push(message('next', 'assistant', 'See Genesis 1:1.', null))
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('a.scripture-reference').map(a => a.text())).toEqual(['Genesis 1:1', 'Genesis 1:1'])
+    expect(wrapper.text()).toContain('Genesis 1:2 (unverified)')
+    wrapper.unmount()
+  })
+
   it('verifies context and retrieved verses in the active translation before linking', async () => {
     loadPassage('John', 1, 1)
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
@@ -286,7 +323,7 @@ describe('StudyPartner', () => {
     chats.current = {
       id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
       messages: [message('answer', 'assistant',
-        'John 1:1 and [Genesis 1:1](https://example.org). [John 1:99](https://example.org), John 1:1-2, Genesis 51:1, John 0:1, John 1:0, [Imaginary 1:2](https://example.org).', null)]
+        'John 1:1 and [Genesis 1:1](https://example.org). [John 1:99](https://example.org), John 1:1-2, Genesis 51:1, John 0:1, John 1:0, [Book of Imaginary 1:2](https://example.org).', null)]
     }
     const wrapper = mount(StudyPartner, {
       attachTo: document.body,
@@ -294,6 +331,8 @@ describe('StudyPartner', () => {
       global: { plugins: [pinia] }
     })
     expect(wrapper.findAll('a').map(a => a.text())).toEqual(['John 1:1'])
+    expect(wrapper.text()).toContain('John 1:1 and Genesis 1:1.')
+    expect(wrapper.text()).toContain('Book of Imaginary 1:2 (unverified)')
     await flushPromises()
     const links = wrapper.findAll('a.scripture-reference')
     expect(links.map(a => a.text())).toEqual(['John 1:1', 'Genesis 1:1'])

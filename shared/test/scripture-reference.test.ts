@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   bookCode,
+  findDisplayReferenceCandidates,
   findDisplayReferences,
   parseCrossReferenceTargets,
   parseDisplayTargets,
@@ -25,6 +26,21 @@ describe('shared Scripture references', () => {
       { start: 4, end: 13, label: 'John 3:16' },
       { start: 20, end: 29, label: 'John 3:16' }
     ])
+  })
+
+  it('retains invalid spans only in candidates and resumes at the next valid reference', () => {
+    const source = 'John 3:1–4:2; John 0:1; John 3:8-4; Gen 1:1'
+    const valid = {
+      start: 36, end: 43, label: 'Gen 1:1',
+      target: { book: 'Gen', chapter: 1, verseStart: 1, verseEnd: 1 }
+    }
+    assert.deepEqual(findDisplayReferenceCandidates(source), [
+      { start: 0, end: 12, label: 'John 3:1–4:2', target: null },
+      { start: 14, end: 22, label: 'John 0:1', target: null },
+      { start: 24, end: 34, label: 'John 3:8-4', target: null },
+      valid
+    ])
+    assert.deepEqual(findDisplayReferences(source), [valid])
   })
 
   it('rejects ambiguous shorthand, embedded words, and invalid ranges', () => {
