@@ -293,6 +293,66 @@ it('round-trips the preset snapshot, preserves compatible legacy writes and clea
   })
 })
 
+it('clears the preset snapshot after an isolated typography change without a snapshot', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dyslexia-preset-'))
+  const databasePath = join(dir, 'test.sqlite')
+  const app = await buildApp({ databasePath, secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
+  const db = openDatabase(databasePath)
+  t.after(async () => {
+    db.close()
+    await app.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const owner = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'owner bootstrap password' } })
+  assert.equal(owner.statusCode, 201)
+  const headers = { cookie: String(owner.headers['set-cookie']).split(';')[0] }
+  const put = (url: string, preferences: object, updated_at: number) => app.inject({
+    method: 'PUT', url, headers, payload: { preferences, updated_at }
+  })
+  const snapshot = { theme: 'paper', extraSpacing: false, readerFont: 'lexend', lineHeight: 1.7 }
+  const preset = { theme: 'cream', extraSpacing: true, readerFont: 'atkinson', lineHeight: 2 }
+  const setStoredPreferences = db.prepare('UPDATE user_preferences SET preferences_json = ?')
+  let updatedAt = 100
+  const assertStored = async (preferences: object) => {
+    const stored = await app.inject({ url: typographyPreferencesUrl, headers })
+    assert.equal(stored.statusCode, 200)
+    assert.deepEqual(stored.json(), { preferences, updated_at: updatedAt })
+  }
+
+  for (const [field, patch] of [
+    ['readerFont', { readerFont: 'lexend' }],
+    ['lineHeight', { lineHeight: 1.7 }]
+  ] as const) {
+    await t.test(`${field} only via the typography URL`, async () => {
+      const applied = { ...preset, dyslexiaPresetSnapshot: snapshot }
+      const seeded = await put(typographyPreferencesUrl, applied, ++updatedAt)
+      assert.equal(seeded.statusCode, 200)
+      assert.deepEqual(seeded.json(), { preferences: applied, updated_at: updatedAt })
+
+      const unchanged = await put(typographyPreferencesUrl, preset, ++updatedAt)
+      assert.equal(unchanged.statusCode, 200)
+      assert.deepEqual(unchanged.json(), { preferences: applied, updated_at: updatedAt })
+
+      const changed = { ...preset, ...patch }
+      const saved = await put(typographyPreferencesUrl, changed, ++updatedAt)
+      assert.equal(saved.statusCode, 200)
+      await assertStored({ ...changed, dyslexiaPresetSnapshot: null })
+    })
+
+    await t.test(`stored ${field} mismatch via the legacy URL`, async () => {
+      const changed = { ...preset, ...patch }
+      // Legacy writes omit typography. Seed an inconsistent stored snapshot
+      // to exercise the fallback to the saved font or line height.
+      assert.equal(setStoredPreferences.run(JSON.stringify({ ...changed, dyslexiaPresetSnapshot: snapshot })).changes, 1)
+      const legacy = { theme: preset.theme, extraSpacing: preset.extraSpacing }
+      const saved = await put(legacyPreferencesUrl, legacy, ++updatedAt)
+      assert.equal(saved.statusCode, 200)
+      assert.deepEqual(saved.json(), { preferences: legacy, updated_at: updatedAt })
+      await assertStored({ ...changed, dyslexiaPresetSnapshot: null })
+    })
+  }
+})
+
 it('keeps the reading mode when older clients omit it and lets members switch back to scroll', async () => {
   const app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false })
   try {
