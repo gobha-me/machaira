@@ -5,6 +5,7 @@ import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences, type R
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
 import { useReader } from '../stores/reader'
+import { useLibrary } from '../stores/library'
 import { useNotes } from '../stores/notes'
 import { useAuth } from '../stores/auth'
 import { useAiProvider } from '../stores/aiProvider'
@@ -57,8 +58,15 @@ const ui = useUi()
 const semanticSection = ref<HTMLElement | null>(null)
 const studyPartnerSection = ref<HTMLElement | null>(null)
 const settings = useSettings()
+const accentNames = {
+  '#8A3B34': 'Terracotta',
+  '#3B5280': 'Slate',
+  '#3E6B4F': 'Green',
+  '#7A5A2E': 'Ochre'
+} as const
 const readingPlan = useReadingPlan()
 const reader = useReader()
+const library = useLibrary()
 const notes = useNotes()
 const auth = useAuth()
 const aiProvider = useAiProvider()
@@ -160,10 +168,15 @@ const embeddingBatchSizeValid = computed(() => Number.isSafeInteger(embeddingBat
   && embeddingBatchSize.value >= 1 && embeddingBatchSize.value <= 64)
 const visibleDefaultModule = computed(() =>
   reader.installedBibles.some(module => module.name === settings.defaultModuleName) ? settings.defaultModuleName ?? '' : '')
+const automaticModuleLabel = computed(() => {
+  const bibles = reader.installedBibles
+  // Match the reader's fresh-start fallback for an unset default.
+  const module = bibles.find((item) => item.name.toUpperCase() === 'WEB') ?? bibles[0]
+  return module ? `Automatic (${module.label})` : 'Automatic'
+})
 const defaultModuleLabel = computed(() => {
-  if (!settings.defaultModuleName) return 'Automatic (WEB)'
   const module = reader.installedBibles.find((item) => item.name === settings.defaultModuleName)
-  return module ? `${module.label} — ${module.description}` : settings.defaultModuleName
+  return module ? `${module.label} — ${module.description}` : automaticModuleLabel.value
 })
 
 const PROVIDER_DEFAULTS: Record<AiProviderKind, string> = {
@@ -416,8 +429,9 @@ function inCompare(name: string): boolean {
 }
 
 function toggleCompare(name: string) {
-  const installed = reader.installedBibles.map((m) => m.name)
-  const current = settings.compareModuleNames ?? installed.slice() // materialize on first edit
+  const current = settings.compareModuleNames ?? library.installedModules
+    .filter((module) => module.kind === 'scripture')
+    .map((module) => module.name)
   settings.setCompareModules(
     current.includes(name) ? current.filter((n) => n !== name) : [...current, name]
   )
@@ -906,7 +920,7 @@ async function cancelSemanticIndex(): Promise<void> {
               Theme
             </div>
             <div class="row-sub">
-              Paper for daylight, ink for evenings, cream or soft blue for a gentler tint
+              Paper for daylight, Ink for evenings, E-ink for black and white, or a gentler tint
             </div>
           </div>
           <div class="spacer" />
@@ -915,6 +929,7 @@ async function cancelSemanticIndex(): Promise<void> {
               v-for="t in THEMES"
               :key="t.id"
               class="seg"
+              :class="{ 'eink-choice': t.id === 'eink' }"
               :aria-pressed="settings.theme === t.id"
               :style="{
                 background: settings.theme === t.id ? 'var(--accent)' : 'transparent',
@@ -960,17 +975,49 @@ async function cancelSemanticIndex(): Promise<void> {
             </button>
           </div>
         </div>
-        <div class="row">
+        <div
+          class="row"
+          :class="{ 'eink-accent-row': settings.theme === 'eink' }"
+        >
           <div class="row-text">
-            <div class="row-title">
+            <div
+              id="accent-label"
+              class="row-title"
+            >
               Accent
             </div>
             <div class="row-sub">
               Verse numbers, highlights, and actions
             </div>
           </div>
-          <div class="spacer" />
-          <div class="swatches">
+          <div
+            v-if="settings.theme !== 'eink'"
+            class="spacer"
+          />
+          <div
+            v-if="settings.theme === 'eink'"
+            class="eink-accents"
+            role="group"
+            aria-labelledby="accent-label"
+          >
+            <button
+              v-for="color in ACCENTS"
+              :key="color"
+              type="button"
+              :aria-pressed="color === settings.effectiveAccent.toUpperCase()"
+              @click="settings.setAccent(color)"
+            >
+              {{ accentNames[color] }}
+              <span
+                v-if="color === settings.effectiveAccent.toUpperCase()"
+                aria-hidden="true"
+              >Selected</span>
+            </button>
+          </div>
+          <div
+            v-else
+            class="swatches"
+          >
             <button
               v-for="c in ACCENTS"
               :key="c"
@@ -994,7 +1041,7 @@ async function cancelSemanticIndex(): Promise<void> {
               Dyslexia-friendly
             </div>
             <div class="row-sub">
-              Atkinson Hyperlegible, extra spacing, taller lines and Cream tint (keeps Ink). Turn off to restore your previous choices, or change any of these settings separately.
+              Atkinson Hyperlegible, extra spacing, taller lines and Cream tint (keeps Ink and E-ink). Turn off to restore your previous choices, or change any of these settings separately.
             </div>
           </div>
           <div class="spacer" />
@@ -1167,7 +1214,7 @@ async function cancelSemanticIndex(): Promise<void> {
             @change="settings.setDefaultModule(($event.target as HTMLSelectElement).value || null)"
           >
             <option value="">
-              Automatic (WEB)
+              {{ automaticModuleLabel }}
             </option>
             <option
               v-for="m in reader.installedBibles"
@@ -2633,7 +2680,7 @@ h1 {
   border-radius: 8px;
   overflow: hidden;
 }
-/* Four theme names must be able to reflow with user text-spacing
+/* Theme names must be able to reflow with user text-spacing
    overrides, rather than overflowing the card or clipping the end choice. */
 .theme-row { flex-wrap: wrap; }
 .theme-row .row-text { flex: 1 1 160px; }
@@ -2654,6 +2701,37 @@ h1 {
 }
 .seg[aria-pressed='true']::before {
   content: '\2713\00a0';
+}
+.eink-choice { min-width: 44px; min-height: 44px; }
+.eink-accent-row { flex-wrap: wrap; }
+.eink-accents {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 100%;
+  margin-left: auto;
+}
+.eink-accents button {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 2px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid var(--ink);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.eink-accents button[aria-pressed='true'] { border-width: 2px; }
+.eink-accents button span { font-size: 0.8em; font-weight: 700; }
+@media (max-width: 440px) {
+  .eink-accents { grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
 }
 .swatches {
   display: flex;

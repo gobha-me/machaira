@@ -4,7 +4,7 @@ import type { CrossReferenceMapPayload, CrossReferenceMapEdge, CrossReferenceMap
 import type { ThemeId } from '../theme'
 import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
 
-const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean; theme?: ThemeId | 'eink' }>(), { canOpen: true, theme: 'paper' })
+const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean; theme?: ThemeId }>(), { canOpen: true, theme: 'paper' })
 const emit = defineEmits<{ preview: [arc: Pick<MapArc, 'edge' | 'distance'> | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
 const viewport = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -30,7 +30,7 @@ const axis = computed(() => {
     left: (16 + index * step) * view.value.scale + view.value.x,
     width: step * view.value.scale,
     top: (size.value.height - 40) * view.value.scale + view.value.y,
-    color: mapArcColor(index, props.payload.nodes.length)
+    color: props.theme === 'eink' ? '#000000' : mapArcColor(index, props.payload.nodes.length)
   })).filter((item) => item.width > 0 && item.left + item.width > 0 && item.left < size.value.width && item.top >= 0 && item.top < size.value.height)
 })
 const labels = computed(() => new Map(props.payload.nodes.map((node) => [node.id, node.label])))
@@ -74,8 +74,9 @@ function draw() {
     ? hitMapArc(arcs, (point.x - view.value.x) / view.value.scale, (point.y - view.value.y) / view.value.scale, 6 / view.value.scale) : null
   emit('preview', selected.value)
   const positions = new Map(props.payload.nodes.map((node, index) => [node.id, index]))
-  const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
   const monochrome = props.theme === 'eink'
+  ctx.setLineDash(monochrome && props.similarity ? [6 / view.value.scale, 4 / view.value.scale] : [])
+  const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
   // Similarity can recolor the overview without excluding any scored edges.
   const thresholdExcludesEdges = props.similarity && props.distances.some(distance =>
     distance !== null && Number.isFinite(distance) && distance > props.maximum)
@@ -93,9 +94,9 @@ function draw() {
     ctx.quadraticCurveTo((arc.x1 + arc.x2) / 2, arc.y - arc.rise * 2, arc.x2, arc.y)
     const lightness = inspected ? inspectedLightness : undefined
     ctx.strokeStyle = monochrome ? '#000000' : mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance, lightness)
-    ctx.globalAlpha = inspected ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
+    ctx.globalAlpha = monochrome || inspected ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
     // Preserve legible strokes as geometry zooms; link counts still determine their relative weight.
-    const strokeWidth = inspected ? Math.max(2.5, weight.width + 0.5) : weight.width
+    const strokeWidth = inspected ? Math.max(2.5, weight.width + 0.5) : monochrome ? Math.max(1.5, weight.width) : weight.width
     // Even a low-count hover must stand out over the thickest incident stroke (5.25px).
     ctx.lineWidth = (arc === selected.value ? 6.25 : incident ? strokeWidth + 0.75 : strokeWidth) / view.value.scale
     ctx.stroke()

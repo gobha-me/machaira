@@ -57,13 +57,30 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+describe('map stroke patterns', () => {
+  it.each([
+    ['turning similarity off', { similarity: false }],
+    ['leaving E-ink', { theme: 'paper' }]
+  ] as const)('resets a dashed stroke when %s', async (_action, nextProps) => {
+    await render()
+    await wrapper.setProps({ theme: 'eink', similarity: true, distances: [0.2] })
+    await draw()
+    expect(context.setLineDash).toHaveBeenLastCalledWith([6, 4])
+
+    context.setLineDash.mockClear()
+    await wrapper.setProps(nextProps)
+    await draw()
+    expect(context.setLineDash).toHaveBeenLastCalledWith([])
+  })
+})
+
 describe('map pointer interactions and recovery', () => {
   it('highlights E-ink axis connections on hover and keyboard focus, then restores density on blur', async () => {
     await render()
     await wrapper.setProps({ theme: 'eink' })
     await draw()
     const density = { globalAlpha: context.globalAlpha, lineWidth: context.lineWidth }
-    expect(density.globalAlpha).toBeLessThan(0.55)
+    expect(density.globalAlpha).toBe(1)
     const node = wrapper.get<HTMLButtonElement>('[data-node="Gen"]')
     await node.trigger('pointermove', { clientX: 230, clientY: 290 })
     await draw()
