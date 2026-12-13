@@ -1,0 +1,55 @@
+import { findDisplayReferences, type ScriptureTarget } from '@machaira/scripture'
+import { shallowReactive, watch, type Ref } from 'vue'
+import { api, type ChapterPayload, type ChatMessage } from '../services/api'
+import { useReader } from '../stores/reader'
+
+function verseNumbers(data: ChapterPayload) {
+  return new Set(data.verses.map(verse => verse.n))
+}
+
+export function useCitationVerification(messages: Ref<ChatMessage[]>) {
+  const reader = useReader()
+  const chapters = shallowReactive(new Map<string, Set<number> | null>())
+  watch(() => reader.moduleName, () => chapters.clear(), { flush: 'sync' })
+
+  function available({ book, chapter }: ScriptureTarget) {
+    return reader.books.some(entry => entry.code === book && chapter <= entry.chapters)
+  }
+
+  // Wait for complete references before fetching. A streaming "John 12" may
+  // otherwise trigger lookups for both chapter 1 and chapter 12.
+  const replies = () => messages.value.map(message =>
+    message.role === 'assistant' && message.status !== 'streaming' ? message.content : ''
+  )
+  watch([() => reader.moduleName, () => reader.data, () => reader.books, replies],
+    async ([module, data, , answers], _, onCleanup) => {
+      if (!module) return
+      let stale = false
+      onCleanup(() => { stale = true })
+      if (data?.module === module) chapters.set(`${data.book}/${data.chapter}`, verseNumbers(data))
+
+      // Read one chapter at a time, even when restoring a long conversation.
+      for (const answer of answers) {
+        for (const { target } of findDisplayReferences(answer)) {
+          const { book, chapter } = target
+          const key = `${book}/${chapter}`
+          if (!available(target) || chapters.has(key)) continue
+          const result = await api.chapter(module, book, chapter).catch(() => null)
+          if (stale) return
+          const matches = result && result.module === module && result.book === book && result.chapter === chapter
+          chapters.set(key, matches ? verseNumbers(result) : null)
+        }
+      }
+    }, { immediate: true })
+
+  return (target: ScriptureTarget) => {
+    const { book, chapter, verseStart, verseEnd } = target
+    const verses = chapters.get(`${book}/${chapter}`)
+    if (!available(target) || !verses?.size) return false
+    if (verseStart === null) return true
+    for (let n = verseStart; n <= (verseEnd ?? verseStart); n++) {
+      if (!verses.has(n)) return false
+    }
+    return true
+  }
+}

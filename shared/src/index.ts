@@ -186,7 +186,14 @@ const DISPLAY_REFERENCE = new RegExp(
 
 /** Find explicit display references while retaining their exact source spans for rendering. */
 export function findDisplayReferences(value: string): ScriptureReferenceMatch[] {
-  const results: ScriptureReferenceMatch[] = []
+  return findDisplayReferenceCandidates(value).filter(
+    (match): match is ScriptureReferenceMatch => match.target !== null
+  )
+}
+
+/** Keep malformed numeric references visible to callers that flag unverified citations. */
+export function findDisplayReferenceCandidates(value: string) {
+  const results: (Omit<ScriptureReferenceMatch, 'target'> & { target: ScriptureTarget | null })[] = []
   DISPLAY_REFERENCE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = DISPLAY_REFERENCE.exec(value)) !== null) {
@@ -197,9 +204,8 @@ export function findDisplayReferences(value: string): ScriptureReferenceMatch[] 
     }
     // A range ending in chapter:verse cannot be represented by a single-chapter target. The match
     // already spans the endpoint, so scanning resumes after it rather than inside it.
-    if (match[5] !== undefined) continue
-    const parsed = target(match[1], match[2], match[3], match[4])
-    if (parsed) results.push({ start, end, label: match[0], target: parsed })
+    const parsed = match[5] === undefined ? target(match[1], match[2], match[3], match[4]) : null
+    results.push({ start, end, label: match[0], target: parsed })
   }
   return results
 }

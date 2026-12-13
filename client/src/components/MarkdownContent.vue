@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import type { ScriptureTarget } from '@machaira/scripture'
 import { computed } from 'vue'
-import { renderMarkdown } from '../utils/markdown'
+import { renderMarkdown, type MarkdownRenderOptions } from '../utils/markdown'
 
-const props = withDefaults(defineProps<{ source: string; scriptureLinks?: boolean }>(), {
+const props = withDefaults(defineProps<MarkdownRenderOptions & { source: string }>(), {
   scriptureLinks: false
 })
 const emit = defineEmits<{ (event: 'open-scripture', target: ScriptureTarget): void }>()
 const rendered = computed(() => renderMarkdown(props.source, {
-  scriptureLinks: props.scriptureLinks
+  scriptureLinks: props.scriptureLinks,
+  verifyReference: props.verifyReference
 }))
 
 function numericAttribute(link: HTMLAnchorElement, name: string): number | null {
@@ -85,6 +86,14 @@ function activateLink(event: MouseEvent): void {
 }
 .markdown-content :deep(.scripture-reference) {
   font-weight: 600;
+  text-decoration-line: underline;
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .markdown-content :deep(.scripture-reference) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
 }
 .markdown-content :deep(code) {
   border: 1px solid var(--line);

@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import type { ChatMessage } from '../services/api'
+import { api, type ChatMessage } from '../services/api'
 import { useAiProvider } from '../stores/aiProvider'
 import { useChatConversations } from '../stores/chatConversations'
 import { useReader } from '../stores/reader'
@@ -27,6 +27,22 @@ function message(
     createdAt: 100,
     updatedAt: 100
   }
+}
+
+function chapter(book: string, chapter: number, n: number) {
+  return {
+    module: 'WEB', book, bookName: book, chapter,
+    verses: [{ n, text: 'Verse', notes: [], segments: [], crossReferences: [] }]
+  }
+}
+
+function loadPassage(book: string, number: number, verse: number) {
+  const reader = useReader()
+  reader.moduleName = 'WEB'
+  reader.books = [{ code: book, name: book, section: 'nt', chapters: number }]
+  reader.book = book
+  reader.chapter = number
+  reader.data = chapter(book, number, verse)
 }
 
 describe('StudyPartner', () => {
@@ -258,6 +274,45 @@ describe('StudyPartner', () => {
     expect(chats.current).toBeNull()
   })
 
+  it('verifies context and retrieved verses in the active translation before linking', async () => {
+    loadPassage('John', 1, 1)
+    useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
+    useAiProvider().ready = true
+    const reader = useReader()
+    reader.books.push({ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 })
+    const fetchChapter = vi.spyOn(api, 'chapter').mockResolvedValue(chapter('Gen', 1, 1))
+    const chats = useChatConversations()
+    chats.activeId = 'first'
+    chats.current = {
+      id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
+      messages: [message('answer', 'assistant',
+        'John 1:1 and [Genesis 1:1](https://example.org). [John 1:99](https://example.org), John 1:1-2, Genesis 51:1, John 0:1, John 1:0, [Imaginary 1:2](https://example.org).', null)]
+    }
+    const wrapper = mount(StudyPartner, {
+      attachTo: document.body,
+      props: { passage: { reference: 'John 1:1', module: 'WEB', content: 'The Word' } },
+      global: { plugins: [pinia] }
+    })
+    expect(wrapper.findAll('a').map(a => a.text())).toEqual(['John 1:1'])
+    await flushPromises()
+    const links = wrapper.findAll('a.scripture-reference')
+    expect(links.map(a => a.text())).toEqual(['John 1:1', 'Genesis 1:1'])
+    expect(wrapper.text().match(/unverified/gi)).toHaveLength(6)
+    expect(fetchChapter).toHaveBeenCalledWith('WEB', 'Gen', 1)
+    const user = userEvent.setup()
+    const link = links[1].element as HTMLElement
+    link.focus()
+    await user.keyboard('{Enter}')
+    await flushPromises()
+    expect([reader.book, reader.chapter, reader.selectedVerse]).toEqual(['Gen', 1, 1])
+    expect(chats.activeId).toBe('first')
+    expect(document.activeElement).toBe(links[1].element)
+    reader.moduleName = 'KJV'
+    await flushPromises()
+    expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('copies original Markdown and opens a canonical reference without switching chat', async () => {
     const chats = useChatConversations()
     const ai = useAiProvider()
@@ -275,6 +330,7 @@ describe('StudyPartner', () => {
         message('assistant-1', 'assistant', '**Read John 3:16.**', null, 'completed', 'user-1')
       ]
     }
+    loadPassage('John', 3, 16)
     const open = vi.spyOn(reader, 'openAvailableRef').mockResolvedValue({ ok: true })
     const wrapper = mount(StudyPartner, {
       props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'For God so loved' } },
@@ -306,6 +362,7 @@ describe('StudyPartner', () => {
       messages: [message('assistant-1', 'assistant', 'See Tobit 1:1.', null)]
     }
     vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('denied'))
+    loadPassage('Tob', 1, 1)
     vi.spyOn(reader, 'openAvailableRef').mockResolvedValue({
       ok: false,
       error: 'This reference is not available in WEB.'

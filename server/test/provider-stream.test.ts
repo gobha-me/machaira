@@ -116,3 +116,29 @@ it('does not accept buffered completion after cancellation during a delta', asyn
   controller.abort()
   await assert.rejects(stream.next(), /cancelled/)
 })
+
+it('requires verse-level sources even with optional extra citations off', async (t) => {
+  let prompt = ''
+  let reply = 'The Word was there at the beginning (John 1:1). Compare creation (Genesis 1:1).'
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    prompt = JSON.parse(String(options.body)).system
+    return new Response(anthropicTextDelta(reply) + anthropicMessageStop, {
+      headers: { 'content-type': 'text/event-stream' }
+    })
+  })
+  async function answer() {
+    let text = ''
+    for await (const delta of streamProviderChat({
+      config: { kind: 'anthropic', baseUrl: 'https://example.com', model: 'test', hasApiKey: true },
+      apiKey: 'fake-key'
+    }, { ...input, preferences: { ...input.preferences, alwaysCite: false } }, t.signal)) text += delta
+    return text
+  }
+  assert.equal(await answer(), reply)
+  assert.match(prompt, /every verse you quote, paraphrase, or rely on/i)
+  assert.match(prompt, /current passage and retrieved verses/i)
+  assert.match(prompt, /Book Chapter:Verse/)
+  assert.match(prompt, /no verse.*no citation/i)
+  reply = 'You are welcome.'
+  assert.equal(await answer(), reply)
+})

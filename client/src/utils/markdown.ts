@@ -1,8 +1,9 @@
 import MarkdownIt, { type Env } from 'markdown-it'
-import { findDisplayReferences } from '@machaira/scripture'
+import { findDisplayReferenceCandidates, type ScriptureTarget } from '@machaira/scripture'
 
 export interface MarkdownRenderOptions {
   scriptureLinks?: boolean
+  verifyReference?: (target: ScriptureTarget) => boolean
 }
 
 const explicitScheme = /^([a-z][a-z0-9+.-]*):/i
@@ -15,29 +16,73 @@ const markdown = new MarkdownIt({
   typographer: false
 })
 
-interface MarkdownEnvironment extends Env {
-  scriptureLinks?: boolean
+type MarkdownEnvironment = Env & MarkdownRenderOptions
+
+// Flag book-shaped labels outside the canon without trying to resolve them.
+// Only scan gaps so multi-word names like Song of Solomon take precedence.
+function citationCandidates(text: string, verified: boolean) {
+  const known = findDisplayReferenceCandidates(text)
+  if (!verified) return known
+  const candidates: typeof known = []
+  let cursor = 0
+  function appendUnknown(end: number) {
+    const unknown = /\b(?:[1-4]\s+)?[A-Z][a-z]{2,}\s+\d+:\d+(?:[–-]\d+)?\b/g
+    for (const match of text.slice(cursor, end).matchAll(unknown)) {
+      const start = cursor + match.index
+      candidates.push({ start, end: start + match[0].length, label: match[0], target: null })
+    }
+  }
+  for (const match of known) {
+    appendUnknown(match.start)
+    candidates.push(match)
+    cursor = match.end
+  }
+  appendUnknown(text.length)
+  return candidates
 }
 
-// Work at the parsed-token layer so references inside code or an existing Markdown link are
-// never rewritten. Each generated link carries only validated canonical target fields.
+// Keep code and ordinary links intact. In verified replies the reader owns citation
+// destinations, even if a provider supplied its own Markdown URL.
 markdown.core.ruler.after('inline', 'scripture_references', (state) => {
-  if (!(state.env as MarkdownEnvironment).scriptureLinks) return
+  const { scriptureLinks, verifyReference } = state.env as MarkdownEnvironment
+  if (!scriptureLinks) return
   for (const block of state.tokens) {
     if (block.type !== 'inline' || !block.children) continue
     const rewritten: typeof block.children = []
     let linkDepth = 0
-    for (const child of block.children) {
+    let citationClose = -1
+    for (const [index, child] of block.children.entries()) {
+      if (index === citationClose) continue
+      if (verifyReference && child.type === 'link_open') {
+        let end = index + 1
+        let citation = false
+        while (end < block.children.length && block.children[end].type !== 'link_close') {
+          const token = block.children[end++]
+          if (token.type === 'text' && citationCandidates(token.content, true).length) citation = true
+        }
+        if (citation) {
+          citationClose = end
+          continue
+        }
+      }
       if (child.type === 'link_open') linkDepth += 1
       if (child.type !== 'text' || linkDepth > 0) {
         rewritten.push(child)
       } else {
         let cursor = 0
-        for (const match of findDisplayReferences(child.content)) {
+        for (const match of citationCandidates(child.content, !!verifyReference)) {
+          if (!match.target && !verifyReference) continue
           if (match.start > cursor) {
             const text = new state.Token('text', '', 0)
             text.content = child.content.slice(cursor, match.start)
             rewritten.push(text)
+          }
+          cursor = match.end
+          if (!match.target || (verifyReference && !verifyReference(match.target))) {
+            const warning = new state.Token('text', '', 0)
+            warning.content = match.label + ' (unverified)'
+            rewritten.push(warning)
+            continue
           }
           const open = new state.Token('link_open', 'a', 1)
           open.attrSet('href', '#')
@@ -51,7 +96,6 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
           const label = new state.Token('text', '', 0)
           label.content = match.label
           rewritten.push(open, label, new state.Token('link_close', 'a', -1))
-          cursor = match.end
         }
         if (cursor < child.content.length) {
           const text = new state.Token('text', '', 0)
@@ -96,6 +140,6 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
 }
 
 export function renderMarkdown(source: string, options: MarkdownRenderOptions = {}): string {
-  const environment: MarkdownEnvironment = { scriptureLinks: options.scriptureLinks }
+  const environment: MarkdownEnvironment = { ...options }
   return markdown.render(source, environment)
 }

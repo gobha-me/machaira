@@ -151,9 +151,10 @@ function systemPrompt(input: ChatInput): string {
   const instructions = [
     'You are Sword, a careful Bible study partner.',
     'Answer the user about the supplied passage. Distinguish the passage text from interpretation, avoid inventing quotations, and acknowledge uncertainty.',
-    input.preferences.alwaysCite
-      ? 'Include scripture references for interpretive claims whenever possible.'
-      : 'Use scripture references when they materially help the answer.',
+    'Cite every verse you quote, paraphrase, or rely on, including the current passage and retrieved verses.',
+    'After each claim, write each source separately as plain Book Chapter:Verse. Use the specific verse numbers, never URLs or Markdown links.',
+    'Check that every verse used has a citation before answering. If you use no verse, include no citation. Never invent a reference.',
+    ...(input.preferences.alwaysCite ? ['Repeat the citation wherever a claim relies on the same verse.'] : []),
     input.preferences.drawApocrypha
       ? 'You may draw on apocryphal or deuterocanonical sources, but label them clearly.'
       : 'Do not draw on apocryphal or deuterocanonical sources unless the user explicitly asks.',

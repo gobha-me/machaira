@@ -2320,7 +2320,7 @@ async function cancelSemanticIndex(): Promise<void> {
               Always cite
             </div>
             <div class="row-sub">
-              Every claim links to a passage in your library
+              Repeat citations for each claim that uses the same verse
             </div>
           </div>
           <div class="spacer" />
