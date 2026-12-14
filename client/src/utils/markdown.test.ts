@@ -56,7 +56,10 @@ const answer = 42
     expect(html).toContain('&lt;script&gt;')
   })
 
-  it.each(['Service 10:30', 'Ratio 3:1', 'Westminster Confession 1:6', 'Article 2:4'])(
+  it.each([
+    'Service 10:30', 'Ratio 3:1', 'Westminster Confession 1:6', 'Article 2:4', 'Monday 10:30', 'Verse 3:16', 'Lunch 12:30',
+    'Worship 10:30', 'Mass 9:00', 'Sermon 11:00', 'Prayer 7:30', 'Vespers 6:00', 'Figure 2:1', 'Table 3:4'
+  ])(
     'preserves ordinary prose and provider links for %s',
     label => {
       const source = `${label} and [${label}](https://example.org/page)`
@@ -79,7 +82,8 @@ const answer = 42
 
   it.each([
     [null, 'John 3:16'],
-    [false, 'John 3:16 (unverified)']
+    [false, 'John 3:16 (unverified)'],
+    ['failed', 'John 3:16 (unverified)']
   ] as const)('removes the provider URL when verification returns %s', (result, expected) => {
     const html = renderMarkdown('[John 3:16](https://example.org/page)', {
       scriptureLinks: true, verifyReference: () => result
@@ -88,10 +92,10 @@ const answer = 42
   })
 
   it('flags invented books and malformed references while leaving cross-chapter ranges plain', () => {
-    const html = renderMarkdown('Book of Imaginary 1:2, Romans 8:38–9:1, [John 3:1–4:2](https://example.org), John 0:1.', {
+    const html = renderMarkdown('Book of Imaginary 1:2, Enoch 2:3, Romans 8:38–9:1, [John 3:1–4:2](https://example.org), John 0:1.', {
       scriptureLinks: true, verifyReference: () => true
     })
-    expect(html).toBe('<p>Book of Imaginary 1:2 (unverified), Romans 8:38–9:1, John 3:1–4:2, John 0:1 (unverified).</p>\n')
+    expect(html).toBe('<p>Book of Imaginary 1:2 (unverified), Enoch 2:3 (unverified), Romans 8:38–9:1, John 3:1–4:2, John 0:1 (unverified).</p>\n')
   })
 
   it('opens external web links safely while preserving local and mail links', () => {

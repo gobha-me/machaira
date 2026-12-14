@@ -1,3 +1,4 @@
+import { formatPassageContent } from '@machaira/scripture'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReader } from '../stores/reader'
 import { useUi } from '../stores/ui'
@@ -54,6 +55,6 @@ export function usePassageContext() {
     const bounds = reader.selectionBounds
     const verses = reader.data!.verses.filter((verse) => verse.text.trim()
       && (!bounds || (verse.n >= bounds.lo && verse.n <= bounds.hi)))
-    return { reference, module, content: verses.map((verse) => `${verse.n}. ${verse.text}`).join('\n') }
+    return { reference, module, content: formatPassageContent(verses) }
   })
 }

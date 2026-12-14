@@ -1,3 +1,4 @@
+import { citationCandidates, findDisplayReferences, passageVerseNumbers, type StudyCitation } from '@machaira/scripture'
 import { randomUUID } from 'node:crypto'
 import type { ChatInput, ChatRole } from './ai.js'
 import type { MachairaDatabase } from './database.js'
@@ -13,6 +14,7 @@ export interface ChatMessage {
   id: string
   role: ChatRole
   content: string
+  citations?: StudyCitation[]
   status: ChatMessageStatus
   replyToMessageId: string | null
   passage: ChatPassage | null
@@ -128,11 +130,31 @@ function summary(row: ConversationRow): ChatConversationSummary {
   return { id: row.id, title: row.title, createdAt: row.created_at, updatedAt: row.updated_at }
 }
 
-function message(row: MessageRow): ChatMessage {
+// S1 is the passage on the originating turn, even after a retry or a reader change.
+function citations(content: string, turn?: MessageRow): StudyCitation[] {
+  const source = findDisplayReferences(turn?.passage_reference ?? '')[0]?.target
+  const numbers = passageVerseNumbers(turn?.passage_content ?? '')
+  return citationCandidates(content).map(({ label, target }) => {
+    const outside = { label, sourceId: null }
+    if (!source || !target || source.book !== target.book || source.chapter !== target.chapter) return outside
+    if (source.verseStart !== null && (target.verseStart === null || target.verseStart < source.verseStart
+      || target.verseEnd! > source.verseEnd!)) return outside
+    // Only bounded text selections can support verses without numbered lines.
+    if (target.verseStart !== null && (numbers.size > 0 || source.verseStart === null)) {
+      for (let n = target.verseStart; n <= target.verseEnd!; n++) {
+        if (!numbers.has(n)) return outside
+      }
+    }
+    return { label, sourceId: 'S1' }
+  })
+}
+
+function message(row: MessageRow, turn?: MessageRow): ChatMessage {
   return {
     id: row.id,
     role: row.role,
     content: row.content,
+    ...(row.role === 'assistant' && row.status !== 'streaming' ? { citations: citations(row.content, turn) } : {}),
     status: row.status,
     replyToMessageId: row.reply_to_message_id,
     passage: row.passage_reference && row.passage_module
@@ -193,7 +215,8 @@ export class ChatConversationService {
     const row = this.conversationRow(userId, id)
     if (!row) return null
     const rows = this.messageRows(id)
-    return { ...summary(row), messages: rows.map(message) }
+    const byId = new Map(rows.map(item => [item.id, item]))
+    return { ...summary(row), messages: rows.map(item => message(item, byId.get(item.reply_to_message_id ?? ''))) }
   }
 
   rename(userId: string, id: string, value: unknown): ChatConversationSummary | null {
@@ -350,10 +373,12 @@ export class ChatConversationService {
       UPDATE chat_messages SET status = ?, error = ?, updated_at = ?
       WHERE conversation_id = ? AND id = ? AND role = 'assistant' AND status = 'streaming'
     `).run(status, error, now, conversationId, assistantId).changes
-    if (!changed) return message(this.requiredMessage(conversationId, assistantId))
-    this.db.prepare('UPDATE chat_conversations SET updated_at = ? WHERE id = ?')
-      .run(now, conversationId)
-    return message(this.requiredMessage(conversationId, assistantId))
+    if (changed) {
+      this.db.prepare('UPDATE chat_conversations SET updated_at = ? WHERE id = ?')
+        .run(now, conversationId)
+    }
+    const reply = this.requiredMessage(conversationId, assistantId)
+    return message(reply, this.messageRow(conversationId, reply.reply_to_message_id))
   }
 
   private started(
@@ -449,10 +474,15 @@ export class ChatConversationService {
     `).all(conversationId) as MessageRow[]
   }
 
-  private requiredMessage(conversationId: string, id: string): MessageRow {
-    const row = this.db.prepare(`
+  private messageRow(conversationId: string, id: string | null): MessageRow | undefined {
+    if (id === null) return undefined
+    return this.db.prepare(`
       SELECT * FROM chat_messages WHERE conversation_id = ? AND id = ?
     `).get(conversationId, id) as MessageRow | undefined
+  }
+
+  private requiredMessage(conversationId: string, id: string): MessageRow {
+    const row = this.messageRow(conversationId, id)
     if (!row) throw new ChatNotFoundError('Message not found')
     return row
   }

@@ -148,10 +148,12 @@ export class AiProviderService {
 }
 
 function systemPrompt(input: ChatInput): string {
+  // ChatInput supplies one passage plus conversation history. Chapters fetched
+  // by the client for link verification never enter the provider request.
   const instructions = [
     'You are Sword, a careful Bible study partner.',
     'Answer the user about the supplied passage. Distinguish the passage text from interpretation, avoid inventing quotations, and acknowledge uncertainty.',
-    'Cite every verse you quote, paraphrase, or rely on, including the current passage and retrieved verses.',
+    'Cite every verse you quote, paraphrase, or rely on, including the current passage.',
     'After each claim, write each source separately as plain Book Chapter:Verse. Use the specific verse numbers, never URLs or Markdown links.',
     'Check that every verse used has a citation before answering. If you use no verse, include no citation. Never invent a reference.',
     ...(input.preferences.alwaysCite ? ['Repeat the citation wherever a claim relies on the same verse.'] : []),
@@ -159,7 +161,8 @@ function systemPrompt(input: ChatInput): string {
       ? 'You may draw on apocryphal or deuterocanonical sources, but label them clearly.'
       : 'Do not draw on apocryphal or deuterocanonical sources unless the user explicitly asks.',
     '',
-    `Current passage: ${input.passage.reference}`,
+    'Sources:',
+    `[S1] Current passage: ${input.passage.reference}`,
     `Translation/module: ${input.passage.module}`,
     input.passage.content
   ]

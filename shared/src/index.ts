@@ -239,3 +239,43 @@ export function parseCrossReferenceTargets(markup: string, label: string): Scrip
 export * from './reader-state.js'
 export * from './cross-reference-map.js'
 export { localProviderEndpoint } from './provider-url.js'
+
+export interface StudyCitation {
+  label: string
+  sourceId: string | null
+}
+
+// Reader passages use one numbered line per verse. Native text selections
+// instead send plain text with explicit verse bounds in the reference.
+export function formatPassageContent(verses: readonly { n: number; text: string }[]): string {
+  return verses.map(verse => `${verse.n}. ${verse.text.replace(/[\r\n]+/g, ' ')}`).join('\n')
+}
+
+export function passageVerseNumbers(content: string): Set<number> {
+  return new Set(Array.from(content.matchAll(/^(\d+)\. [^\r\n]*\S/gm), match => Number(match[1])))
+}
+
+// Recognize unsupported titles without treating arbitrary schedule labels as books.
+const unsupportedTitles = new Set(['Enoch', 'Hezekiah', 'Jasher', 'Jubilees'])
+
+// Only scan gaps so multi-word names like Song of Solomon take precedence.
+export function citationCandidates(text: string) {
+  const known = findDisplayReferenceCandidates(text)
+  const candidates: typeof known = []
+  let cursor = 0
+  function appendUnknown(end: number) {
+    const unknown = /\b(Book\s+of\s+)?(?:[1-4]\s+)?([A-Z][a-z]{2,})\s+\d+:\d+(?:[–-]\d+)?\b/g
+    for (const match of text.slice(cursor, end).matchAll(unknown)) {
+      if (!match[1] && !unsupportedTitles.has(match[2])) continue
+      const start = cursor + match.index
+      candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
+    }
+  }
+  for (const match of known) {
+    appendUnknown(match.start)
+    candidates.push(match)
+    cursor = match.end
+  }
+  appendUnknown(text.length)
+  return candidates
+}

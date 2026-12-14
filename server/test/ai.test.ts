@@ -313,9 +313,12 @@ describe('AI provider streaming', () => {
   it('normalizes OpenAI-compatible and Anthropic streaming responses', async () => {
     const requests: { url: string; headers: IncomingMessage['headers']; body: Record<string, unknown> }[] = []
     const upstream = await listen(async (request, response) => {
-      requests.push({ url: request.url ?? '', headers: request.headers, body: await body(request) })
+      const payload = await body(request)
+      requests.push({ url: request.url ?? '', headers: request.headers, body: payload })
       response.writeHead(200, { 'content-type': 'text/event-stream' })
-      if (request.url?.endsWith('/messages')) {
+      if (payload.model === 'llama-test') {
+        response.end('data: {"choices":[{"delta":{"content":"John 1:1, John 3:99, Hezekiah 1:1, Jasher 1:1 and John 3:16."}}]}\n\ndata: [DONE]\n\n')
+      } else if (request.url?.endsWith('/messages')) {
         response.write('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Grace"}}\n\n')
         response.end('event: message_stop\ndata: {"type":"message_stop"}\n\n')
       } else {
@@ -350,9 +353,11 @@ describe('AI provider streaming', () => {
       assert.match(openAi.body, /event: delta\ndata: .*"text":"The "/)
       assert.match(openAi.body, /event: delta\ndata: .*"text":"Word"/)
       assert.match(openAi.body, /event: done/)
-      assert.equal(requests[0].url, '/v1/chat/completions')
-      assert.equal(requests[0].headers.authorization, 'Bearer openai-key')
-      const openAiMessages = requests[0].body.messages as { role: string; content: string }[]
+      const openAiRequest = requests.find(request => request.body.model === 'openai-test')
+      assert.ok(openAiRequest)
+      assert.equal(openAiRequest.url, '/v1/chat/completions')
+      assert.equal(openAiRequest.headers.authorization, 'Bearer openai-key')
+      const openAiMessages = openAiRequest.body.messages as { role: string; content: string }[]
       assert.equal(openAiMessages[0].role, 'system')
       assert.match(openAiMessages[0].content, /Current passage: John 1:1/)
       assert.match(openAiMessages[0].content, /Do not draw on apocryphal/)
@@ -365,7 +370,25 @@ describe('AI provider streaming', () => {
         method: 'POST', url: chatUrl, headers: { cookie: session }, payload: chatPayload
       })
       assert.equal(local.statusCode, 200)
-      assert.equal(requests[1].headers.authorization, undefined)
+      const localRequest = requests.find(request => request.body.model === 'llama-test')
+      assert.ok(localRequest)
+      assert.equal(localRequest.headers.authorization, undefined)
+      assert.match(openAiMessages[0].content, /\[S1\] Current passage: John 1:1/)
+      assert.doesNotMatch(openAiMessages[0].content, /retrieved verses/i)
+      assert.match(openAi.body, /event: done\ndata: .*"citations":\[\]/)
+      const citations = [
+        { label: 'John 1:1', sourceId: 'S1' },
+        { label: 'John 3:99', sourceId: null },
+        { label: 'Hezekiah 1:1', sourceId: null },
+        { label: 'Jasher 1:1', sourceId: null },
+        { label: 'John 3:16', sourceId: null }
+      ]
+      const done = JSON.parse(local.body.split('event: done\ndata: ')[1])
+      assert.deepEqual(done.assistantMessage.citations, citations)
+      const restored = await app.inject({
+        method: 'GET', url: `/api/ai/conversations/${conversation.id}`, headers: { cookie: session }
+      })
+      assert.deepEqual(restored.json().conversation.messages.at(-1).citations, citations)
 
       await app.inject({
         method: 'PUT', url: '/api/ai/provider', headers: { cookie: session },
@@ -376,10 +399,12 @@ describe('AI provider streaming', () => {
       })
       assert.equal(anthropic.statusCode, 200)
       assert.match(anthropic.body, /event: delta\ndata: .*"text":"Grace"/)
-      assert.equal(requests[2].url, '/v1/messages')
-      assert.equal(requests[2].headers['x-api-key'], 'anthropic-key')
-      assert.equal(requests[2].headers['anthropic-version'], '2023-06-01')
-      assert.equal(requests[2].body.system && typeof requests[2].body.system, 'string')
+      const anthropicRequest = requests.find(request => request.body.model === 'claude-test')
+      assert.ok(anthropicRequest)
+      assert.equal(anthropicRequest.url, '/v1/messages')
+      assert.equal(anthropicRequest.headers['x-api-key'], 'anthropic-key')
+      assert.equal(anthropicRequest.headers['anthropic-version'], '2023-06-01')
+      assert.equal(anthropicRequest.body.system && typeof anthropicRequest.body.system, 'string')
 
       // The three calls above plus seven more consume the per-user minute allowance.
       for (let index = 0; index < 7; index += 1) {

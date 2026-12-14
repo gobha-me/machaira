@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
@@ -279,9 +280,11 @@ describe('StudyPartner', () => {
     useAiProvider().ready = true
     loadPassage('John', 1, 1)
     useReader().books.push({ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 })
+    let resolveRetry!: (value: ReturnType<typeof chapter>) => void
+    const retry = new Promise<ReturnType<typeof chapter>>(resolve => { resolveRetry = resolve })
     const fetchChapter = vi.spyOn(api, 'chapter')
       .mockRejectedValueOnce(new Error('Offline'))
-      .mockResolvedValue(chapter('Gen', 1, 1))
+      .mockReturnValueOnce(retry)
     const chats = useChatConversations()
     chats.activeId = 'first'
     chats.current = {
@@ -294,21 +297,94 @@ describe('StudyPartner', () => {
     })
     await flushPromises()
     expect(fetchChapter).not.toHaveBeenCalled()
+    expect(wrapper.findAll('[aria-label$="pending verification"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('Genesis 1:1 and Genesis 1:2.')
     expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
 
     chats.current.messages[0].status = 'completed'
     await flushPromises()
     expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[aria-label$="unverified reference"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('Genesis 1:1 and Genesis 1:2.')
     expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
 
+    chats.current.messages.push(message('other', 'assistant', 'See John 1:1.', null, 'streaming'))
+    await flushPromises()
+    chats.current.messages[1].content = 'No other references.'
+    chats.current.messages[1].status = 'completed'
+    await flushPromises()
+    useReader().data = chapter('John', 1, 1)
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[aria-label$="unverified reference"]')).toHaveLength(2)
+
     chats.current.messages.push(message('next', 'assistant', 'See Genesis 1:1.', null))
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('[data-status=" (unverified)"]')).toHaveLength(3)
+    useReader().data = chapter('John', 1, 1)
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('[data-status=" (unverified)"]')).toHaveLength(3)
+    resolveRetry(chapter('Gen', 1, 1))
     await flushPromises()
     expect(fetchChapter).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('a.scripture-reference').map(a => a.text())).toEqual(['Genesis 1:1', 'Genesis 1:1'])
     expect(wrapper.text()).toContain('Genesis 1:2 (unverified)')
     wrapper.unmount()
+  })
+
+  it.each([
+    { screen: 'settings', closable: true, destination: 'read' },
+    { screen: 'settings', closable: false, destination: 'read' },
+    { screen: 'study', closable: true, destination: 'study' },
+    { screen: 'study', closable: false, destination: 'study' }
+  ])('flags invalid replies, logs outside citations and opens references from $screen (closable=$closable)', async ({ screen, closable, destination }) => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: ['settings', 'read', 'study'].map(name => ({ name, path: '/' + name, component: StudyPartner }))
+    })
+    await router.push('/' + screen)
+    loadPassage('John', 3, 16)
+    useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
+    useAiProvider().ready = true
+    vi.spyOn(api, 'chapter').mockResolvedValue(chapter('John', 3, 16))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const chats = useChatConversations()
+    chats.activeId = 'first'
+    const answer = message('answer', 'assistant', 'John 3:99, Hezekiah 1:1 and John 3:16.', null)
+    chats.current = {
+      id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
+      messages: [{ ...answer, citations: ['John 3:99', 'Hezekiah 1:1', 'John 3:16'].map(label => ({ label, sourceId: null })) }]
+    }
+    const openDrawer = () => mount(StudyPartner, {
+      props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'Verse' }, closable },
+      global: { plugins: [pinia, router] }
+    })
+    const wrapper = openDrawer()
+    await flushPromises()
+    for (const label of ['John 3:99', 'Hezekiah 1:1']) {
+      expect(wrapper.get(`[aria-label="${label}, unverified reference"]`).text()).toBe(label + ' (unverified)')
+    }
+    expect(wrapper.text()).toContain('John 3:16 (not from sources)')
+    expect(warn).toHaveBeenCalledWith('Study partner citation not from sources', 'John 3:16')
+    expect(warn).toHaveBeenCalledTimes(1)
+    await wrapper.get('a.scripture-reference [aria-hidden="true"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe(destination)
+    expect(useReader().selectedVerse).toBe(16)
+    if (closable) expect(wrapper.emitted('close')).toHaveLength(1)
+    else expect(wrapper.emitted('close')).toBeUndefined()
+    wrapper.unmount()
+
+    const reopened = openDrawer()
+    await flushPromises()
+    expect(reopened.text()).toContain('John 3:16 (not from sources)')
+    expect(warn).toHaveBeenCalledTimes(1)
+    chats.current.messages.push({ ...chats.current.messages[0], id: 'another-answer' })
+    await flushPromises()
+    expect(warn).toHaveBeenCalledTimes(2)
+    reopened.unmount()
   })
 
   it('verifies context and retrieved verses in the active translation before linking', async () => {
@@ -379,6 +455,7 @@ describe('StudyPartner', () => {
     reader.moduleName = 'KJV'
     await flushPromises()
     expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[aria-label$="pending verification"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('Genesis 1:1 and Romans 8:1.')
     expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
 

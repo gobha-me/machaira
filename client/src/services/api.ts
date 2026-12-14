@@ -1,6 +1,6 @@
 // Typed client for the local SWORD backend (proxied at /api in dev).
 
-import type { ChapterVerseMapping, CrossReferenceMapScope, CrossReferenceMapPayload, CrossReferenceMapSimilarity, ReadingCursor, UserPreferences, ScriptureTarget } from '@machaira/scripture'
+import type { StudyCitation, ChapterVerseMapping, CrossReferenceMapScope, CrossReferenceMapPayload, CrossReferenceMapSimilarity, ReadingCursor, UserPreferences, ScriptureTarget } from '@machaira/scripture'
 export type { ScriptureTarget } from '@machaira/scripture'
 export type SearchScope = 'all' | 'scripture' | 'apocrypha' | 'ancient-writings'
 
@@ -439,6 +439,7 @@ export interface SemanticIndexStatus {
 export type ChatMessageStatus = 'streaming' | 'completed' | 'interrupted' | 'failed'
 
 export interface ChatMessage {
+  citations?: StudyCitation[]
   id: string
   role: 'user' | 'assistant'
   content: string

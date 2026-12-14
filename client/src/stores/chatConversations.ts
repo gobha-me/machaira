@@ -22,6 +22,7 @@ export const useChatConversations = defineStore('chatConversations', {
     // Successful deletions are final for the active account. Old list/read
     // responses may still be in flight, so remember them until reset.
     deletedIds: new Set<string>(),
+    warnedCitations: new Set<string>(),
     list: [] as ChatConversationSummary[],
     current: null as ChatConversation | null,
     activeId: null as string | null,
@@ -32,6 +33,13 @@ export const useChatConversations = defineStore('chatConversations', {
     error: null as string | null
   }),
   actions: {
+    // Message IDs survive chapter rechecks, drawer remounts and conversation reloads.
+    warnOutsideCitation(messageId: string, index: number, label: string): void {
+      const key = messageId + ':' + index
+      if (this.warnedCitations.has(key)) return
+      this.warnedCitations.add(key)
+      console.warn('Study partner citation not from sources', label)
+    },
     async load(): Promise<void> {
       if (this.sending) return
       const activeGeneration = generation
@@ -215,6 +223,7 @@ export const useChatConversations = defineStore('chatConversations', {
       this.selectionGeneration += 1
       this.pendingSelectionId = null
       this.deletedIds.clear()
+      this.warnedCitations.clear()
       activeAbort?.abort()
       activeAbort = null
       this.list = []
