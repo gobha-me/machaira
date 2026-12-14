@@ -86,8 +86,8 @@ npm workspaces: `client/` (Vue 3 + Vite + TS), `server/` (Fastify + TS, ESM), an
   compatible.
 - User accounts, sessions, notes, highlights, reader cursors, settings, and study-partner
   conversations live in server-side SQLite. Reader cursors and settings use per-account localStorage
-  caches with timestamp-based sync. Reading-plan progress remains browser-local (sync is a follow-up);
-  legacy IndexedDB notes/highlights are retained as a non-destructive import source. Journal data
+  caches with timestamp-based sync. Reading plans sync account-scoped operations with SQLite.
+  Legacy IndexedDB notes/highlights are retained as a non-destructive import source. Journal data
   remains exportable as Markdown + JSON.
 - TypeScript throughout; server is ESM (note the `.js` import specifiers).
 - Run the linter for changes. Suppress only with

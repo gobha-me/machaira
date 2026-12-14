@@ -34,7 +34,7 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
     const migrated = openDatabase(filename)
     try {
       assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 11 ORDER BY version').all(), [
-        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }
+        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }, { version: 20 }
       ])
       assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
         user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
@@ -95,7 +95,7 @@ it('does not record a failed v12 migration and can retry without losing v11 read
 
     const retried = openDatabase(filename)
     try {
-      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
+      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 20 })
       assert.deepEqual(retried.prepare('SELECT chapter FROM reading_cursors').get(), { chapter: 2 })
       assert.deepEqual(retried.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [])
     } finally { retried.close() }
@@ -130,7 +130,7 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
   const migrated = openDatabase(filename)
   try {
     assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 12 ORDER BY version').all(), [
-      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }
+      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }, { version: 20 }
     ])
     assert.deepEqual(migrated.prepare('SELECT * FROM users ORDER BY id').all(), [
       {
@@ -163,7 +163,7 @@ it('adds nullable batch checkpoints to v17 without changing ready or interrupted
     initial.exec(`
       INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
         VALUES ('reader', 'Reader', 'reader', 'hash', 'member', 1);
-      DROP TABLE hidden_scripture_translations;
+      DROP TABLE reading_plans; DROP TABLE hidden_scripture_translations;
       DROP TABLE pinned_scripture_translations;
       ALTER TABLE semantic_index_runs DROP COLUMN checkpoint_json;
       ALTER TABLE semantic_index_runs DROP COLUMN restart_status;
@@ -194,7 +194,7 @@ it('adds nullable batch checkpoints to v17 without changing ready or interrupted
 
   const migrated = openDatabase(filename)
   try {
-    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
+    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 20 })
     const rows = migrated.prepare('SELECT * FROM semantic_index_runs ORDER BY id').all() as Array<Record<string, unknown>>
     assert.deepEqual(rows.map(({ checkpoint_json, restart_status }) => ({ checkpoint_json, restart_status })), [
       { checkpoint_json: null, restart_status: null }, { checkpoint_json: null, restart_status: null }
@@ -217,9 +217,9 @@ it('adds visibility metadata to v18 without changing existing accounts or prefer
   const initial = openDatabase(filename)
   try {
     initial.exec(`
-      DROP TABLE hidden_scripture_translations;
+      DROP TABLE reading_plans; DROP TABLE hidden_scripture_translations;
       DROP TABLE pinned_scripture_translations;
-      DELETE FROM schema_migrations WHERE version = 19;
+      DELETE FROM schema_migrations WHERE version >= 19;
       INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
         VALUES ('reader', 'Reader', 'reader', 'hash', 'member', 1);
       INSERT INTO user_preferences VALUES ('reader', '{"defaultModuleName":"WEB"}', 100);
@@ -227,7 +227,7 @@ it('adds visibility metadata to v18 without changing existing accounts or prefer
   } finally { initial.close() }
   const migrated = openDatabase(filename)
   try {
-    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
+    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 20 })
     assert.deepEqual(migrated.prepare('SELECT * FROM hidden_scripture_translations').all(), [])
     assert.deepEqual(migrated.prepare('SELECT * FROM pinned_scripture_translations').all(), [])
     assert.deepEqual(migrated.prepare('SELECT * FROM user_preferences').all(), [
@@ -239,4 +239,36 @@ it('adds visibility metadata to v18 without changing existing accounts or prefer
     assert.deepEqual(migrated.prepare('SELECT * FROM hidden_scripture_translations').all(), [])
     assert.deepEqual(migrated.prepare('PRAGMA foreign_key_check').all(), [])
   } finally { migrated.close() }
+})
+
+it('adds empty account plans to v19 without altering personal data', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'plans-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'db')
+  const initial = openDatabase(file)
+  initial.exec(`
+    DROP TABLE reading_plans;
+    DELETE FROM schema_migrations WHERE version = 20;
+    INSERT INTO users (id,username,username_normalized,password_hash,role,created_at)
+      VALUES ('a','A','a','hash','admin',1), ('b','B','b','hash','member',2);
+    INSERT INTO notes VALUES ('a','n','Title','Body','[]','[]',1,1);
+    INSERT INTO highlights VALUES ('b','Gen/1/1','red');
+    INSERT INTO reading_cursors VALUES ('a','WEB','Gen',2,1);
+    INSERT INTO user_preferences VALUES ('b','{}',1);
+  `)
+  const snapshot = (db: typeof initial) => ['users', 'notes', 'highlights', 'reading_cursors', 'user_preferences']
+    .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all())
+  const before = snapshot(initial)
+  initial.close()
+  const db = openDatabase(file)
+  t.after(() => db.close())
+  assert.deepEqual(snapshot(db), before)
+  assert.deepEqual(db.prepare('SELECT * FROM reading_plans').all(), [])
+  const insert = db.prepare("INSERT INTO reading_plans(user_id,plan_id,progress_json,updated_at) VALUES (?, 'bible-year', ?, 1)")
+  const progress = JSON.stringify({ marked: [], unmarked: {} })
+  insert.run('a', progress)
+  insert.run('b', progress)
+  assert.throws(() => insert.run('a', progress), /UNIQUE/)
+  db.exec("DELETE FROM users WHERE id = 'a'")
+  assert.deepEqual(db.prepare('SELECT user_id FROM reading_plans').all(), [{ user_id: 'b' }])
 })

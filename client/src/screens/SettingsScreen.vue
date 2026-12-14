@@ -349,7 +349,7 @@ function resetPlan() {
 }
 
 // Export only complete snapshots: both the notes and the highlights of this account must have loaded.
-const exportReady = computed(() => !importing.value
+const exportReady = computed(() => !importing.value && readingPlan.loaded
   && notes.loaded && !notes.loading && !notes.loadError && reader.highlightsLoaded && !reader.highlightsLoading)
 const notesLoadError = computed(() => (!notes.loading ? notes.loadError : null))
 const highlightsLoadError = computed(() => (
@@ -378,7 +378,7 @@ async function doExport() {
   exporting.value = true
   try {
     const highlights = Object.entries(reader.highlights).map(([key, color]) => ({ key, color }))
-    const { markdown, json } = await exportAll(notes.list, highlights)
+    const { markdown, json } = await exportAll(notes.list, highlights, readingPlan.snapshot())
     download('sword-journal.md', markdown, 'text/markdown')
     download('sword-journal.json', json, 'application/json')
   } finally {

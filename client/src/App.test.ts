@@ -39,6 +39,7 @@ function deferred<T>() {
 const user = {
   id: 'reader', username: 'Reader', role: 'member' as const, mustChangePassword: false, setupCompleted: true
 }
+const serverPlan = { planId: 'bible-year', version: 1, enabled: true, startedOn: null, marked: [] as string[], updatedAt: 1 }
 const optionalLoads = [
   ['Notes', () => vi.mocked(api.notes)],
   ['Highlights', () => vi.mocked(api.highlights)],
@@ -77,6 +78,9 @@ beforeEach(() => {
   vi.spyOn(api, 'notes').mockResolvedValue([])
   vi.spyOn(api, 'highlights').mockResolvedValue([])
   vi.spyOn(readingPlanDb, 'get').mockResolvedValue(undefined)
+  vi.spyOn(api, 'readingPlan').mockResolvedValue(null)
+  vi.spyOn(api, 'planProgress').mockResolvedValue(serverPlan)
+  vi.spyOn(api, 'savePlan').mockImplementation(async change => ({ ...serverPlan, ...change, version: 2 }))
   vi.spyOn(api, 'aiProvider').mockResolvedValue(null)
   vi.spyOn(api, 'embeddingProvider').mockResolvedValue(null)
   vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue({
@@ -1036,7 +1040,7 @@ describe('Simple mode navigation', () => {
   })
 
   it('opens a delayed Today’s reading from Read and updates the passage URL', async () => {
-    vi.mocked(readingPlanDb.get).mockResolvedValue({ id: 'plan', enabled: true, startDate: null, completed: [] })
+    vi.mocked(api.readingPlan).mockResolvedValue(serverPlan)
     const app = await startApp('/read/WEB/Gen/2')
     const pending = deferred<ChapterPayload>()
     vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
@@ -1059,7 +1063,7 @@ describe('Simple mode navigation', () => {
   })
 
   it('clears a pending Today’s reading when the reader navigates to a different chapter', async () => {
-    vi.mocked(readingPlanDb.get).mockResolvedValue({ id: 'plan', enabled: true, startDate: null, completed: [] })
+    vi.mocked(api.readingPlan).mockResolvedValue(serverPlan)
     const app = await startApp('/read/WEB/Gen/2')
     const pending = deferred<ChapterPayload>()
     vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
@@ -1251,15 +1255,15 @@ describe('hash navigation and passage URLs', () => {
   })
 
   it('stays on Plan while an enabled saved record is restoring, then shows its progress', async () => {
-    const pending = deferred<Awaited<ReturnType<typeof readingPlanDb.get>>>()
-    vi.mocked(readingPlanDb.get).mockReturnValueOnce(pending.promise)
-    const save = vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
+    const pending = deferred<Awaited<ReturnType<typeof api.readingPlan>>>()
+    vi.mocked(api.readingPlan).mockReturnValueOnce(pending.promise)
+    const save = vi.mocked(api.savePlan)
     const app = await startApp('/plan')
     expect(router.currentRoute.value.name).toBe('plan')
     expect(app.text()).toContain('Restoring reading plan')
     expect(app.text()).not.toContain('Start the reading plan')
     expect(app.find('.loading-page').exists()).toBe(false)
-    pending.resolve({ id: 'plan', enabled: true, startDate: Date.now(), completed: ['Gen/1', 'Gen/2'] })
+    pending.resolve({ ...serverPlan, marked: ['Gen/1', 'Gen/2'] })
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('plan')
     expect(app.text()).toContain('2 of 1189 chapters read')
@@ -1267,20 +1271,20 @@ describe('hash navigation and passage URLs', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
-  it.each([undefined, { id: 'plan', enabled: false, startDate: null, completed: ['Gen/1'] }] as const)('redirects only after a disabled or absent record restores (%j)', async (record) => {
-    const pending = deferred<Awaited<ReturnType<typeof readingPlanDb.get>>>()
-    vi.mocked(readingPlanDb.get).mockReturnValueOnce(pending.promise)
+  it.each([null, { ...serverPlan, enabled: false, marked: ['Gen/1'] }] as const)('redirects only after a disabled or absent record restores (%j)', async (record) => {
+    const pending = deferred<Awaited<ReturnType<typeof api.readingPlan>>>()
+    vi.mocked(api.readingPlan).mockReturnValueOnce(pending.promise)
     const app = await startApp('/plan')
     expect(router.currentRoute.value.name).toBe('plan')
-    pending.resolve(record && { ...record, completed: [...record.completed] })
+    pending.resolve(record && { ...record, marked: [...record.marked] })
     await flushPromises()
     expectRead(app)
     expect(router.currentRoute.value.name).toBe('read')
   })
 
   it('distinguishes failed Plan restoration from disabled and supports retry without blocking Read', async () => {
-    const retry = deferred<Awaited<ReturnType<typeof readingPlanDb.get>>>()
-    vi.mocked(readingPlanDb.get).mockRejectedValueOnce(new Error('Plan storage offline')).mockReturnValueOnce(retry.promise)
+    const retry = deferred<Awaited<ReturnType<typeof api.readingPlan>>>()
+    vi.mocked(api.readingPlan).mockRejectedValueOnce(new Error('Plan storage offline')).mockReturnValueOnce(retry.promise)
     const app = await startApp('/plan')
     expect(router.currentRoute.value.name).toBe('plan')
     expect(app.text()).toContain('Reading plan unavailable: Plan storage offline')
@@ -1289,7 +1293,7 @@ describe('hash navigation and passage URLs', () => {
     expectRead(app)
     await app.get('.feature-error button').trigger('click')
     expectRead(app)
-    retry.resolve({ id: 'plan', enabled: true, startDate: Date.now(), completed: ['Gen/1'] })
+    retry.resolve({ ...serverPlan, marked: ['Gen/1'] })
     await flushPromises()
     expect(app.find('.feature-error').exists()).toBe(false)
     await navigate(app, 'Plan')
@@ -1297,10 +1301,10 @@ describe('hash navigation and passage URLs', () => {
   })
 
   it('disables the Settings plan switch while restoring or failed, preserving saved progress', async () => {
-    const pending = deferred<Awaited<ReturnType<typeof readingPlanDb.get>>>()
-    const retry = deferred<Awaited<ReturnType<typeof readingPlanDb.get>>>()
-    vi.mocked(readingPlanDb.get).mockReturnValueOnce(pending.promise).mockReturnValueOnce(retry.promise)
-    const save = vi.spyOn(readingPlanDb, 'save').mockResolvedValue(undefined)
+    const pending = deferred<Awaited<ReturnType<typeof api.readingPlan>>>()
+    const retry = deferred<Awaited<ReturnType<typeof api.readingPlan>>>()
+    vi.mocked(api.readingPlan).mockReturnValueOnce(pending.promise).mockReturnValueOnce(retry.promise)
+    const save = vi.mocked(api.savePlan)
     vi.spyOn(db, 'legacyPersonalData').mockResolvedValue({ notes: [], highlights: [] })
     const app = await startApp('/settings')
     const control = app.get<HTMLButtonElement>('[role="switch"][aria-label="Bible in a year"]')
@@ -1315,12 +1319,14 @@ describe('hash navigation and passage URLs', () => {
     await app.get('.feature-error button').trigger('click')
     expect(control.element.disabled).toBe(true)
     const completed = ['Gen/1', 'Gen/2']
-    retry.resolve({ id: 'plan', enabled: true, startDate: Date.now(), completed })
+    save.mockResolvedValueOnce({ ...serverPlan, enabled: false, version: 2, marked: completed })
+    retry.resolve({ ...serverPlan, marked: completed })
     await flushPromises()
     expect(control.element.disabled).toBe(false)
     expect(control.attributes('aria-checked')).toBe('true')
     await control.trigger('click')
-    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ enabled: false, completed }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ enabled: false, startedOn: null }, 1)
+    expect([...useReadingPlan().completed]).toEqual(completed)
   })
 
   it('falls back from a direct Plan link when the reading plan is disabled', async () => {
@@ -2201,7 +2207,7 @@ describe('startup failure isolation', () => {
     const pending = deferred<never>()
     vi.mocked(api.notes).mockReturnValueOnce(pending.promise)
     vi.mocked(api.highlights).mockRejectedValueOnce(new Error('Highlights offline'))
-    vi.mocked(readingPlanDb.get).mockRejectedValueOnce(null)
+    vi.mocked(api.readingPlan).mockRejectedValueOnce(null)
     const app = await startApp()
 
     expectRead(app)

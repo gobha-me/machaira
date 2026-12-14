@@ -1,3 +1,4 @@
+import type { MemberPlan, PlanImport, ProgressOperation } from '@machaira/scripture'
 // Typed client for the local SWORD backend (proxied at /api in dev).
 
 import type { StudyCitation, ChapterVerseMapping, CrossReferenceMapScope, CrossReferenceMapPayload, CrossReferenceMapSimilarity, ReadingCursor, UserPreferences, ScriptureTarget } from '@machaira/scripture'
@@ -616,7 +617,7 @@ export class ApiError extends Error {
   status: number
   body: ApiErrorBody
   constructor(status: number, body: ApiErrorBody) {
-    super(body.message ?? body.error ?? `HTTP ${status}`)
+    super(body?.message ?? body?.error ?? `HTTP ${status}`)
     this.status = status
     this.body = body
   }
@@ -624,7 +625,31 @@ export class ApiError extends Error {
 
 const preferencesUrl = '/api/me/preferences?readerTypography=1'
 
+const plansUrl = '/api/me/reading-plans'
+const planUrl = plansUrl + '/bible-year'
+
+function conditional(method: string, body: unknown, version: number): RequestInit {
+  const init = json(method, body)
+  if (version) init.headers = { ...init.headers, 'If-Match': String(version) }
+  return init
+}
+
 export const api = {
+  readingPlan(): Promise<MemberPlan | null> {
+    return getJson(plansUrl)
+  },
+  savePlan(change: Pick<MemberPlan, 'enabled' | 'startedOn'>, version: number): Promise<MemberPlan> {
+    return requestJson(planUrl, conditional('PUT', change, version))
+  },
+  resetPlan(today: string, version: number): Promise<MemberPlan> {
+    return requestJson(planUrl + '/reset', conditional('POST', { today }, version))
+  },
+  planProgress(version: number, ops: ProgressOperation[]): Promise<MemberPlan> {
+    return requestJson(planUrl + '/progress', json('POST', { version, ops }))
+  },
+  importPlan(record: PlanImport): Promise<MemberPlan> {
+    return requestJson(plansUrl + '/import', json('POST', record))
+  },
   readingCursor(): Promise<ReadingCursor | null> {
     return getJson<ReadingCursor | null>('/api/me/reading-cursor')
   },

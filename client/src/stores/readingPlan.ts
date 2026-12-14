@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
-import { readingPlanDb } from '../services/db'
+import type { MemberPlan, PlanImport, ProgressOperation } from '@machaira/scripture'
+import { api, ApiError } from '../services/api'
+import { readingPlanDb, type PlanRecord } from '../services/db'
 import {
   chapterKey,
   chaptersThroughDay,
@@ -20,13 +22,44 @@ export function localCalendarDay(ms: number): number {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS
 }
 
-function midnight(ms: number): number {
-  const d = new Date(ms)
-  d.setHours(0, 0, 0, 0)
-  return d.getTime()
+const syncs = new WeakMap<object, Promise<void>>()
+
+function calendarDate(ms: number): string {
+  return new Date(localCalendarDay(ms) * DAY_MS).toISOString().slice(0, 10)
 }
 
-interface ReadingPlanState {
+type Change =
+  | { kind: 'progress'; operation: ProgressOperation }
+  | { kind: 'metadata'; expectedVersion?: number; enabled: boolean; startedOn: string | null }
+  | { kind: 'reset'; expectedVersion?: number; today: string }
+  | { kind: 'import'; record: PlanImport }
+
+function send(change: Change, version: number): Promise<MemberPlan> {
+  switch (change.kind) {
+    case 'metadata': return api.savePlan({ enabled: change.enabled, startedOn: change.startedOn }, change.expectedVersion ?? version)
+    case 'progress': return api.planProgress(version, [change.operation])
+    case 'reset': return api.resetPlan(change.today, change.expectedVersion ?? version)
+    case 'import': return api.importPlan(change.record)
+  }
+}
+
+function cacheKey(id: string) {
+  return 'sword.reading-plan.v1.' + id
+}
+
+interface CachedPlan {
+  base: MemberPlan | null
+  pending: Change[]
+}
+
+interface ReadingPlanState extends CachedPlan {
+  userId: string | null
+  generation: number
+  version: number
+  syncError: string | null
+  legacy: PlanImport | null
+  importing: boolean
+  importError: boolean
   calendarDay: number
   enabled: boolean
   startDate: number | null
@@ -42,6 +75,15 @@ export interface ReadingRow extends Reading {
 
 export const useReadingPlan = defineStore('readingPlan', {
   state: (): ReadingPlanState => ({
+    userId: null,
+    generation: 0,
+    version: 0,
+    base: null,
+    pending: [],
+    syncError: null,
+    legacy: null,
+    importing: false,
+    importError: false,
     calendarDay: localCalendarDay(Date.now()),
     enabled: false,
     startDate: null,
@@ -146,96 +188,211 @@ export const useReadingPlan = defineStore('readingPlan', {
       clocks.get(this)?.()
       clocks.delete(this)
     },
+    activateUser(userId: string | null): void {
+      const generation = this.generation + 1
+      loads.delete(this)
+      syncs.delete(this)
+      this.$reset()
+      this.generation = generation
+      this.userId = userId
+    },
+    snapshot(): PlanRecord | null {
+      if (!this.loaded || (!this.base && !this.pending.length)) return null
+      return { id: 'plan', enabled: this.enabled, startDate: this.startDate, completed: [...this.completed] }
+    },
     async load(): Promise<void> {
       this.refreshCalendar()
-      if (this.loaded) return
-      const pending = loads.get(this)
-      if (pending) return pending
+      const id = this.userId
+      if (!id || this.loaded) return
+      const existing = loads.get(this)
+      if (existing) return existing
+      const generation = this.generation
       this.loading = true
       const request = (async () => {
         try {
-          const rec = await readingPlanDb.get()
-          if (rec) {
-            const completed = new Set(rec.completed.filter(isPlanChapterKey))
-            this.$patch({ enabled: rec.enabled, startDate: rec.startDate, completed })
+          const [record, result] = await Promise.all([
+            readingPlanDb.get(),
+            api.readingPlan().then(base => ({ base }), (error: unknown) => ({ error }))
+          ])
+          if (generation !== this.generation) return
+          let cache: CachedPlan | null = null
+          try {
+            cache = JSON.parse(localStorage.getItem(cacheKey(id)) ?? 'null')
+          } catch { /* A fresh server restore can still succeed. */ }
+          if (cache?.pending?.length || ('error' in result && cache)) {
+            this.pending = cache.pending
+            this.restore(cache.base)
+            if ('error' in result) this.syncError = 'Offline. Reading plan may be out of date.'
+          } else if ('error' in result) {
+            throw result.error
+          } else {
+            this.restore(result.base)
+          }
+          if (record) {
+            this.legacy = { enabled: record.enabled, startDate: record.startDate == null ? null : calendarDate(record.startDate),
+              completed: record.completed.filter(isPlanChapterKey) }
           }
           this.loadError = null
           this.loaded = true
+          if (!this.legacy) this.persist()
+          if (this.pending.length && !('error' in result)) await this.sync()
         } catch (error) {
+          if (generation !== this.generation) return
           this.loadError = error instanceof Error && error.message.trim() ? error.message : 'Could not load this feature.'
           throw error
         } finally {
-          this.loading = false
-          loads.delete(this)
+          if (generation === this.generation) {
+            this.loading = false
+            loads.delete(this)
+          }
         }
       })()
       loads.set(this, request)
       return request
     },
-    persist(): void {
-      if (!this.loaded) return
-      void readingPlanDb.save({
-        id: 'plan',
-        enabled: this.enabled,
-        startDate: this.startDate,
-        completed: [...this.completed].filter(isPlanChapterKey)
-      })
+    async answerImport(accept: boolean): Promise<void> {
+      if (!this.legacy || this.importing || !this.userId) return
+      const generation = this.generation
+      const record = this.legacy
+      this.importing = true
+      this.importError = false
+      try {
+        await readingPlanDb.remove(() => {
+          if (generation !== this.generation) throw new Error('Account changed')
+          if (!accept) return
+          const change: Change = { kind: 'import', record }
+          // If storage is full, leave the device record available for another attempt.
+          localStorage.setItem(cacheKey(this.userId!), JSON.stringify({ base: this.base, pending: [...this.pending, change] }))
+          this.pending.push(change)
+        })
+        if (generation !== this.generation) return
+        this.legacy = null
+        this.persist()
+        if (this.pending.length) await this.sync()
+      } catch {
+        if (generation === this.generation) this.importError = true
+      } finally {
+        if (generation === this.generation) this.importing = false
+      }
     },
-    setEnabled(v: boolean): void {
+    persist(): void {
+      if (!this.userId || !this.loaded) return
+      try {
+        localStorage.setItem(cacheKey(this.userId), JSON.stringify({ base: this.base, pending: this.pending }))
+      } catch {
+        this.syncError = 'Could not save the plan on this device. Keep this tab open until synced.'
+      }
+    },
+    // Reapply only unacknowledged edits over the latest server response.
+    restore(base: MemberPlan | null): void {
+      this.base = base
+      this.version = base?.version ?? 0
+      this.enabled = base?.enabled ?? false
+      this.startDate = base?.startedOn ? new Date(base.startedOn + 'T00:00:00').getTime() : null
+      this.completed = new Set(base?.marked.filter(isPlanChapterKey))
+      for (const change of this.pending) this.applyChange(change)
+    },
+    applyChange(change: Change): void {
+      if (change.kind === 'progress') {
+        for (const key of change.operation.keys) {
+          if (change.operation.op === 'mark') this.completed.add(key)
+          else this.completed.delete(key)
+        }
+      } else if (change.kind === 'metadata') {
+        this.enabled = change.enabled
+        this.startDate = change.startedOn ? new Date(change.startedOn + 'T00:00:00').getTime() : null
+      } else if (change.kind === 'reset') {
+        this.completed.clear()
+        this.startDate = this.enabled ? new Date(change.today + 'T00:00:00').getTime() : null
+      }
+    },
+    async sync(): Promise<void> {
+      if (!this.loaded || !this.userId) return
+      const existing = syncs.get(this)
+      if (existing) return existing
+      const generation = this.generation
+      const task = (async () => {
+        try {
+          if (!this.pending.length) {
+            const remote = await api.readingPlan()
+            if (generation !== this.generation) return
+            if (!this.pending.length) this.restore(remote)
+          }
+          while (this.pending.length) {
+            const change = this.pending[0]
+            const remote = await send(change, this.version)
+            if (generation !== this.generation) return
+            this.pending.shift()
+            this.restore(remote)
+            if (this.pending.length) this.persist()
+          }
+          this.syncError = null
+          this.persist()
+        } catch (error) {
+          if (generation !== this.generation) return
+          if (error instanceof ApiError && error.status === 412) {
+            this.pending = []
+            this.restore(error.body as unknown as MemberPlan | null)
+            this.syncError = 'The plan changed on another device. Your pending changes were not applied. Review the updated plan.'
+            this.persist()
+          } else {
+            this.syncError = 'Reading plan not synced. Retry when connected.'
+          }
+        } finally {
+          if (generation === this.generation) syncs.delete(this)
+        }
+      })()
+      syncs.set(this, task)
+      return task
+    },
+    enqueue(change: Change): void {
       if (!this.loaded) return
-      this.enabled = v
-      if (v && this.startDate == null) this.startDate = midnight(Date.now())
+      if (!this.version && !this.pending.length && change.kind === 'progress') {
+        this.pending.push({ kind: 'metadata', enabled: this.enabled, startedOn: null })
+      }
+      // A progress response may include another device's metadata edit. Keep
+      // the version the member actually saw, unless our own revision is queued.
+      if ((change.kind === 'metadata' || change.kind === 'reset') && this.pending.every(item => item.kind === 'progress')) {
+        change.expectedVersion = this.version
+      }
+      this.pending.push(change)
+      this.applyChange(change)
       this.persist()
+      void this.sync()
+    },
+    setEnabled(enabled: boolean): void {
+      const start = this.startDate ?? (enabled ? Date.now() : null)
+      this.enqueue({ kind: 'metadata', enabled, startedOn: start == null ? null : calendarDate(start) })
     },
     toggle(): void {
       this.setEnabled(!this.enabled)
     },
+    progress(op: ProgressOperation['op'], keys: string[]): void {
+      const changed = keys.filter(key => isPlanChapterKey(key) && this.completed.has(key) !== (op === 'mark'))
+      if (changed.length) this.enqueue({ kind: 'progress', operation: { op, keys: changed } })
+    },
     markChapterRead(book: string, chapter: number): void {
-      if (!this.loaded) return
-      const key = chapterKey(book, chapter)
-      if (!isPlanChapterKey(key)) return
-      if (this.completed.has(key)) return
-      const next = new Set(this.completed)
-      next.add(key)
-      this.completed = next
-      this.persist()
+      this.progress('mark', [chapterKey(book, chapter)])
     },
     unmarkChapterRead(book: string, chapter: number): void {
-      if (!this.loaded) return
-      const key = chapterKey(book, chapter)
-      if (!this.completed.has(key)) return
-      const next = new Set(this.completed)
-      next.delete(key)
-      this.completed = next
-      this.persist()
+      this.progress('unmark', [chapterKey(book, chapter)])
     },
     toggleChapter(book: string, chapter: number): void {
       if (this.isChapterRead(book, chapter)) this.unmarkChapterRead(book, chapter)
       else this.markChapterRead(book, chapter)
     },
     markDayRead(day: number): void {
-      if (!this.loaded) return
-      const next = new Set(this.completed)
-      for (const r of daySlice(day)) next.add(chapterKey(r.book, r.chapter))
-      this.completed = next
-      this.persist()
+      this.progress('mark', daySlice(day).map(r => chapterKey(r.book, r.chapter)))
     },
     unmarkDayRead(day: number): void {
-      if (!this.loaded) return
-      const next = new Set(this.completed)
-      for (const r of daySlice(day)) next.delete(chapterKey(r.book, r.chapter))
-      this.completed = next
-      this.persist()
+      this.progress('unmark', daySlice(day).map(r => chapterKey(r.book, r.chapter)))
     },
     toggleDay(day: number): void {
       if (this.isDayComplete(day)) this.unmarkDayRead(day)
       else this.markDayRead(day)
     },
     reset(): void {
-      if (!this.loaded) return
-      this.completed = new Set()
-      this.startDate = this.enabled ? midnight(Date.now()) : null
-      this.persist()
+      this.enqueue({ kind: 'reset', today: calendarDate(Date.now()) })
     }
   }
 })

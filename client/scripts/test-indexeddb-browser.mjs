@@ -173,7 +173,7 @@ await test('IndexedDB contracts in real Chromium', { timeout: 30_000 }, async (t
           legacy, plan: await db.readingPlanDb.get(),
           ownerImported: db.legacyImportComplete('owner'),
           readerImported: db.legacyImportComplete('reader'),
-          exported: await db.exportAll(legacy.notes, legacy.highlights)
+          exported: await db.exportAll(legacy.notes, legacy.highlights, await db.readingPlanDb.get())
         }
       })
       assert.deepEqual(reloaded.legacy, { notes: orderedNotes, highlights })

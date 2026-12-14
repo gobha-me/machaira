@@ -34,6 +34,9 @@ function db(): Promise<IDBPDatabase<SwordDB>> {
           d.createObjectStore('readingPlan', { keyPath: 'id' })
         }
       }
+    }).catch(error => {
+      dbp = null
+      throw error
     })
   }
   return dbp
@@ -72,6 +75,15 @@ export const readingPlanDb = {
   async get(): Promise<PlanRecord | undefined> {
     return (await db()).get('readingPlan', 'plan')
   },
+  // Serialize decisions across tabs. Secure an account-owned copy before deleting the only record.
+  async remove(claim: () => void): Promise<void> {
+    const tx = (await db()).transaction('readingPlan', 'readwrite')
+    if (await tx.store.get('plan')) {
+      claim()
+      await tx.store.delete('plan')
+    }
+    await tx.done
+  },
   async save(record: PlanRecord): Promise<void> {
     await (await db()).put('readingPlan', record)
   }
@@ -95,9 +107,9 @@ export function markLegacyImportComplete(userId: string): void {
 // Export everything as portable Markdown + JSON (design's "Export everything").
 export async function exportAll(
   notes: Note[],
-  highlights: Highlight[]
+  highlights: Highlight[],
+  readingPlan: PlanRecord | null = null
 ): Promise<{ markdown: string; json: string }> {
-  const readingPlan = (await readingPlanDb.get()) ?? null
   const json = JSON.stringify({ notes, highlights, readingPlan, exportedAt: Date.now() }, null, 2)
   const markdown = notes
     .map((n) => {

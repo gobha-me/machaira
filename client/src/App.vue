@@ -279,6 +279,8 @@ function onOnline(): void {
   if (!auth.user || passwordRequired.value || setupRequired.value) return
   void settings.restore()
   void reader.restorePosition()
+  if (readingPlan.loaded) void readingPlan.sync()
+  else void loadOptionalData(optionalFeatures.filter(feature => feature.label === 'Reading plan'))
 }
 
 async function loadPersonalData(userId: string): Promise<void> {
@@ -335,6 +337,7 @@ watch(
     library.resetPersonalData()
     settings.activateUser(userId)
     reader.activateUser(userId)
+    readingPlan.activateUser(userId)
     aiProvider.reset()
     semanticIndex.reset()
     ttsProvider.reset()
@@ -470,6 +473,48 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
       </header>
       <div class="app-content">
         <main class="app-main">
+          <div
+            v-if="readingPlan.legacy"
+            class="feature-error"
+            role="group"
+            aria-label="Import reading progress"
+          >
+            <span>Import reading progress from this device?
+              <template v-if="readingPlan.legacy.startDate">Started {{ readingPlan.legacy.startDate }}.</template>
+              <template v-if="readingPlan.importError">Could not save your choice. Please try again.</template>
+            </span>
+            <button
+              :disabled="readingPlan.importing"
+              @click="readingPlan.answerImport(true)"
+            >
+              Import
+            </button>
+            <button
+              :disabled="readingPlan.importing"
+              @click="readingPlan.answerImport(false)"
+            >
+              Don't import
+            </button>
+            <button
+              :disabled="readingPlan.importing"
+              @click="readingPlan.legacy = null"
+            >
+              Later
+            </button>
+          </div>
+          <div
+            v-if="readingPlan.syncError || readingPlan.pending.length"
+            class="feature-error"
+            role="status"
+          >
+            <span>{{ readingPlan.syncError ?? 'Reading plan changes not yet synced.' }}</span>
+            <button
+              v-if="readingPlan.syncError"
+              @click="readingPlan.sync()"
+            >
+              Retry reading plan sync
+            </button>
+          </div>
           <div
             v-if="degradedFeatures.length"
             class="feature-errors"

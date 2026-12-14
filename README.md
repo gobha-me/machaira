@@ -47,6 +47,8 @@ The app is called **Sword**. The repo, container image and Helm chart are called
 | **Settings** | Accounts, providers, themes, text size and reading options. |
 
 An opt-in **Plan** screen (a reading plan) appears in the navigation once you turn it on.
+Your progress syncs across devices when you sign in. Offline changes retry when you reconnect.
+If this browser has an older plan, choose **Import** to merge its chapters into your account or **Don't import** to discard it. Both choices remove the old device record.
 
 ## Accessibility by design
 

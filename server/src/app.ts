@@ -15,6 +15,7 @@ import { registerAuth } from './routes/auth.js'
 import { registerSources } from './routes/sources.js'
 import { TranslationVisibilityService } from './translation-visibility.js'
 import { registerReaderState } from './routes/reader-state.js'
+import { registerReadingPlans } from './routes/reading-plans.js'
 import { registerRead } from './routes/read.js'
 import { registerStudy } from './routes/study.js'
 import { registerCommentary } from './routes/commentary.js'
@@ -152,6 +153,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerAuth(app, auth, options.production ?? false)
   await registerPersonalData(app, personalData)
   await registerReaderState(app, db)
+  await registerReadingPlans(app, db)
   await registerAi(app, ai, chats)
   await registerSemantic(app, embeddingProviders, semanticIndex)
   await registerConnections(app, connections)

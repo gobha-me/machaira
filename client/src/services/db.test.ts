@@ -147,7 +147,7 @@ describe('local IndexedDB persistence (in-memory API model)', () => {
       note('second', Date.UTC(2026, 10, 24), { title: 'No metadata', body: 'A second note.' })
     ]
     const highlights = [{ key: 'WEB/John/3/16', color: '#aabbcc' }]
-    const exported = await exportAll(notes, highlights)
+    const exported = await exportAll(notes, highlights, await readingPlanDb.get())
     expect(JSON.parse(exported.json)).toEqual({ notes, highlights, readingPlan: plan, exportedAt: 987654321 })
     expect(exported.markdown).toBe(
       '# Study μάχαιρα\n_2026-11-23_\nRefs: John 3:16, Rom 8:1\nTags: #grace #study\n\n**Keep**\nthis paragraph.\n' +
@@ -156,4 +156,16 @@ describe('local IndexedDB persistence (in-memory API model)', () => {
     expect(notes[0].tags).toEqual(['grace', 'study'])
     expect(notes[0].refs).toEqual(['John 3:16', 'Rom 8:1'])
   })
+})
+
+it('allows only one tab to claim a legacy plan and retains it if the claim fails', async () => {
+  const { readingPlanDb } = await import('./db')
+  const record = { id: 'plan' as const, enabled: true, startDate: 100, completed: ['Gen/1'] }
+  await readingPlanDb.save(record)
+  await expect(readingPlanDb.remove(() => { throw new Error('full') })).rejects.toThrow('full')
+  expect(await readingPlanDb.get()).toEqual(record)
+  const claim = vi.fn()
+  await Promise.all([readingPlanDb.remove(claim), readingPlanDb.remove(claim)])
+  expect(claim).toHaveBeenCalledOnce()
+  expect(await readingPlanDb.get()).toBeUndefined()
 })
