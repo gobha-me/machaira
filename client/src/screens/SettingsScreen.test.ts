@@ -294,7 +294,7 @@ describe('reading font comparison', () => {
     const remote = vi.spyOn(api, 'ttsSpeech')
     const pinia = createPinia()
     useSettings(pinia).browserVoiceURI = preference
-    // No chosen voice must use the browser default even with another site provider first.
+    // Until the provider store is ready, the picker uses the selected or default device voice.
     useTtsProvider(pinia).config = {
       order: ['local', 'browser'], remoteAudioCacheSize: 4, cloud: null,
       local: { provider: 'openai-compatible', baseUrl: 'http://tts.example/v1', model: 'kokoro', voice: 'af_heart', hasApiKey: false }
@@ -726,8 +726,7 @@ describe('saved read-aloud order for the Settings font comparison', () => {
     vi.restoreAllMocks()
   })
 
-  async function hearVerse(config: TtsConfig) {
-    const pinia = createPinia()
+  async function hearVerse(config: TtsConfig, pinia = createPinia()) {
     vi.spyOn(api, 'ttsConfig').mockResolvedValue(config)
     await useTtsProvider(pinia).load()
     wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
@@ -751,10 +750,81 @@ describe('saved read-aloud order for the Settings font comparison', () => {
     expect(speak).not.toHaveBeenCalled()
   })
 
-  it('falls back to device speech when the only saved provider fails', async () => {
+  it('resumes the same sample after autoplay is blocked', async () => {
+    const { audio } = stubVoiceAudio()
+    audio.play.mockResolvedValueOnce(undefined) // Silent unlock.
+      .mockRejectedValueOnce(new DOMException('Autoplay blocked', 'NotAllowedError'))
+    const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio']))
+    const settings = await hearVerse(savedLocalVoice)
+    const picker = settings.get('.font-comparison').element as HTMLElement
+    expect(audio.play).toHaveBeenCalledTimes(2)
+    await userEvent.setup().click(getByRole(picker, 'button', { name: 'Resume sample' }))
+    await flushPromises()
+    expect(audio.play).toHaveBeenCalledTimes(3)
+    expect(audio.src).toBe('blob:voice-test')
+    expect(speech).toHaveBeenCalledTimes(1)
+    expect(queryByRole(picker, 'button', { name: 'Resume sample' })).toBeNull()
+    audio.onended?.()
+    await flushPromises()
+    expect(getByRole(picker, 'status').textContent).toContain('Sample finished')
+  })
+
+  it('prioritizes the selected device voice when it is available', async () => {
+    stubVoiceAudio()
+    const voice = { voiceURI: 'device-en', name: 'English', lang: 'en-US', default: false, localService: true }
+    vi.spyOn(window.speechSynthesis, 'getVoices').mockReturnValue([voice])
+    const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio']))
+    const pinia = createPinia()
+    useSettings(pinia).browserVoiceURI = voice.voiceURI
+    await hearVerse({ ...savedLocalVoice, order: ['local', 'browser'] }, pinia)
+    expect(speech).not.toHaveBeenCalled()
+    expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: verse, voice }))
+  })
+
+  it('cancels device speech when the saved configuration becomes ready', async () => {
+    const pinia = createPinia()
+    vi.spyOn(api, 'ttsConfig').mockResolvedValue(savedLocalVoice)
+    wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    await wrapper.get('.hear-verse').trigger('click')
+    await flushPromises()
+    expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: verse }))
+    const cancel = vi.mocked(window.speechSynthesis.cancel)
+    cancel.mockClear()
+    await useTtsProvider(pinia).load()
+    await flushPromises()
+    expect(cancel).toHaveBeenCalled()
+    expect(wrapper.get('.hear-verse').text()).toBe('Hear this verse')
+  })
+
+  it('stops the playing sample when the saved provider order changes', async () => {
+    const { audio, revokeUrl } = stubVoiceAudio()
+    vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio']))
+    const pinia = createPinia()
+    const settings = await hearVerse({ ...savedLocalVoice }, pinia)
+    expect(settings.get('.hear-verse').text()).toBe('Stop sample')
+    expect(audio.src).toBe('blob:voice-test')
+    audio.pause.mockClear()
+    useTtsProvider(pinia).config.order = ['browser']
+    await flushPromises()
+    expect(audio.pause).toHaveBeenCalled()
+    expect(revokeUrl).toHaveBeenCalledWith('blob:voice-test')
+    expect(settings.get('.hear-verse').text()).toBe('Hear this verse')
+    expect(speak).not.toHaveBeenCalled()
+  })
+
+  it('reports a local-only failure without adding device speech', async () => {
     stubVoiceAudio()
     const speech = vi.spyOn(api, 'ttsSpeech').mockRejectedValue(new Error('offline'))
-    await hearVerse(savedLocalVoice)
+    const settings = await hearVerse({ ...savedLocalVoice, order: ['local'] })
+    expect(speech).toHaveBeenCalledExactlyOnceWith('local', verse, expect.any(AbortSignal))
+    expect(speak).not.toHaveBeenCalled()
+    expect(settings.get('.font-comparison [role="alert"]').text()).toContain('Could not play the sample')
+  })
+
+  it('falls back to device speech when it follows local in the saved order', async () => {
+    stubVoiceAudio()
+    const speech = vi.spyOn(api, 'ttsSpeech').mockRejectedValue(new Error('offline'))
+    await hearVerse({ ...savedLocalVoice, order: ['local', 'browser'] })
     expect(speech).toHaveBeenCalledExactlyOnceWith('local', verse, expect.any(AbortSignal))
     expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: verse }))
   })
@@ -771,7 +841,8 @@ describe('saved read-aloud order for the Settings font comparison', () => {
     stubVoiceAudio()
     vi.spyOn(api, 'ttsSpeech').mockRejectedValue(new Error('offline'))
     speak.mockImplementation(() => { throw new Error('device unavailable') })
-    const settings = await hearVerse(savedLocalVoice)
+    const settings = await hearVerse({ ...savedLocalVoice, order: ['local', 'browser'] })
+    expect(speak).toHaveBeenCalledTimes(1)
     expect(settings.get('.font-comparison [role="alert"]').text()).toContain('Could not play the sample')
     const font = settings.get('.font-comparison [aria-label="Lexend"]')
     await font.trigger('click')
