@@ -491,7 +491,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .mark { width: 8px; height: 8px; background: var(--accent); transform: rotate(45deg); flex-shrink: 0; }
 .ptitle { margin: 0; font-size: 14px; font-weight: 700; }
 .close-partner { flex-shrink: 0; border: 0; background: none; color: var(--ink); font-size: 22px; cursor: pointer; }
-.current-context { flex-shrink: 0; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.current-context { flex-shrink: 0; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 16px; color: var(--muted); overflow-wrap: anywhere; }
 .spacer { flex: 1; }
 .model { color: var(--muted); font-size: 10.5px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-wrap { position: relative; }
@@ -514,7 +514,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .partner-body.chatting { display: block; padding: 18px 16px 28px; }
 .disabled-note { text-align: center; max-width: 300px; }
 .dn-title { font-size: 18px; margin-bottom: 8px; }
-.disabled-note p { font-size: 13px; line-height: 1.6; color: var(--muted); margin: 0 0 16px; overflow-wrap: anywhere; }
+.disabled-note p { font-size: 16px; line-height: 1.6; color: var(--muted); margin: 0 0 16px; overflow-wrap: anywhere; }
 .dn-btn { background: none; border: 1px solid var(--accent); color: var(--accent); border-radius: 8px; padding: 9px 16px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .messages { display: flex; flex-direction: column; gap: 16px; }
 .context-chip { align-self: center; max-width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

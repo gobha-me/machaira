@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { auditFocus, auditSpacing, manualFailures } from './manualChecks'
+import { auditFocus, auditSpacing, auditTypography, manualFailures } from './manualChecks'
 
 test('committed negative fixture detects obscured focus, missing focus and broken spacing', async ({ page }) => {
   await page.setContent(readFileSync(new URL('./fixtures/manual-negative.html', import.meta.url), 'utf8'))
@@ -86,4 +86,24 @@ test('a one-stop focus trap still needs a focus-specific indicator', async ({ pa
 test('non-scrollable clipping cannot hide a focus centre', async ({ page }) => {
   await page.setContent('<main><div style="width:30px;overflow:clip"><button id="clipped-stop" style="width:200px">Clipped</button></div></main>')
   expect(await auditFocus(page)).toEqual([{ rule: 'focus-obscured', node: '#clipped-stop' }])
+})
+
+test('computed body and paragraph typography fails the matrix and cannot be baselined', async ({ page }) => {
+  await page.setContent(readFileSync(new URL('./fixtures/typography-negative.html', import.meta.url), 'utf8'))
+  const findings = await auditTypography(page)
+  expect(findings).toEqual([
+    { rule: 'body-text-align', node: '#body' },
+    { rule: 'body-font-size', node: '#small' },
+    { rule: 'body-line-height', node: '#tight' },
+    { rule: 'body-line-height', node: '#normal' },
+    { rule: 'body-text-transform', node: '#caps' },
+    { rule: 'body-font-size', node: '#reading' }
+  ])
+  const scope = 'paper/320/fixture'
+  expect(manualFailures([scope], [{ scope, findings }], []).newFailures).toEqual(findings.map(f => ({ scope, ...f })))
+  for (const finding of findings) {
+    expect(() => manualFailures([scope], [], [{
+      ...finding, scopes: [scope], reason: 'Existing typography', issue: 'https://github.com/gobha-me/machaira/issues/432'
+    }])).toThrow(/Invalid/)
+  }
 })

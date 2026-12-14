@@ -618,7 +618,7 @@ function menuNote() {
   cursor: not-allowed;
 }
 .sub {
-  font-size: 12px;
+  font-size: 16px;
   color: var(--muted);
 }
 .spacer {
@@ -650,7 +650,7 @@ function menuNote() {
 }
 .strongs-hint,
 .strongs-error {
-  font-size: 12.5px;
+  font-size: 16px;
   line-height: 1.5;
   color: var(--muted);
   margin: 10px 0 0;
@@ -838,7 +838,7 @@ function menuNote() {
 .verse-picker { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
 .verse-picker label { display: flex; align-items: center; gap: 8px; }
 .verse-picker select { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); font: inherit; }
-.verse-picker .sub { margin-left: auto; overflow-wrap: anywhere; min-width: 0; }
+.verse-picker .sub { font-size: 12px; margin-left: auto; overflow-wrap: anywhere; min-width: 0; }
 .study-tabs { display: flex; border-bottom: 1px solid var(--line); gap: 6px; }
 .study-tabs button { flex: 1; min-height: 44px; padding: 12px 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 13px; white-space: nowrap; }
 .study-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 700; }

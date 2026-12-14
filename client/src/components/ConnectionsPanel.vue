@@ -288,8 +288,7 @@ onScopeDispose(() => { navigationGeneration += 1 })
 h2 { flex: 1 0 auto; margin: 0; font-size: 15px; white-space: nowrap; }
 .head button { flex-shrink: 0; white-space: nowrap; }
 h3 { font-size: 13px; margin: 16px 0 8px; }
-p { font-size: 13px; line-height: 1.5; color: var(--muted); }
-.reference, .warning { font-size: 11px; }
+p { font-size: 16px; line-height: 1.5; color: var(--muted); }
 button {
   font: inherit;
   font-size: 12px;
@@ -305,6 +304,6 @@ button:focus-visible, h2:focus-visible { outline: 2px solid var(--accent); outli
 ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .passage { display: block; width: 100%; text-align: left; }
 .label { display: block; font-weight: 700; }
-.preview { display: block; margin-top: 4px; color: var(--ink); font-size: 14px; line-height: 1.6; }
+.preview { display: block; margin-top: 4px; color: var(--ink); font-size: 16px; line-height: 1.6; }
 @media (max-width: 768px) { button { min-height: 44px; } }
 </style>

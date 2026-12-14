@@ -2,25 +2,13 @@
   {
     "rule": "target-size",
     "node": "button.axis-node",
-    "reason": "Existing dense 66-book chart axis controls are narrower than 24px; Book/Chapter selectors and list provide equivalent navigation; #442 tracks design ruling. In similarity mode the 44px controls push the axis partly below the 320×900 viewport, where axe reports no target-size violations. At 1280×900 it still reports all 66.",
+    "reason": "Existing dense 66-book chart axis controls are narrower than 24px; Book/Chapter selectors and list provide equivalent navigation; #442 tracks design ruling. With larger paragraph text the axis extends below the 320×900 viewport in both diagram modes, where axe reports no target-size violations. At 1280×900 it still reports all 66.",
     "issue": "https://github.com/gobha-me/machaira/issues/442",
     "scopes": [
       {
         "screen": "map diagram",
         "theme": "paper",
-        "viewport": 320,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map diagram",
-        "theme": "paper",
         "viewport": 1280,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map diagram",
-        "theme": "ink",
-        "viewport": 320,
         "maxNodes": 66
       },
       {
@@ -32,19 +20,7 @@
       {
         "screen": "map diagram",
         "theme": "cream",
-        "viewport": 320,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map diagram",
-        "theme": "cream",
         "viewport": 1280,
-        "maxNodes": 66
-      },
-      {
-        "screen": "map diagram",
-        "theme": "softBlue",
-        "viewport": 320,
         "maxNodes": 66
       },
       {

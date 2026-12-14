@@ -4,7 +4,7 @@ import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
 import { renderReportOnly } from './reportOnly'
-import { auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
+import { auditFocus, auditSpacing, auditTypography, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
 import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
@@ -296,9 +296,10 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             // #312 first slice is the theme/viewport matrix at the default
             // font; the original axe checks still cover every font variant.
             if (!readerFont) {
+              const typography = await auditTypography(page)
               const spacing = await auditSpacing(page)
               const focus = await auditFocus(page)
-              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...spacing, ...focus] })
+              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...typography, ...spacing, ...focus] })
             }
             writeReports()
             mock.assertMocked()
@@ -455,7 +456,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
   const manual = manualFailures(manualScopes, manualObservations, manualBaseline)
   expect.soft(manualObservations.map(o => o.scope).sort(), 'Manual audit scope coverage').toEqual(manualScopes)
-  expect.soft(manual.newFailures, 'New focus and text-spacing violations').toEqual([])
+  expect.soft(manual.newFailures, 'New focus, typography and text-spacing violations').toEqual([])
   if (manual.stale !== null) expect.soft(manual.stale, 'Resolved manual baseline findings must be removed').toEqual([])
   expect.soft(actualScopes, coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])

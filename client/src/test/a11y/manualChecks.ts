@@ -141,6 +141,29 @@ function browserChecks() {
     return findings
   }
 
+  function typography() {
+    // Include prose rendered outside <p> without treating controls, verse
+    // numbers or headings as paragraphs. Even short <p> labels must pass.
+    const selectors = [
+      'body', 'p', '[role="paragraph"]', '[data-selection-text]', '.text.serif',
+      '.context.serif', '.rtext', '.rtext-note', '.preview.serif', '.body-input',
+      '.xref-text', '.cp-verse', '.cc-text'
+    ]
+    const found: ManualFinding[] = []
+    for (const el of document.querySelectorAll(selectors.join(','))) {
+      if (!visible(el) || el.closest('.sr-only, .visually-hidden')) continue
+      const style = getComputedStyle(el)
+      const size = parseFloat(style.fontSize)
+      const node = nodePath(el)
+      if (size < 16) found.push({ rule: 'body-font-size', node })
+      // "normal" is font-dependent and cannot guarantee a 1.5 minimum.
+      if (!(parseFloat(style.lineHeight) >= size * 1.5)) found.push({ rule: 'body-line-height', node })
+      if (style.textAlign === 'justify') found.push({ rule: 'body-text-align', node })
+      if (style.textTransform.split(' ').includes('uppercase')) found.push({ rule: 'body-text-transform', node })
+    }
+    return found
+  }
+
   function spacing() {
     const style = document.createElement('style')
     style.textContent = '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }'
@@ -230,7 +253,7 @@ function browserChecks() {
       style.remove()
     }
   }
-  return { step, finish, spacing, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
+  return { step, finish, spacing, typography, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
 }
 
 export async function auditFocus(page: Page): Promise<ManualFinding[]> {
@@ -251,5 +274,11 @@ export async function auditFocus(page: Page): Promise<ManualFinding[]> {
 export async function auditSpacing(page: Page): Promise<ManualFinding[]> {
   const state = await page.evaluateHandle(browserChecks)
   try { return await state.evaluate(s => s.spacing()) }
+  finally { await state.dispose() }
+}
+
+export async function auditTypography(page: Page): Promise<ManualFinding[]> {
+  const state = await page.evaluateHandle(browserChecks)
+  try { return await state.evaluate(s => s.typography()) }
   finally { await state.dispose() }
 }
