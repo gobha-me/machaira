@@ -1,4 +1,4 @@
-import { citationCandidates, findDisplayReferences, type StudyCitation } from '@machaira/scripture'
+import { citationCandidates, findDisplayReferences, passageVerseNumbers, type StudyCitation } from '@machaira/scripture'
 import { randomUUID } from 'node:crypto'
 import type { ChatInput, ChatRole } from './ai.js'
 import type { MachairaDatabase } from './database.js'
@@ -133,16 +133,14 @@ function summary(row: ConversationRow): ChatConversationSummary {
 // S1 is the passage on the originating turn, even after a retry or a reader change.
 function citations(content: string, turn?: MessageRow): StudyCitation[] {
   const source = findDisplayReferences(turn?.passage_reference ?? '')[0]?.target
-  const numbers = new Set(Array.from((turn?.passage_content ?? '').matchAll(/^(\d+)\.\s/gm), m => Number(m[1])))
+  const numbers = passageVerseNumbers(turn?.passage_content ?? '')
   return citationCandidates(content).map(({ label, target }) => {
     const outside = { label, sourceId: null }
     if (!source || !target || source.book !== target.book || source.chapter !== target.chapter) return outside
     if (source.verseStart !== null && (target.verseStart === null || target.verseStart < source.verseStart
       || target.verseEnd! > source.verseEnd!)) return outside
-    // Without verse markers rely on the passage bounds. For a whole chapter,
-    // use Psalm 119's length as a ceiling until the client checks the module.
-    if (!numbers.size && source.verseStart === null && (target.verseEnd ?? 0) > 176) return outside
-    if (target.verseStart !== null && numbers.size > 0) {
+    // Only bounded text selections can support verses without numbered lines.
+    if (target.verseStart !== null && (numbers.size > 0 || source.verseStart === null)) {
       for (let n = target.verseStart; n <= target.verseEnd!; n++) {
         if (!numbers.has(n)) return outside
       }

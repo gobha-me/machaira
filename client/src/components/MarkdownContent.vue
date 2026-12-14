@@ -103,13 +103,6 @@ function activateLink(event: MouseEvent): void {
   background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M12 6Q7 3 2 5V20Q7 18 12 21Q17 18 22 20V5Q17 3 12 6V21'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-@media (max-width: 768px), (pointer: coarse) {
-  .markdown-content :deep(.scripture-reference:has(.citation-book)) {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-  }
-}
 .markdown-content :deep(code) {
   border: 1px solid var(--line);
   border-radius: 4px;

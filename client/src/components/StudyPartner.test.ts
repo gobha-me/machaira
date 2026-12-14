@@ -334,12 +334,17 @@ describe('StudyPartner', () => {
     wrapper.unmount()
   })
 
-  it('flags invalid replies, logs verified outside citations and opens the reader from Settings', async () => {
+  it.each([
+    { screen: 'settings', closable: true, destination: 'read' },
+    { screen: 'settings', closable: false, destination: 'read' },
+    { screen: 'study', closable: true, destination: 'study' },
+    { screen: 'study', closable: false, destination: 'study' }
+  ])('flags invalid replies, logs outside citations and opens references from $screen (closable=$closable)', async ({ screen, closable, destination }) => {
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: ['settings', 'read'].map(name => ({ name, path: '/' + name, component: StudyPartner }))
+      routes: ['settings', 'read', 'study'].map(name => ({ name, path: '/' + name, component: StudyPartner }))
     })
-    await router.push('/settings')
+    await router.push('/' + screen)
     loadPassage('John', 3, 16)
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
     useAiProvider().ready = true
@@ -353,7 +358,7 @@ describe('StudyPartner', () => {
       messages: [{ ...answer, citations: ['John 3:99', 'Hezekiah 1:1', 'John 3:16'].map(label => ({ label, sourceId: null })) }]
     }
     const openDrawer = () => mount(StudyPartner, {
-      props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'Verse' }, closable: true },
+      props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'Verse' }, closable },
       global: { plugins: [pinia, router] }
     })
     const wrapper = openDrawer()
@@ -366,9 +371,10 @@ describe('StudyPartner', () => {
     expect(warn).toHaveBeenCalledTimes(1)
     await wrapper.get('a.scripture-reference [aria-hidden="true"]').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.name).toBe('read')
+    expect(router.currentRoute.value.name).toBe(destination)
     expect(useReader().selectedVerse).toBe(16)
-    expect(wrapper.emitted('close')).toHaveLength(1)
+    if (closable) expect(wrapper.emitted('close')).toHaveLength(1)
+    else expect(wrapper.emitted('close')).toBeUndefined()
     wrapper.unmount()
 
     const reopened = openDrawer()
