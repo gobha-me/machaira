@@ -135,7 +135,7 @@ h1 {
 p {
   margin: 0 0 28px;
   color: var(--muted);
-  font-size: 1rem;
+  font-size: 14px;
   line-height: 1.55;
 }
 label {
