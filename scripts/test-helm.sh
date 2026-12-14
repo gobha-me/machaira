@@ -16,9 +16,14 @@ render() {
 # Inspect each container separately: Machaira must retain its own readiness probe.
 # Run for every render, including GPU and deprecated sidecar aliases.
 assert_sidecar_probes() {
-  awk '
+  awk -v stt="${expected_stt:-6/10}" -v tts="${expected_tts:-6/10}" '
     function check() {
       if (!sidecar) return
+      actual = failures "/" timeout
+      if ((name == "stt" && actual != stt) || (name == "tts" && actual != tts)) {
+        print "Unexpected liveness failureThreshold/timeoutSeconds: " name " " actual " in " FILENAME > "/dev/stderr"
+        failed = 1
+      }
       if (readiness || !startup || timeout < 10 || failures < 6) {
         print "Unsafe optional sidecar probes: " name " in " FILENAME > "/dev/stderr"
         failed = 1
@@ -75,6 +80,18 @@ if grep -Eq 'targetPort: (embeddings|stt|tts)' "${chart_test_dir}/all.yaml"; the
   echo 'Inference ports must not be exposed through the application Service' >&2
   exit 1
 fi
+
+expected_stt=7/12 expected_tts=8/15 render custom-probes \
+  --set inference.stt.mode=bundled,inference.tts.mode=bundled \
+  --set inference.stt.livenessProbe.failureThreshold=7,inference.stt.livenessProbe.timeoutSeconds=12 \
+  --set inference.tts.livenessProbe.failureThreshold=8,inference.tts.livenessProbe.timeoutSeconds=15
+test "$(grep -Ec '^        - name: (stt|tts)$' "${chart_test_dir}/custom-probes.yaml")" -eq 2
+
+render live -f "${chart_dir}/../values-live.yaml" --set inference.stt.mode=bundled,inference.tts.mode=bundled
+grep -Fxq '          image: "ghcr.io/gobha-me/machaira:0.23.0@sha256:6d66583afc7b35329af55a9893b2cdd4490db77ff05652c5808e29679ad2df4d"' "${chart_test_dir}/live.yaml"
+
+render plain-tag --set-string image.tag=1.2.3
+grep -Fxq '          image: "ghcr.io/gobha-me/machaira:1.2.3"' "${chart_test_dir}/plain-tag.yaml"
 
 render external \
   --set inference.stt.mode=external \

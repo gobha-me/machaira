@@ -1,0 +1,3 @@
+# Apply after the release-specific values to override the stored image tag.
+image:
+  tag: "0.23.0@sha256:6d66583afc7b35329af55a9893b2cdd4490db77ff05652c5808e29679ad2df4d"

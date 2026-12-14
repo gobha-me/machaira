@@ -261,8 +261,8 @@ spec:
               path: /health
               port: tts
             periodSeconds: 30
-            timeoutSeconds: 10
-            failureThreshold: 6
+            timeoutSeconds: {{ .Values.inference.tts.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.inference.tts.livenessProbe.failureThreshold }}
           resources:
             {{- toYaml $ttsResources | nindent 12 }}
           volumeMounts:
@@ -322,8 +322,8 @@ spec:
               path: /health
               port: stt
             periodSeconds: 30
-            timeoutSeconds: 10
-            failureThreshold: 6
+            timeoutSeconds: {{ .Values.inference.stt.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.inference.stt.livenessProbe.failureThreshold }}
           resources:
             {{- toYaml $sttResources | nindent 12 }}
           volumeMounts:
