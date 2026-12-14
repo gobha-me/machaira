@@ -8,6 +8,7 @@ import { useReader } from '../stores/reader'
 import { useSettings } from '../stores/settings'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { passageRoute } from '../router'
+import { withinMapThreshold } from '../utils/crossReferenceMap'
 import { moduleLabel } from '../utils/moduleLabel'
 import CrossReferenceMapCanvas from '../components/CrossReferenceMapCanvas.vue'
 
@@ -28,7 +29,7 @@ watch(installedNames, (names) => {
     ? reader.moduleName : reader.effectiveDefaultModule ?? names[0] ?? ''
 }, { immediate: true, flush: 'sync' })
 const list = ref(false), loading = ref(false), error = ref(''), navigationError = ref(''), navigating = ref(false)
-const hovered = shallowRef<CrossReferenceMapEdge | null>(null)
+const hoverDetail = ref('')
 const page = ref(0), similarity = ref(false), maximum = ref(2), distances = shallowRef<Array<number | null>>([])
 const similarityState = ref(''), similarityLoading = ref(false)
 const scope = computed<CrossReferenceMapScope>(() => ({ ...(book.value ? { book: book.value } : {}), ...(chapter.value ? { chapter: Number(chapter.value) } : {}) }))
@@ -36,16 +37,18 @@ const books = computed(() => overview.value?.nodes ?? [])
 const chapters = computed(() => !chapter.value ? payload.value?.nodes.filter((node) => node.book === book.value && node.chapter !== null).map((node) => node.chapter!) ?? [] : chapterOptions.value)
 const chapterOptions = ref<number[]>([])
 const eligible = computed(() => semantic.status?.state === 'ready' && canOpen.value && semantic.status.modules.includes(moduleName.value))
-const visibleEdges = computed(() => (payload.value?.edges ?? []).filter((_edge, index) => !similarity.value || (distances.value[index] != null && distances.value[index]! <= maximum.value)))
+const visibleEdges = computed(() => (payload.value?.edges ?? []).filter((_edge, index) => !similarity.value || withinMapThreshold(distances.value[index], maximum.value)))
 const rows = computed(() => visibleEdges.value.slice(page.value * 40, (page.value + 1) * 40))
+const edgeDistances = computed(() => new Map(payload.value?.edges.map((edge, index) => [edge, distances.value[index]])))
 const title = computed(() => book.value ? `${bookName(book.value)}${chapter.value ? ` ${chapter.value}` : ''}` : 'All Scripture')
 const labels = computed(() => new Map(payload.value?.nodes.map((node) => [node.id, node.label])))
 function sampleLabel(reference: string) {
   const [code, c, verse] = reference.split('.')
   return `${bookName(code)} ${c}:${verse}`
 }
-function describe(edge: CrossReferenceMapEdge, paired = false) {
-  return `${labels.value.get(edge.source)} ${paired ? '↔' : '→'} ${labels.value.get(edge.target)} · ${edge.count.toLocaleString()} links. Example: ${sampleLabel(edge.sample.source)} → ${sampleLabel(edge.sample.target)}`
+function describe(edge: CrossReferenceMapEdge, paired = false, distance?: number | null) {
+  const detail = distance == null ? '' : ` · L2 distance ${distance.toFixed(2)}`
+  return `${labels.value.get(edge.source)} ${paired ? '↔' : '→'} ${labels.value.get(edge.target)} · ${edge.count.toLocaleString()} links${detail}. Example: ${sampleLabel(edge.sample.source)} → ${sampleLabel(edge.sample.target)}`
 }
 function changeBook() { chapter.value = ''; chapterOptions.value = [] }
 function selectNode(node: CrossReferenceMapNode) {
@@ -60,7 +63,7 @@ watch([scope, retry], async (_value, _old, onCleanup) => {
   const controller = new AbortController()
   let current = true
   onCleanup(() => { current = false; controller.abort() })
-  payload.value = null; error.value = ''; hovered.value = null; page.value = 0; loading.value = true
+  payload.value = null; error.value = ''; hoverDetail.value = ''; page.value = 0; loading.value = true
   try {
     const data = await api.crossReferenceMap(scope.value, controller.signal)
     if (!current) return
@@ -84,7 +87,7 @@ watch([payload, moduleName, eligible], async (_value, _old, onCleanup) => {
   } catch { if (current) similarityState.value = 'unavailable' }
   finally { if (current) similarityLoading.value = false }
 }, { immediate: true, flush: 'sync' })
-watch([similarity, maximum], () => { page.value = 0; hovered.value = null })
+watch([similarity, maximum], () => { page.value = 0; hoverDetail.value = '' })
 const similarityAvailable = computed(() => eligible.value && similarityState.value === 'ready' && distances.value.some((distance) => distance !== null))
 
 let navigationGeneration = 0
@@ -239,21 +242,21 @@ async function open(reference: string) {
             :distances="distances"
             :similarity="similarity"
             :maximum="maximum"
-            :monochrome="monochrome"
+            :theme="settings.theme"
             :can-open="canOpen && !navigating"
-            @preview="hovered = $event"
+            @preview="hoverDetail = $event ? describe($event.edge, !book, similarity ? $event.distance : null) : ''"
             @open="open($event.sample.target)"
             @select="selectNode"
           >
-            <template #tooltip="{ edge, overview: paired }">
-              {{ describe(edge, paired) }}
+            <template #tooltip="{ edge, overview: paired, distance }">
+              {{ describe(edge, paired, distance) }}
             </template>
           </CrossReferenceMapCanvas>
           <p
             class="hover-detail"
             aria-live="polite"
           >
-            {{ hovered ? describe(hovered, !book) : canOpen ? 'Hover an arc to see its connection. Tap or click to open its example target in Read.' : 'Hover an arc to see its connection. Install a Bible to open example passages.' }}
+            {{ hoverDetail || (canOpen ? 'Hover an arc, or hover or focus an axis label, to highlight connections. Tap or click an arc to open its example target in Read.' : 'Hover an arc, or hover or focus an axis label, to highlight connections. Install a Bible to open example passages.') }}
           </p>
           <div
             v-if="monochrome"
@@ -285,7 +288,11 @@ async function open(reference: string) {
               v-for="edge in rows"
               :key="`${edge.source}/${edge.target}`"
             >
-              <p>{{ labels.get(edge.source) }} → {{ labels.get(edge.target) }} <span>· {{ edge.count.toLocaleString() }} links</span></p>
+              <p>
+                {{ labels.get(edge.source) }} → {{ labels.get(edge.target) }}
+                <span>· {{ edge.count.toLocaleString() }} links</span>
+                <span v-if="similarity && edgeDistances.get(edge) != null">· L2 distance {{ edgeDistances.get(edge)?.toFixed(2) }}</span>
+              </p>
               <button
                 :disabled="!canOpen || navigating"
                 @click="open(edge.sample.source)"
@@ -340,7 +347,7 @@ async function open(reference: string) {
         Install a Bible in Library to open passages in Read.
       </p>
       <p class="map-explanation">
-        {{ book ? 'Showing incoming and outgoing links for this selection. Other books stay grouped.' : 'All 66 books in canonical order. Each arc combines links in both directions for a book pair. Choose an axis label to explore a book, chapter, or verse.' }} {{ monochrome ? 'Thicker arcs represent more links.' : `Arc width and opacity reflect link count; ${similarity ? 'colour reflects distance between mean embeddings.' : 'colour follows the representative source along the axis.'}` }}
+        {{ book ? 'Showing incoming and outgoing links for this selection. Other books stay grouped.' : 'All 66 books in canonical order. Each arc combines links in both directions for a book pair. Choose an axis label to explore a book, chapter, or verse.' }} {{ monochrome ? 'Wider lines mark highlighted connections.' : book || visibleEdges.length < payload.edges.length ? 'Thicker arcs mark inspected or filtered connections.' : 'Faint overview arcs show density. Thicker arcs mark inspected connections.' }} {{ monochrome ? 'Line width also reflects link count.' : similarity ? 'Colour reflects distance between mean embeddings.' : 'Colour follows the representative source along the axis.' }}
       </p>
       <p class="credits">
         Data: <a href="https://www.openbible.info/labs/cross-references/">OpenBible.info Bible Cross References</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Aggregated for display; ranges plotted at their starting verse. Canonical coordinates are mapped to your translation when opening Read. Inspired by Chris Harrison’s arc diagrams.
@@ -358,21 +365,21 @@ h1 { font-size: 40px; font-weight: 500; margin: 8px 0 10px; line-height: 1.1; }
 .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--muted); }
-select, button { font: inherit; font-size: 12px; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; background: var(--card); padding: 8px 12px; min-height: 40px; }
+select, button { font: inherit; font-size: 12px; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; background: var(--card); padding: 8px 12px; min-width: 44px; min-height: 44px; }
 select { max-width: 210px; }
 button { cursor: pointer; }
 button:disabled, select:disabled { opacity: .5; cursor: default; }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .view-toggle { margin-left: auto; color: var(--accent); }
 .similarity-controls { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin: 16px 0 20px; }
-.check { flex-direction: row; align-items: center; min-height: 28px; }
+.check { flex-direction: row; align-items: center; min-height: 44px; }
 input { accent-color: var(--accent); }
 .notice { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .map-card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 18px 20px 14px; }
 .map-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 h2 { font-size: 14px; font-weight: 600; margin: 0; }
 .map-meta > span { font-size: 11px; color: var(--muted); text-align: right; }
-.hover-detail { min-height: 34px; font-size: 12px; line-height: 1.5; color: var(--muted); margin: 6px 0 10px; }
+.hover-detail { min-height: 34px; font-size: 14px; line-height: 1.5; color: var(--muted); margin: 6px 0 10px; }
 .legend { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 10px; color: var(--muted); }
 .line-sample { width: 36px; border-top: 2px solid var(--ink); }
 .line-sample.dashed { border-top-style: dashed; }

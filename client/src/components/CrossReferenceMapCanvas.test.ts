@@ -19,7 +19,7 @@ const payload: CrossReferenceMapPayload = {
 let wrapper: VueWrapper
 let frames: Map<number, FrameRequestCallback>
 let nextFrame: number
-const context = { scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), stroke: vi.fn(), setLineDash: vi.fn() }
+const context = { strokeStyle: '', lineWidth: 0, globalAlpha: 1, scale: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(), setLineDash: vi.fn(), stroke: vi.fn() }
 const disconnect = vi.fn()
 async function draw() {
   const pending = [...frames.values()]
@@ -53,6 +53,7 @@ afterEach(() => {
   wrapper?.unmount()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  context.stroke.mockReset()
   vi.clearAllMocks()
   document.body.innerHTML = ''
 })
@@ -60,10 +61,10 @@ afterEach(() => {
 describe('map stroke patterns', () => {
   it.each([
     ['turning similarity off', { similarity: false }],
-    ['leaving E-ink', { monochrome: false }]
+    ['leaving E-ink', { theme: 'paper' }]
   ] as const)('resets a dashed stroke when %s', async (_action, nextProps) => {
     await render()
-    await wrapper.setProps({ monochrome: true, similarity: true, distances: [0.2] })
+    await wrapper.setProps({ theme: 'eink', similarity: true, distances: [0.2] })
     await draw()
     expect(context.setLineDash).toHaveBeenLastCalledWith([6, 4])
 
@@ -75,6 +76,49 @@ describe('map stroke patterns', () => {
 })
 
 describe('map pointer interactions and recovery', () => {
+  it('highlights E-ink axis connections on hover and keyboard focus, then restores density on blur', async () => {
+    await render()
+    const strokes = new Map<number, { width: number; color: string; opacity: number }>()
+    context.stroke.mockImplementation(() => {
+      const end = context.quadraticCurveTo.mock.lastCall![2]
+      strokes.set(end, { width: context.lineWidth, color: context.strokeStyle, opacity: context.globalAlpha })
+    })
+    const mixed = {
+      ...payload,
+      nodes: [...payload.nodes, { id: 'Ps', book: 'Ps', label: 'Psalms', chapter: null, verse: null }],
+      edges: [...payload.edges, { ...payload.edges[0]!, source: 'Rev', target: 'Ps' }]
+    }
+    const [incident, unrelated] = mapArcs(mixed, 800, 300)
+    await wrapper.setProps({ theme: 'eink', payload: mixed })
+    await draw()
+    const density = new Map(strokes)
+    expect(density.size).toBe(2)
+    for (const stroke of density.values()) expect(stroke).toMatchObject({ color: '#000000', opacity: 1 })
+    const expectHighlight = () => {
+      expect(strokes.size).toBe(2)
+      expect(strokes.get(incident!.x2)).toMatchObject({ color: '#000000', opacity: 1 })
+      expect(strokes.get(incident!.x2)!.width).toBeGreaterThan(density.get(incident!.x2)!.width)
+      expect(strokes.get(unrelated!.x2)).toEqual(density.get(unrelated!.x2))
+    }
+    const node = wrapper.get<HTMLButtonElement>('[data-node="Gen"]')
+    strokes.clear()
+    await node.trigger('pointermove', { clientX: 230, clientY: 290 })
+    await draw()
+    expectHighlight()
+    strokes.clear()
+    await wrapper.get('.map-viewport').trigger('pointerleave')
+    await draw()
+    expect(strokes).toEqual(density)
+    strokes.clear()
+    node.element.focus()
+    await draw()
+    expectHighlight()
+    strokes.clear()
+    node.element.blur()
+    await draw()
+    expect(strokes).toEqual(density)
+  })
+
   it('zooms at the cursor, hit-tests transformed arcs, and resets at scope changes', async () => {
     await render()
     const canvas = wrapper.get('canvas')

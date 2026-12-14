@@ -30,6 +30,10 @@ export function mapArcWeight(count: number, maximum: number) {
   return { opacity: 0.025 + strength * 0.5, width: 0.4 + strength * 3.6 }
 }
 
+export function withinMapThreshold(distance: number | null | undefined, maximum: number) {
+  return distance != null && Number.isFinite(distance) && distance >= 0 && Number.isFinite(maximum) && distance <= maximum
+}
+
 /** Geometry is independent of canvas so the same bounded work is exercised in CI. */
 export function mapArcs(payload: CrossReferenceMapPayload, width: number, height: number, filter?: { distances: Array<number | null>; maximum: number }): MapArc[] {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 40 || height < 80) return []
@@ -44,7 +48,7 @@ export function mapArcs(payload: CrossReferenceMapPayload, width: number, height
     if (source === undefined || target === undefined || !Number.isSafeInteger(edge.count) || edge.count < 1) return
     const distance = filter?.distances[index] ?? null
     // Filter directed edges before combining reciprocal pairs, so missing scores never leak in.
-    if (filter && (distance === null || !Number.isFinite(distance) || distance < 0 || !Number.isFinite(filter.maximum) || distance > filter.maximum)) return
+    if (filter && !withinMapThreshold(distance, filter.maximum)) return
     const pair = JSON.stringify([Math.min(source, target), Math.max(source, target)])
     const existing = overview ? pairs.get(pair) : undefined
     if (existing) {
@@ -76,9 +80,9 @@ export function hitMapArc(arcs: MapArc[], x: number, y: number, tolerance = 6): 
   return best
 }
 
-export function mapArcColor(index: number, count: number, distance?: number | null): string {
+export function mapArcColor(index: number, count: number, distance?: number | null, lightness = 48): string {
   if (distance != null && Number.isFinite(distance) && distance >= 0) {
-    return `hsl(${265 - Math.min(1, distance / 2) * 220} 65% 48%)`
+    return `hsl(${265 - Math.min(1, distance / 2) * 220} 65% ${lightness}%)`
   }
-  return `hsl(${25 + index / Math.max(1, count - 1) * 260} 60% 48%)`
+  return `hsl(${25 + index / Math.max(1, count - 1) * 260} 60% ${lightness}%)`
 }
