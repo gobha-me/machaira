@@ -33,6 +33,8 @@ const axis = computed(() => {
     color: props.theme === 'eink' ? '#000000' : mapArcColor(index, props.payload.nodes.length)
   })).filter((item) => item.width > 0 && item.left + item.width > 0 && item.left < size.value.width && item.top >= 0 && item.top < size.value.height)
 })
+// Keep the original tick positions even when the controls need multiple rows.
+const wrapAxis = computed(() => (axis.value[0]?.width ?? 0) < 24)
 const labels = computed(() => new Map(props.payload.nodes.map((node) => [node.id, node.label])))
 const overview = computed(() => props.payload.nodes.every((node) => node.chapter === null && node.verse === null))
 
@@ -151,10 +153,11 @@ function move(event: PointerEvent) {
 }
 function start(event: PointerEvent) {
   if (event.button !== 0 || gesture) return
+  suppressClick = false
+  if (wrapAxis.value && event.target !== canvas.value) return
   point = localPoint(event)
   const capture = event.target instanceof Element ? event.target.closest('[data-node]') ?? canvas.value! : canvas.value!
   gesture = { id: event.pointerId, ...point, view: { ...view.value }, dragged: false, capture }
-  suppressClick = false
   // Keep capture on the original control: transferring it mid-drag would emit
   // lostpointercapture and cancel the gesture (especially with touch input).
   capture.setPointerCapture(event.pointerId)
@@ -203,6 +206,7 @@ function zoom(factor: number, at = { x: size.value.width / 2, y: size.value.heig
   schedule()
 }
 function wheel(event: WheelEvent) {
+  if (wrapAxis.value && event.target !== canvas.value) return
   if (!Number.isFinite(event.deltaY) || !event.deltaY || gesture) return
   event.preventDefault()
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size.value.height : 1)
@@ -263,7 +267,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
     role="region"
     aria-label="Map viewport"
     tabindex="0"
-    :class="{ dragging }"
+    :class="{ dragging, 'wrap-axis': wrapAxis }"
     @keydown.self="panWithKeyboard"
     @wheel="wheel"
     @pointerdown="start"
@@ -280,6 +284,17 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
     >
       Cross-reference arcs. Use the list view to explore every connection.
     </canvas>
+    <template v-if="wrapAxis">
+      <span
+        v-for="item in axis"
+        :key="item.node.id"
+        aria-hidden="true"
+        class="axis-tick"
+        :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px`, background: item.color }"
+      >
+        <span v-if="item.showLabel">{{ item.node.verse ?? item.node.chapter ?? item.node.book }}</span>
+      </span>
+    </template>
     <button
       v-for="item in axis"
       :key="item.node.id"
@@ -288,12 +303,14 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
       :aria-label="`${item.node.verse ?? item.node.chapter ?? item.node.book} — Explore ${item.node.label}`"
       :title="item.node.label"
       :disabled="item.node.verse !== null && !canOpen"
-      :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px`, '--node-color': item.color }"
+      :style="wrapAxis ? { '--node-color': item.color } : {
+        left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px`, '--node-color': item.color
+      }"
       @click="select(item.node, $event)"
       @focus="focusNode(item.node, $event)"
       @blur="leave"
     >
-      <span :class="{ 'label-hidden': !item.showLabel }">{{ item.node.verse ?? item.node.chapter ?? item.node.book }}</span>
+      <span :class="{ 'label-hidden': !wrapAxis && !item.showLabel }">{{ item.node.verse ?? item.node.chapter ?? item.node.book }}</span>
     </button>
     <div
       v-if="selected || selectedNode"
@@ -330,6 +347,11 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
 .map-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 canvas { display: block; width: 100%; height: clamp(240px, 39vh, 380px); }
 .axis-node { position: absolute; box-sizing: border-box; height: 40px; padding: 12px 0 0; border: 0; border-top: 5px solid var(--node-color); border-radius: 0; background: transparent; color: var(--muted); font: 10px var(--member-font, sans-serif); text-align: center; cursor: pointer; }
+.wrap-axis { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 3px; touch-action: auto; cursor: auto; }
+.wrap-axis canvas { grid-column: 1 / -1; touch-action: none; cursor: grab; }
+.wrap-axis .axis-node { position: relative; height: 36px; padding: 0; font-size: 12px; color: var(--ink); }
+.axis-tick { position: absolute; height: 5px; pointer-events: none; }
+.axis-tick span { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); color: var(--muted); font: 10px var(--member-font, sans-serif); }
 .axis-node span { display: block; white-space: nowrap; pointer-events: none; }
 .label-hidden { visibility: hidden; }
 .axis-node:hover, .axis-node:focus-visible { background: var(--paper); color: var(--ink); z-index: 1; }

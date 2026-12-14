@@ -165,17 +165,13 @@ test('baseline counts must be positive integers and stay below reviewed scope ce
   expect(() => validateBaseline([{ ...drawer, scopes: [{ ...drawer.scopes[1]!, maxNodes: 9 }] }])).toThrow(/baseline/i)
 })
 
-test('Map axis baseline is pinned to the two real diagram states and 66-node ceiling', () => {
+test('Map axis target-size findings cannot be baselined again', () => {
   const entry: BaselineEntry = {
     rule: 'target-size', node: 'button.axis-node',
     reason: 'Historical dense map axis', issue: 'https://github.com/gobha-me/machaira/issues/442',
     scopes: [{ screen: 'map diagram', theme: 'paper', viewport: 320, maxNodes: 66 }]
   }
-  validateBaseline([entry])
-  const scope = entry.scopes[0]!
-  for (const invalid of [{ ...scope, maxNodes: 67 }, { ...scope, screen: 'map list' }, { ...scope, readerFont: 'lexend' }]) {
-    expect(() => validateBaseline([{ ...entry, scopes: [invalid] }])).toThrow(/baseline/i)
-  }
+  expect(() => validateBaseline([entry])).toThrow(/baseline/i)
 })
 
 test('a broad selector cannot baseline a second matching node; partial stale scopes fail', async ({ page }) => {

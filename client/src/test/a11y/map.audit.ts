@@ -127,7 +127,7 @@ test('accessible directed list matches the rendered filtered canvas data', async
   } finally { await context.close() }
 })
 
-test('visible map labels match accessible names at both audit widths', async ({ browser }) => {
+test('all 66 map targets fit without overlap and match their names at both audit widths', async ({ browser }) => {
   for (const width of [320, 1280]) {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
     try {
@@ -135,8 +135,32 @@ test('visible map labels match accessible names at both audit widths', async ({ 
       const page = await context.newPage()
       await page.goto('/#/map')
       await expect(page.locator('.axis-node')).toHaveCount(66)
-      const result = await audit(page, { screen: 'map diagram', viewport: width, theme: 'paper' }, [])
-      expect(result.findings.filter(f => f.rule === 'label-content-name-mismatch')).toEqual([])
+      for (const screen of ['map diagram', 'map similarity']) {
+        if (screen === 'map similarity') {
+          await page.getByRole('checkbox', { name: /Colour and filter/ }).check()
+          await expect(page.getByRole('slider')).toBeVisible()
+        }
+        const buttons = page.locator('button.axis-node')
+        await expect(buttons).toHaveCount(66)
+        const usable = await buttons.evaluateAll(nodes => {
+          const rects = nodes.map(node => node.getBoundingClientRect())
+          return rects.filter((r, i) => r.width >= 24 && r.height >= 24
+            && r.left >= 0 && r.right <= window.innerWidth
+            && rects.every((other, j) => i === j || r.right <= other.left || other.right <= r.left
+              || r.bottom <= other.top || other.bottom <= r.top)).length
+        })
+        expect(usable, `${screen} at ${width}px`).toBe(66)
+        const result = await audit(page, { screen, viewport: width, theme: 'paper' }, [])
+        expect(result.findings.filter(f => ['label-content-name-mismatch', 'target-size'].includes(f.rule))).toEqual([])
+      }
+      // A canvas drag must not suppress the next click on a wrapped button.
+      const canvas = page.locator('canvas')
+      await canvas.hover({ position: { x: 30, y: 30 } })
+      await page.mouse.down()
+      await canvas.hover({ position: { x: 60, y: 30 } })
+      await page.mouse.up()
+      await page.getByRole('button', { name: 'Rev — Explore Revelation' }).click()
+      await expect(page.getByRole('heading', { name: 'Revelation', exact: true })).toBeVisible()
       mock.assertMocked()
     } finally { await context.close() }
   }
