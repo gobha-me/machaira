@@ -35,6 +35,27 @@ describe('shared Scripture references', () => {
     ])
   })
 
+  it('ignores short words, clock times, weekdays and other prose labels', () => {
+    const text = [
+      'At 10:30 we gather', 'By 5:00', 'On 7:30', 'Up 3:1',
+      'Morning 6:30', 'Evening 7:00', 'Noon 12:00', 'Doors 6:30', 'Class 3:15',
+      'Arrival 08:05', 'Departure 23:45', 'Mon 9:00', 'Sundays 10:30', 'Thurs 9:17',
+      'Tuesdays 8:22', 'Odds 3:1', 'Score 2:1', 'Page 3:4'
+    ].join(', ')
+    assert.deepEqual(citationCandidates(text), [])
+  })
+
+  it('preserves Unicode names and references with evidence beyond a clock time', () => {
+    const text = 'Ézéchias 1:1, John 10:30, Book of Morning 6:30, Enoch 3:15–17, Jasher 24:45'
+    assert.deepEqual(citationCandidates(text).map(m => [m.label, m.target?.book, 'reason' in m && m.reason]), [
+      ['Ézéchias 1:1', undefined, 'invalid'],
+      ['John 10:30', 'John', false],
+      ['Book of Morning 6:30', undefined, 'invalid'],
+      ['Enoch 3:15–17', undefined, 'invalid'],
+      ['Jasher 24:45', undefined, 'invalid']
+    ])
+  })
+
   it('recognizes full names, aliases, numbered books, and same-chapter ranges', () => {
     assert.deepEqual(parseDisplayTargets('Genesis 1:1; Gen 1:1–3; 1 Cor 13:4-7'), [
       { book: 'Gen', chapter: 1, verseStart: 1, verseEnd: 1 },

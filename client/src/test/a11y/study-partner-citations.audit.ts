@@ -34,10 +34,10 @@ for (const width of [320, 390]) {
         document.elementFromPoint((left + right) / 2, y)?.closest('a') === node)
       return { left, right, top, bottom, height, hitsLink }
     }))
-    console.log(width, 'citation heights', boxes.map(box => box.height))
     for (const [index, box] of boxes.entries()) {
       await expect(links.nth(index)).toHaveCSS('text-decoration-line', 'underline')
       await expect(links.nth(index)).toHaveCSS('text-decoration-style', 'solid')
+      expect(box.right - box.left).toBeGreaterThanOrEqual(44)
       expect(box.height).toBeGreaterThanOrEqual(44)
       expect(box.hitsLink).toBe(true)
       for (const other of boxes.slice(index + 1)) {

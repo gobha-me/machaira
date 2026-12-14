@@ -255,12 +255,15 @@ export function passageVerseNumbers(content: string): Set<number> {
   return new Set(Array.from(content.matchAll(/^(\d+)\. [^\r\n]*\S/gm), match => Number(match[1])))
 }
 
-// Bare chapter:verse patterns also occur in schedules and document references.
-// An explicit "Book of" still takes precedence over these prose labels.
+// For bare unknown names, treat zero-padded minutes and quarter hours as
+// schedule times. Keep explicit titles, numbered books and verse ranges.
+const clockTime = /\s(?:[01]?\d|2[0-3]):(?:0\d|15|30|45)$/
+const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const proseLabels = new Set([
-  'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+  ...weekdays.flatMap(day => [day, day + 's', day.slice(0, 3)]),
+  'Tues', 'Weds', 'Thur', 'Thurs',
   'Breakfast', 'Lunch', 'Dinner', 'Service', 'Worship', 'Mass', 'Sermon', 'Prayer', 'Vespers',
-  'Ratio', 'Confession', 'Article', 'Verse', 'Chapter', 'Section', 'Figure', 'Table'
+  'Ratio', 'Odds', 'Score', 'Page', 'Confession', 'Article', 'Verse', 'Chapter', 'Section', 'Figure', 'Table'
 ])
 
 // Only scan gaps so multi-word names like Song of Solomon take precedence.
@@ -269,9 +272,9 @@ export function citationCandidates(text: string) {
   const candidates: typeof known = []
   let cursor = 0
   function appendUnknown(end: number) {
-    const unknown = /(?<![\p{L}\p{N}_])(Book\s+of\s+)?(?:[1-4]\s+)?(\p{Lu}\p{Ll}+)\s+\d+:\d+(?:[–-]\d+)?(?![\p{L}\p{N}_])/gu
+    const unknown = /(?<![\p{L}\p{N}_])((?:Book\s+of\s+)?(?:[1-4]\s+)?)(\p{Lu}\p{Ll}{2,})\s+\d+:\d+(?:[–-]\d+)?(?![\p{L}\p{N}_])/gu
     for (const match of text.slice(cursor, end).matchAll(unknown)) {
-      if (!match[1] && proseLabels.has(match[2])) continue
+      if (!match[1] && (proseLabels.has(match[2]) || clockTime.test(match[0]))) continue
       const start = cursor + match.index
       candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
     }
