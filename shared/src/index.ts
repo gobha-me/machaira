@@ -186,7 +186,19 @@ const DISPLAY_REFERENCE = new RegExp(
 
 /** Find explicit display references while retaining their exact source spans for rendering. */
 export function findDisplayReferences(value: string): ScriptureReferenceMatch[] {
-  const results: ScriptureReferenceMatch[] = []
+  return findDisplayReferenceCandidates(value).filter(
+    (match): match is ScriptureReferenceMatch => match.target !== null
+  )
+}
+
+type DisplayCandidate = ScriptureReferenceMatch | (Omit<ScriptureReferenceMatch, 'target'> & {
+  target: null
+  reason: 'invalid' | 'cross-chapter'
+})
+
+/** Retain unsupported ranges separately from malformed references for display. */
+export function findDisplayReferenceCandidates(value: string) {
+  const results: DisplayCandidate[] = []
   DISPLAY_REFERENCE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = DISPLAY_REFERENCE.exec(value)) !== null) {
@@ -195,11 +207,17 @@ export function findDisplayReferences(value: string): ScriptureReferenceMatch[] 
     if ((start > 0 && WORD_CHARACTER.test(value[start - 1])) || WORD_CHARACTER.test(value[end] ?? '')) {
       continue
     }
-    // A range ending in chapter:verse cannot be represented by a single-chapter target. The match
-    // already spans the endpoint, so scanning resumes after it rather than inside it.
-    if (match[5] !== undefined) continue
-    const parsed = target(match[1], match[2], match[3], match[4])
-    if (parsed) results.push({ start, end, label: match[0], target: parsed })
+    const span = { start, end, label: match[0] }
+    if (match[5] !== undefined && Number(match[4]) !== Number(match[2])) {
+      const first = target(match[1], match[2], match[3])
+      const last = target(match[1], match[4], match[5])
+      const ascending = first && last && first.chapter < last.chapter
+      results.push({ ...span, target: null, reason: ascending ? 'cross-chapter' : 'invalid' })
+      continue
+    }
+    // An explicit endpoint may repeat the starting chapter (John 3:1–3:4).
+    const parsed = target(match[1], match[2], match[3], match[5] ?? match[4])
+    results.push(parsed ? { ...span, target: parsed } : { ...span, target: null, reason: 'invalid' })
   }
   return results
 }

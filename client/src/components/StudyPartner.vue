@@ -10,6 +10,7 @@ import type { ChatMessage } from '../services/api'
 import MarkdownContent from './MarkdownContent.vue'
 import VoiceInputButton from './VoiceInputButton.vue'
 import { useReducedMotion } from '../composables/useReducedMotion'
+import { useCitationVerification } from '../composables/useCitationVerification'
 
 const props = defineProps<{
   passage: { reference: string; module: string; content: string }
@@ -37,6 +38,7 @@ const copyFeedback = ref<Record<string, { kind: 'success' | 'error'; text: strin
 const referenceErrors = ref<Record<string, string>>({})
 
 const messages = computed(() => chats.current?.messages ?? [])
+const verifyReference = useCitationVerification(messages)
 let pinnedToBottom = true
 let bodyResizeObserver: ResizeObserver | undefined
 
@@ -401,6 +403,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
                 v-if="message.content"
                 :source="message.content"
                 scripture-links
+                :verify-reference="verifyReference"
                 @open-scripture="openScripture(message.id, $event)"
               />
               <span

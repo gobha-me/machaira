@@ -56,6 +56,44 @@ const answer = 42
     expect(html).toContain('&lt;script&gt;')
   })
 
+  it.each(['Service 10:30', 'Ratio 3:1', 'Westminster Confession 1:6', 'Article 2:4'])(
+    'preserves ordinary prose and provider links for %s',
+    label => {
+      const source = `${label} and [${label}](https://example.org/page)`
+      const html = renderMarkdown(source, { scriptureLinks: true, verifyReference: () => false })
+      expect(html).toEqual(renderMarkdown(source))
+      expect(html).toContain('href="https://example.org/page"')
+    }
+  )
+
+  it.each(['John 3:16', 'Read John 3:16 for context'])(
+    'replaces the provider link with a reader link only around the citation in "%s"',
+    label => {
+      const html = renderMarkdown(`[${label}](https://example.org/page)`, {
+        scriptureLinks: true, verifyReference: () => true
+      })
+      const link = '<a href="#" class="scripture-reference" data-scripture-book="John" data-scripture-chapter="3" data-scripture-verse-start="16" data-scripture-verse-end="16">John 3:16</a>'
+      expect(html).toBe(`<p>${label.replace('John 3:16', link)}</p>\n`)
+    }
+  )
+
+  it.each([
+    [null, 'John 3:16'],
+    [false, 'John 3:16 (unverified)']
+  ] as const)('removes the provider URL when verification returns %s', (result, expected) => {
+    const html = renderMarkdown('[John 3:16](https://example.org/page)', {
+      scriptureLinks: true, verifyReference: () => result
+    })
+    expect(html).toBe(`<p>${expected}</p>\n`)
+  })
+
+  it('flags invented books and malformed references while leaving cross-chapter ranges plain', () => {
+    const html = renderMarkdown('Book of Imaginary 1:2, Romans 8:38–9:1, [John 3:1–4:2](https://example.org), John 0:1.', {
+      scriptureLinks: true, verifyReference: () => true
+    })
+    expect(html).toBe('<p>Book of Imaginary 1:2 (unverified), Romans 8:38–9:1, John 3:1–4:2, John 0:1 (unverified).</p>\n')
+  })
+
   it('opens external web links safely while preserving local and mail links', () => {
     const html = renderMarkdown(`[web](https://example.com/path)
 [protocol relative](//example.com/path)
