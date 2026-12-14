@@ -80,6 +80,10 @@ Other ways to run it:
 
 - **Container image:** `ghcr.io/gobha-me/machaira:<version>` for `linux/amd64` and `linux/arm64`.
 - **Helm chart:** `deploy/helm/machaira`, one replica.
+
+  > [!WARNING]
+  > Do not run a plain `helm upgrade` on machaira until the chart codifies the live probes and digest pin ([issue #499](https://github.com/gobha-me/machaira/issues/499)).
+
 - **From source:** `npm install` then `npm run dev` (Node.js 20+, with a `MACHAIRA_SECRET_KEY` set).
 
 Details for all of these are in [Self-Hosting](https://github.com/gobha-me/machaira/wiki/Self-Hosting).

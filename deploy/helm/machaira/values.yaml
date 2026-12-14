@@ -74,6 +74,9 @@ inference:
   stt:
     mode: disabled # disabled | bundled | external
     engine: speaches
+    livenessProbe:
+      timeoutSeconds: 10
+      failureThreshold: 6
     model: Systran/faster-whisper-small
     external:
       baseUrl: ""
@@ -101,6 +104,9 @@ inference:
   tts:
     mode: disabled # disabled | bundled | external
     engine: kokoro
+    livenessProbe:
+      timeoutSeconds: 10
+      failureThreshold: 6
     model: kokoro
     voice: af_heart
     external:
