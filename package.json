@@ -18,6 +18,7 @@
     "postinstall": "patch-package && npm rebuild node-sword-interface",
     "prelint": "npm -w shared run build",
     "lint": "eslint client server shared eslint.config.js scripts/eslint-*.cjs scripts/test-lint.mjs --max-warnings 0",
+    "test": "npm -w shared run build && npm -w shared test && npm -w server test && npm -w client test",
     "test:lint": "node --test scripts/test-lint.mjs"
   },
   "devDependencies": {

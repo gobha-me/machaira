@@ -18,6 +18,7 @@ npm run dev:server   # Fastify API on http://127.0.0.1:5274
 npm run dev:client   # Vite dev server on http://localhost:5273 (proxies /api -> :5274)
 npm run build        # server (tsc) then client (vue-tsc -b && vite build)
 npm run lint         # ESLint, including type-aware promise checks; zero warnings
+npm test             # builds shared, then runs shared, server, and client tests
 npm run test:lint    # adversarial checks for lint coverage and suppression policy
 docker build .       # production image: native addon + server + compiled client
 ```
