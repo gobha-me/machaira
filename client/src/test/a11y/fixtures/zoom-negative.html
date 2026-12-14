@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<title>Zoom fixture</title>
+<style>
+  @media (max-width: 640px) and (max-height: 450px) and (min-resolution: 2dppx) {
+    #lost { height: 5px; overflow: hidden }
+    #stop:focus { outline: none }
+    #contrast { color: #eee; background: white }
+  }
+</style>
+<main>
+  <h1>Zoom fixture</h1>
+  <button id="stop">Continue</button>
+  <p id="lost">Clipped at double zoom</p>
+  <p id="contrast">Low contrast at double zoom</p>
+</main>
+</html>

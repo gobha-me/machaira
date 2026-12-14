@@ -34,8 +34,10 @@ function validScopes(entry: BaselineEntry, id: number, screens: readonly string[
   const themes = id < 319 || id === 442 ? ['paper', 'ink', 'cream', 'softBlue'] : ['ink']
   const viewports = id === 319 ? [320] : id === 323 ? [1280] : [320, 1280]
   for (const scope of entry.scopes) {
-    if (!scope || !screens.includes(scope.screen) || !themes.includes(scope.theme)
-      || !viewports.includes(scope.viewport) || 'readerFont' in scope
+    if (!scope) return false
+    const zoomAxis = id === 442 && scope.theme === 'paper' && scope.screen === 'map similarity' && scope.viewport === 640
+    if (!screens.includes(scope.screen) || !themes.includes(scope.theme)
+      || (!zoomAxis && !viewports.includes(scope.viewport)) || 'readerFont' in scope
       || !Number.isInteger(scope.maxNodes) || scope.maxNodes <= 0
       || scope.maxNodes > (typeof ceiling === 'number' ? ceiling : ceiling[scope.screen]!)
       || seen.has(scopeKey(scope))) return false

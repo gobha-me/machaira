@@ -143,6 +143,7 @@ function entryLabel(entry: GeneralBookEntry): string {
     <div
       ref="textEl"
       class="body"
+      tabindex="0"
     >
       <div class="page">
         <div

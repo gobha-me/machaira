@@ -253,3 +253,57 @@ export async function auditSpacing(page: Page): Promise<ManualFinding[]> {
   try { return await state.evaluate(s => s.spacing()) }
   finally { await state.dispose() }
 }
+
+// Desktop browser zoom halves the CSS layout viewport on both axes while
+// retaining 1280 x 900 physical pixels. DPR alone wouldn't exercise reflow.
+export const desktopZoom = { viewport: { width: 640, height: 450 }, deviceScaleFactor: 2 }
+
+export async function auditMotion(page: Page): Promise<ManualFinding[]> {
+  return page.evaluate(() => {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) throw new Error('Reduced motion is required')
+    const briefFadeMs = 200
+    const findings: ManualFinding[] = []
+    const times = (list: string) => list.split(',').map(t => parseFloat(t) * (t.endsWith('ms') ? 1 : 1000))
+    const metadata = ['offset', 'computedOffset', 'easing', 'composite']
+    // Retain completed CSS animations for keyframe inspection even if the
+    // screen took longer to become ready than the animation lasted.
+    const style = document.createElement('style')
+    style.textContent = '*, *::before, *::after { animation-fill-mode: both !important }'
+    document.head.append(style)
+    try {
+      for (const animation of document.getAnimations()) {
+        const effect = animation.effect
+        if (!(effect instanceof KeyframeEffect) || !effect.target || animation instanceof CSSTransition) continue
+        const timing = effect.getComputedTiming()
+        if (!timing.activeDuration) continue
+        const properties = effect.getKeyframes().flatMap(frame => Object.keys(frame).filter(key => !metadata.includes(key)))
+        if (Number(timing.activeDuration) + Math.max(0, timing.delay ?? 0) > briefFadeMs ||
+            timing.iterations !== 1 || properties.some(key => key !== 'opacity')) {
+          const el = effect.target
+          const name = el.id ? '#' + CSS.escape(el.id) : el.localName
+          findings.push({ rule: 'animation', node: name + (effect.pseudoElement ?? '') })
+        }
+      }
+      for (const el of document.querySelectorAll('*')) {
+        const name = el.id ? '#' + CSS.escape(el.id) : el.localName
+        for (const pseudo of ['', '::before', '::after']) {
+          const css = getComputedStyle(el, pseudo)
+          if (pseudo && ['none', 'normal'].includes(css.content)) continue
+          if (css.transitionDuration === '0s') continue
+          // Inactive transitions don't appear in getAnimations(). CSS
+          // repeats shorter duration and delay lists to match properties.
+          const durations = times(css.transitionDuration)
+          const delays = times(css.transitionDelay)
+          if (css.transitionProperty.split(',').some((property, i) => {
+            const duration = durations[i % durations.length]!
+            return property.trim() !== 'none' && duration > 0 &&
+              (property.trim() !== 'opacity' || duration + Math.max(0, delays[i % delays.length]!) > briefFadeMs)
+          })) findings.push({ rule: 'transition', node: name + pseudo })
+        }
+      }
+      return findings
+    } finally {
+      style.remove()
+    }
+  })
+}

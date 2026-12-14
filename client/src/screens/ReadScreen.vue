@@ -2760,7 +2760,13 @@ h1 {
   }
 }
 
-@media (min-width: 600px) and (max-width: 768px) {
+@media (min-width: 480px) and (max-width: 699.98px) {
+  .trans-pick {
+    max-width: 45vw;
+  }
+}
+
+@media (min-width: 700px) and (max-width: 768px) {
   .topbar {
     min-height: 58px;
     grid-template-columns: minmax(110px, auto) minmax(0, max-content) minmax(0, 1fr) auto 44px auto auto;

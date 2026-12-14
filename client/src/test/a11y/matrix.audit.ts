@@ -4,7 +4,7 @@ import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
 import { renderReportOnly } from './reportOnly'
-import { auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
+import { auditFocus, auditMotion, auditSpacing, desktopZoom, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
 import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
@@ -173,7 +173,9 @@ test('Map axis baseline is pinned to the two real diagram states and 66-node cei
   }
   validateBaseline([entry])
   const scope = entry.scopes[0]!
-  for (const invalid of [{ ...scope, maxNodes: 67 }, { ...scope, screen: 'map list' }, { ...scope, readerFont: 'lexend' }]) {
+  const zoom = { ...scope, screen: 'map similarity', viewport: 640 }
+  validateBaseline([{ ...entry, scopes: [zoom] }])
+  for (const invalid of [{ ...zoom, theme: 'ink' }, { ...zoom, screen: 'map diagram' }, { ...scope, maxNodes: 67 }, { ...scope, screen: 'map list' }, { ...scope, readerFont: 'lexend' }]) {
     expect(() => validateBaseline([{ ...entry, scopes: [invalid] }])).toThrow(/baseline/i)
   }
 })
@@ -253,6 +255,23 @@ test('AAA-only contrast fixture remains green and is visible in the roll-up', as
   await info.attach('AAA-only synthetic fixture report', { body: report, contentType: 'text/markdown' })
 })
 
+// Reuse the reduced-motion contexts. Add just one default-font desktop
+// zoom pass, keeping the extra axe and manual work bounded to 26 screens.
+const variants = [
+  ...readerFonts.flatMap(readerFont => themes.flatMap(theme => widths.map(viewport => ({
+    readerFont, theme, viewport, height: 900, deviceScaleFactor: 1
+  })))),
+  { readerFont: undefined, theme: 'paper', viewport: desktopZoom.viewport.width,
+    height: desktopZoom.viewport.height, deviceScaleFactor: desktopZoom.deviceScaleFactor }
+] as const
+
+test('zoom adds one complete default-font pass without multiplying the matrix', () => {
+  expect(variants.filter(v => v.deviceScaleFactor === 2)).toEqual([
+    { theme: 'paper', readerFont: undefined, viewport: 640, height: 450, deviceScaleFactor: 2 }
+  ])
+  expect(variants).toHaveLength(readerFonts.length * themes.length * widths.length + 1)
+})
+
 test('screen matrix: new violations and stale baseline entries fail', async ({ browser }, info) => {
   test.setTimeout(20 * 60_000)
   const observations: Observation[] = []
@@ -260,9 +279,10 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   const errors: string[] = []
   const blocked = new Set<string>()
   mkdirSync('a11y-report', { recursive: true })
-  const expectedScopes = readerFonts.flatMap(readerFont => themes.flatMap(theme => widths.flatMap(viewport =>
-    screens.filter(screen => !readerFont || !mapScreens.includes(screen)).map(screen => scopeKey({ screen, theme, viewport, readerFont }))))).sort()
-  const manualScopes = themes.flatMap(theme => widths.flatMap(viewport => screens.map(screen => scopeKey({ screen, theme, viewport })))).sort()
+  const expectedScopes = variants.flatMap(({ readerFont, theme, viewport }) =>
+    screens.filter(screen => !readerFont || !mapScreens.includes(screen)).map(screen => scopeKey({ screen, theme, viewport, readerFont }))).sort()
+  const manualScopes = variants.filter(v => !v.readerFont).flatMap(({ theme, viewport }) =>
+    screens.map(screen => scopeKey({ screen, theme, viewport }))).sort()
   const summary = () => {
     const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
     return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
@@ -274,9 +294,9 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   }
   writeReports()
   try {
-    for (const readerFont of readerFonts) for (const theme of themes) for (const viewport of widths) {
-      await test.step(`${readerFont ?? 'default'} / ${theme} / ${viewport}px`, async () => {
-        const context = await browser.newContext({ viewport: { width: viewport, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' })
+    for (const { readerFont, theme, viewport, height, deviceScaleFactor } of variants) {
+      await test.step(`${readerFont ?? 'default'} / ${theme} / ${viewport}px @ ${deviceScaleFactor}x`, async () => {
+        const context = await browser.newContext({ viewport: { width: viewport, height }, deviceScaleFactor, serviceWorkers: 'block', reducedMotion: 'reduce', locale: 'en-US', timezoneId: 'UTC' })
         const mock = await mockApp(context, theme, true, { readerFont, startAnonymous: true })
         const page = await context.newPage()
         page.setDefaultTimeout(8_000)
@@ -293,12 +313,11 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
               .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
             `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
             observations.push(await audit(page, { screen, theme, viewport, readerFont }, readerFont ? [] : baseline))
-            // #312 first slice is the theme/viewport matrix at the default
-            // font; the original axe checks still cover every font variant.
             if (!readerFont) {
+              const motion = await auditMotion(page)
               const spacing = await auditSpacing(page)
               const focus = await auditFocus(page)
-              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...spacing, ...focus] })
+              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...motion, ...spacing, ...focus] })
             }
             writeReports()
             mock.assertMocked()
@@ -459,7 +478,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
   const manual = manualFailures(manualScopes, manualObservations, manualBaseline)
   expect.soft(manualObservations.map(o => o.scope).sort(), 'Manual audit scope coverage').toEqual(manualScopes)
-  expect.soft(manual.newFailures, 'New focus and text-spacing violations').toEqual([])
+  expect.soft(manual.newFailures, 'New motion, focus and text-spacing violations').toEqual([])
   if (manual.stale !== null) expect.soft(manual.stale, 'Resolved manual baseline findings must be removed').toEqual([])
   expect.soft(actualScopes, coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])

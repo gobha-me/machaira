@@ -100,6 +100,12 @@
         "theme": "softBlue",
         "viewport": 1280,
         "maxNodes": 66
+      },
+      {
+        "screen": "map similarity",
+        "theme": "paper",
+        "viewport": 640,
+        "maxNodes": 66
       }
     ]
   }

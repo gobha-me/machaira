@@ -1,0 +1,20 @@
+<!doctype html>
+<style>
+  @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+  @keyframes slide { to { transform: translateX(10px) } }
+  #slow { animation: fade 201ms }
+  #move { animation: slide 100ms }
+  #loop { animation: fade 100ms infinite }
+  #loop::after { content: "Moving"; animation: slide 1s }
+  #brief { animation: fade 200ms }
+  #mixed { transition: opacity 100ms, transform 0.1s }
+  #delayed::before { content: "Wait"; transition: opacity 150ms 100ms }
+  #allowed { transition: opacity 0.2s }
+</style>
+<p id="slow">Slow fade</p>
+<p id="move">Movement</p>
+<p id="loop">Repeated fade</p>
+<p id="brief">Brief fade</p>
+<p id="mixed">Multiple properties</p>
+<p id="delayed">Delayed fade</p>
+<p id="allowed">Allowed fade</p>
