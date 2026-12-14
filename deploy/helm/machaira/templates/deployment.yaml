@@ -1,4 +1,5 @@
 {{- $embeddingsBundled := eq .Values.inference.embeddings.mode "bundled" -}}
+{{- /* Reused 0.19.4 values lack the speech livenessProbe maps. Keep dig fallbacks in sync with values.yaml. */ -}}
 {{- $ttsLegacy := .Values.tts.sidecar.enabled -}}
 {{- $sttLegacy := .Values.stt.sidecar.enabled -}}
 {{- if and $ttsLegacy (eq .Values.inference.tts.mode "external") -}}
@@ -261,8 +262,8 @@ spec:
               path: /health
               port: tts
             periodSeconds: 30
-            timeoutSeconds: {{ .Values.inference.tts.livenessProbe.timeoutSeconds }}
-            failureThreshold: {{ .Values.inference.tts.livenessProbe.failureThreshold }}
+            timeoutSeconds: {{ dig "livenessProbe" "timeoutSeconds" 10 .Values.inference.tts }}
+            failureThreshold: {{ dig "livenessProbe" "failureThreshold" 6 .Values.inference.tts }}
           resources:
             {{- toYaml $ttsResources | nindent 12 }}
           volumeMounts:
@@ -322,8 +323,8 @@ spec:
               path: /health
               port: stt
             periodSeconds: 30
-            timeoutSeconds: {{ .Values.inference.stt.livenessProbe.timeoutSeconds }}
-            failureThreshold: {{ .Values.inference.stt.livenessProbe.failureThreshold }}
+            timeoutSeconds: {{ dig "livenessProbe" "timeoutSeconds" 10 .Values.inference.stt }}
+            failureThreshold: {{ dig "livenessProbe" "failureThreshold" 6 .Values.inference.stt }}
           resources:
             {{- toYaml $sttResources | nindent 12 }}
           volumeMounts:

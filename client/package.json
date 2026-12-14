@@ -1,6 +1,6 @@
 {
   "name": "@machaira/client",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "private": true,
   "license": "GPL-2.0-or-later",
   "type": "module",
@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@lucide/vue": "1.88.0",
-    "@machaira/scripture": "0.23.0",
+    "@machaira/scripture": "0.24.0",
     "idb": "^8.0.4",
     "markdown-it": "^15.0.3",
     "pinia": "^2.2.6",

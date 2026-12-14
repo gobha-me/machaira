@@ -1,8 +1,10 @@
 # Machaira Deployment comparison for #499
 
 This local render uses Helm 4.3.1, the pinned image, bundled speech providers
-and chart defaults for everything else. Compared with the same render on the
-base branch, only the Machaira image gains a digest.
+and chart defaults for everything else. The updated template produces the same
+Deployment below with the v0.19.4 chart defaults, which lack both speech
+liveness probe maps. In that case each probe falls back to a failure threshold
+of 6 and a timeout of 10 seconds.
 
 ```sh
 helm template machaira deploy/helm/machaira \
