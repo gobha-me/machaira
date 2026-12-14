@@ -87,4 +87,17 @@ describe('TranslationVisibilityService', () => {
       .run(alice.id, '{', bob.id, JSON.stringify({ compareModuleNames: ['WEB'] }))
     assert.equal(service.describe([web], admin)[0].references?.memberPins, 1)
   })
+
+  it('retains only explicit pins when every account hides a translation', () => {
+    for (const user of [alice, bob, admin]) service.setVisible(user.id, web.name, false)
+    const save = db.prepare('INSERT INTO user_preferences (user_id, preferences_json, updated_at) VALUES (?, ?, 1)')
+    save.run(alice.id, JSON.stringify({ defaultModuleName: 'WEB', compareModuleNames: ['WEB'] }))
+    save.run(bob.id, JSON.stringify({ defaultModuleName: 'WEB', compareModuleNames: null }))
+    service.setPinned(web.name, true)
+
+    assert.deepEqual(service.describe([web], alice), [{ ...web, visible: false }])
+    assert.deepEqual(service.describe([web], admin), [
+      { ...web, visible: false, references: { visibleAccounts: 0, memberPins: 2, adminPinned: true, total: 3 } }
+    ])
+  })
 })
