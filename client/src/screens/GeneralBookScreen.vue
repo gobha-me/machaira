@@ -278,9 +278,9 @@ function entryLabel(entry: GeneralBookEntry): string {
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .page { max-width: 660px; margin: 0 auto; padding: 48px 32px 80px; box-sizing: border-box; }
-.eyebrow { margin: 0 0 10px; color: var(--muted); font-size: 11px; letter-spacing: 0.2em; text-transform: uppercase; overflow-wrap: anywhere; }
+.eyebrow { margin: 0 0 10px; color: var(--muted); font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
 h1 { margin: 0 0 6px; font-size: 34px; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; }
-.key { margin: 0 0 22px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.key { margin: 0 0 22px; color: var(--muted); font-size: 1rem; overflow-wrap: anywhere; }
 .text { margin-top: 22px; font-size: calc(var(--reader-font-base, 20px) * var(--vs, 1)); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
 .empty-entry, .status { color: var(--muted); font-size: 14px; line-height: 1.6; }
 .error { color: var(--accent); }

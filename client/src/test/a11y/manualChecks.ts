@@ -36,7 +36,7 @@ export function manualFailures(expected: string[], observations: ManualObservati
 
 // This function runs entirely in the browser. Use structural selectors instead
 // of text so changing labels does not accidentally waive a different control.
-function browserChecks() {
+function browserChecks(check: 'focus' | 'spacing' | 'bodyText') {
   function nodePath(element: Element): string {
     if (element.id) return '#' + CSS.escape(element.id)
     const parent = element.parentElement
@@ -89,11 +89,11 @@ function browserChecks() {
       centerY >= top && centerY < bottom ? centerY : (top + bottom) / 2)
     return !!hit && (hit === el || el.contains(hit))
   }
-  const focusables = Array.from(document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]'))
+  const focusables = check !== 'focus' ? [] : Array.from(document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]'))
     .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && visible(el))
   const original = document.activeElement as HTMLElement | null
   const initial = new Map(focusables.filter(el => el !== original).map(el => [el, indicator(el)]))
-  const scroll = [{ el: document.scrollingElement, x: scrollX, y: scrollY }, ...Array.from(document.querySelectorAll<HTMLElement>('*'))
+  const scroll = check !== 'focus' ? [] : [{ el: document.scrollingElement, x: scrollX, y: scrollY }, ...Array.from(document.querySelectorAll<HTMLElement>('*'))
     .filter(el => el.scrollTop || el.scrollLeft || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth)
     .map(el => ({ el, x: el.scrollLeft, y: el.scrollTop }))]
   const visited = new Set<Element>()
@@ -139,6 +139,29 @@ function browserChecks() {
     else (document.activeElement as HTMLElement | null)?.blur()
     for (const { el, x, y } of scroll) el?.scrollTo(x, y)
     return findings
+  }
+
+  function bodyText() {
+    const found: ManualFinding[] = []
+    // Include reading, search and note prose outside paragraphs. Short
+    // labels marked up as paragraphs still have to meet the same limits.
+    const selectors = [
+      'body', 'p', '[role="paragraph"]', '.verses', '.verse', '[data-selection-text]',
+      'article.entry > .text', '.text.serif', '.context.serif', '.rtext',
+      '.rtext-note', '.preview.serif', '.body-input', '.xref-text', '.cp-verse', '.cc-text'
+    ]
+    for (const el of document.querySelectorAll(selectors.join(','))) {
+      if (!visible(el) || el.closest('.sr-only, .visually-hidden')) continue
+      const style = getComputedStyle(el)
+      const size = parseFloat(style.fontSize)
+      const node = nodePath(el)
+      if (size < 16) found.push({ rule: 'font-size', node })
+      // "normal" has no guaranteed minimum and parses to NaN.
+      if (!(parseFloat(style.lineHeight) >= 1.5 * size)) found.push({ rule: 'line-height', node })
+      if (style.textAlign === 'justify') found.push({ rule: 'text-align', node })
+      if (style.textTransform.includes('uppercase')) found.push({ rule: 'text-transform', node })
+    }
+    return found
   }
 
   function spacing() {
@@ -230,11 +253,11 @@ function browserChecks() {
       style.remove()
     }
   }
-  return { step, finish, spacing, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
+  return { step, finish, bodyText, spacing, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
 }
 
 export async function auditFocus(page: Page): Promise<ManualFinding[]> {
-  const state = await page.evaluateHandle(browserChecks)
+  const state = await page.evaluateHandle(browserChecks, 'focus' as const)
   try {
     const limit = await state.evaluate(s => s.limit)
     if (!limit) return []
@@ -249,7 +272,13 @@ export async function auditFocus(page: Page): Promise<ManualFinding[]> {
 }
 
 export async function auditSpacing(page: Page): Promise<ManualFinding[]> {
-  const state = await page.evaluateHandle(browserChecks)
+  const state = await page.evaluateHandle(browserChecks, 'spacing' as const)
   try { return await state.evaluate(s => s.spacing()) }
+  finally { await state.dispose() }
+}
+
+export async function auditBodyText(page: Page): Promise<ManualFinding[]> {
+  const state = await page.evaluateHandle(browserChecks, 'bodyText' as const)
+  try { return await state.evaluate(s => s.bodyText()) }
   finally { await state.dispose() }
 }
