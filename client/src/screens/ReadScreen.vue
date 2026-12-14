@@ -62,6 +62,15 @@ const versesStyle = computed(() => ({
 
 const transOpen = ref(false)
 const bookOpen = ref(false)
+const bookPicker = ref<HTMLElement | null>(null)
+const translationPicker = ref<HTMLElement | null>(null)
+
+function onPickerFocus(event: FocusEvent) {
+  if (!(event.target instanceof Node)) return
+  if (!bookPicker.value?.contains(event.target)) bookOpen.value = false
+  if (!translationPicker.value?.contains(event.target)) transOpen.value = false
+}
+
 const textSizeOpen = ref(false)
 const textSizeControl = ref<HTMLElement | null>(null)
 const textSizeButton = ref<HTMLButtonElement | null>(null)
@@ -99,10 +108,12 @@ function onTextSizeEscape(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  document.addEventListener('focusin', onPickerFocus)
   document.addEventListener('click', onTextSizeOutside, true)
   document.addEventListener('keydown', onTextSizeEscape, true)
 })
 onBeforeUnmount(() => {
+  document.removeEventListener('focusin', onPickerFocus)
   document.removeEventListener('click', onTextSizeOutside, true)
   document.removeEventListener('keydown', onTextSizeEscape, true)
 })
@@ -375,6 +386,8 @@ async function closeTools() {
 }
 
 function onReadEscape() {
+  if (bookOpen.value) bookPicker.value?.querySelector('button')?.focus()
+  if (transOpen.value) translationPicker.value?.querySelector('button')?.focus()
   bookOpen.value = false
   transOpen.value = false
   toolsOpen.value = false
@@ -779,12 +792,37 @@ function onPageKey(event: KeyboardEvent) {
   void turnPage(direction)
 }
 
-function onBodyPageKey(event: KeyboardEvent) {
-  if (event.target === document.body) onPageKey(event)
+// The floating actions sit above the phone drawer. Wrap at the edges only
+// so the browser handles ordinary Tab stops and scrolling within the panel.
+function wrapPanelTab(event: KeyboardEvent, panel: Element) {
+  const stops = Array.from(panel.querySelectorAll<HTMLElement>(
+    'button, a[href], input, select, textarea, [tabindex]'
+  )).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') &&
+    el.getClientRects().length && getComputedStyle(el).visibility === 'visible')
+  const first = stops[0]
+  const last = stops.at(-1)
+  if (!first || !last) return
+  if (panel.contains(document.activeElement) && document.activeElement !== (event.shiftKey ? first : last)) return
+  event.preventDefault()
+  const target = event.shiftKey ? last : first
+  target.focus()
 }
 
-onMounted(() => document.addEventListener('keydown', onBodyPageKey))
-onBeforeUnmount(() => document.removeEventListener('keydown', onBodyPageKey))
+function onReaderKey(event: KeyboardEvent) {
+  if (event.target === document.body) onPageKey(event)
+  if (event.defaultPrevented || (event.key !== 'Tab' && event.key !== 'Escape')) return
+  const drawer = toolsOpen.value && window.matchMedia('(max-width: 768px)').matches
+  // Escape from the teleported toolbar restores the verse via usePassageMenu.
+  if (event.key === 'Escape') {
+    if (menuOpen.value && drawer) toolsOpen.value = false
+    return
+  }
+  const panel = menuOpen.value ? document.querySelector('.passage-actions') : drawer ? toolsEl.value : null
+  if (panel) wrapPanelTab(event, panel)
+}
+
+onMounted(() => document.addEventListener('keydown', onReaderKey))
+onBeforeUnmount(() => document.removeEventListener('keydown', onReaderKey))
 
 function menuWordStudy() {
   openWordStudy()
@@ -844,7 +882,10 @@ function menuNote() {
   >
     <!-- top bar -->
     <div class="topbar">
-      <div class="pick">
+      <div
+        ref="bookPicker"
+        class="pick"
+      >
         <button
           class="chip hover-line"
           :title="scheduledLabel ?? `${reader.bookName} ${reader.chapter}`"
@@ -897,7 +938,10 @@ function menuNote() {
         </div>
       </div>
 
-      <div class="pick trans-pick">
+      <div
+        ref="translationPicker"
+        class="pick trans-pick"
+      >
         <button
           class="chip chip-accent hover-line"
           :title="activeTranslationLabel"
