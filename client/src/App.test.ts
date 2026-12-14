@@ -16,6 +16,7 @@ import * as db from './services/db'
 import { useAuth } from './stores/auth'
 import { useNotes } from './stores/notes'
 import { useSettings } from './stores/settings'
+import { useTtsProvider } from './stores/ttsProvider'
 import { pathologicalModule } from './test/fixtures/moduleInfo'
 import { createAppRouter } from './router'
 import { createMemoryHistory, createWebHashHistory, type Router, type RouterHistory } from 'vue-router'
@@ -405,6 +406,12 @@ describe('first sign-in', () => {
       speak: (utterance: Utterance) => utterances.push(utterance)
     })
     const app = await startApp('/settings')
+    const speech = vi.spyOn(api, 'ttsSpeech')
+    vi.mocked(api.ttsConfig).mockResolvedValue({
+      order: ['local', 'browser'], remoteAudioCacheSize: 4, cloud: null,
+      local: { provider: 'openai-compatible', baseUrl: 'http://tts.example/v1', model: 'kokoro', voice: 'af_heart', hasApiKey: false }
+    })
+    await useTtsProvider().load()
     document.body.append(app.element)
     await clickButton(app, 'Next')
     expectStep(app, 2)
@@ -431,6 +438,7 @@ describe('first sign-in', () => {
     expectStep(app, 2)
     await clickButton(app, 'Hear this verse')
     expect(utterances[1]?.text).toBe(verse)
+    expect(speech).not.toHaveBeenCalled()
     expect(utterances[1]?.voice).toEqual(selectedVoice)
     expect(getByRole(app.element as HTMLElement, 'button', { name: 'OpenDyslexic' }).getAttribute('aria-pressed')).toBe('true')
     expect(savePreferences).not.toHaveBeenCalled()

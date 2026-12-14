@@ -705,6 +705,80 @@ function stubVoiceAudio() {
   return { audio, Audio, createUrl, revokeUrl }
 }
 
+describe('saved read-aloud order for the Settings font comparison', () => {
+  const verse = 'Your word is a lamp to my feet, and a light for my path.'
+  const speak = vi.fn()
+  let wrapper: VueWrapper | undefined
+
+  beforeEach(() => {
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    vi.stubGlobal('SpeechSynthesisUtterance', class {
+      constructor(readonly text: string) {}
+    })
+    speak.mockReset()
+    vi.stubGlobal('speechSynthesis', { paused: false, cancel: vi.fn(), getVoices: () => [], speak })
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  async function hearVerse(config: TtsConfig) {
+    const pinia = createPinia()
+    vi.spyOn(api, 'ttsConfig').mockResolvedValue(config)
+    await useTtsProvider(pinia).load()
+    wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    await wrapper.get('.hear-verse').trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
+  it.each(['local', 'cloud'] as const)('plays the saved %s voice before device speech', async (tier) => {
+    const { audio } = stubVoiceAudio()
+    const speech = vi.spyOn(api, 'ttsSpeech').mockResolvedValue(new Blob(['audio'], { type: 'audio/mpeg' }))
+    await hearVerse({
+      ...savedLocalVoice, order: [tier, 'browser'],
+      cloud: tier === 'cloud' ? {
+        provider: 'venice', baseUrl: 'https://tts.example/v1', model: 'tts-kokoro', voice: 'af_sky', hasApiKey: true
+      } : null
+    })
+    expect(speech).toHaveBeenCalledExactlyOnceWith(tier, verse, expect.any(AbortSignal))
+    expect(audio.src).toBe('blob:voice-test')
+    expect(audio.play).toHaveBeenCalledTimes(2) // Unlock, then play the verse.
+    expect(speak).not.toHaveBeenCalled()
+  })
+
+  it('falls back to device speech when the only saved provider fails', async () => {
+    stubVoiceAudio()
+    const speech = vi.spyOn(api, 'ttsSpeech').mockRejectedValue(new Error('offline'))
+    await hearVerse(savedLocalVoice)
+    expect(speech).toHaveBeenCalledExactlyOnceWith('local', verse, expect.any(AbortSignal))
+    expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: verse }))
+  })
+
+  it('uses device speech without contacting a provider when none is configured', async () => {
+    stubVoiceAudio()
+    const speech = vi.spyOn(api, 'ttsSpeech')
+    await hearVerse({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 })
+    expect(speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: verse }))
+    expect(speech).not.toHaveBeenCalled()
+  })
+
+  it('keeps font selection available if the provider and device both fail', async () => {
+    stubVoiceAudio()
+    vi.spyOn(api, 'ttsSpeech').mockRejectedValue(new Error('offline'))
+    speak.mockImplementation(() => { throw new Error('device unavailable') })
+    const settings = await hearVerse(savedLocalVoice)
+    expect(settings.get('.font-comparison [role="alert"]').text()).toContain('Could not play the sample')
+    const font = settings.get('.font-comparison [aria-label="Lexend"]')
+    await font.trigger('click')
+    expect(font.attributes('aria-pressed')).toBe('true')
+  })
+})
+
 describe('Settings voice sample', () => {
   beforeEach(() => {
     vi.restoreAllMocks()

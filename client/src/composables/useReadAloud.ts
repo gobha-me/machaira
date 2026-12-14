@@ -1047,15 +1047,16 @@ export function createReadAloudController(
   }
 }
 
+export function readAloudConfig(config: TtsConfig, voiceURI?: string | null): TtsConfig {
+  if (!voiceURI || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return config
+  return { ...config, order: ['browser', ...config.order.filter((tier) => tier !== 'browser')] }
+}
+
 export function useReadAloud(options: Omit<ReadAloudOptions, 'config'>) {
   const tts = useTtsProvider()
   const controller = createReadAloudController({
     ...options,
-    config: () => {
-      const voiceURI = options.browserVoice?.()
-      if (!voiceURI || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return tts.config
-      return { ...tts.config, order: ['browser', ...tts.config.order.filter((tier) => tier !== 'browser')] }
-    }
+    config: () => readAloudConfig(tts.config, options.browserVoice?.())
   })
   watch(() => tts.config, controller.stop, { deep: true })
   onBeforeUnmount(controller.stop)
