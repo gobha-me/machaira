@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { auditFocus, auditSpacing, manualFailures } from './manualChecks'
+import { auditBodyText, auditFocus, auditSpacing, manualFailures } from './manualChecks'
 
 test('committed negative fixture detects obscured focus, missing focus and broken spacing', async ({ page }) => {
   await page.setContent(readFileSync(new URL('./fixtures/manual-negative.html', import.meta.url), 'utf8'))
@@ -86,4 +86,26 @@ test('a one-stop focus trap still needs a focus-specific indicator', async ({ pa
 test('non-scrollable clipping cannot hide a focus centre', async ({ page }) => {
   await page.setContent('<main><div style="width:30px;overflow:clip"><button id="clipped-stop" style="width:200px">Clipped</button></div></main>')
   expect(await auditFocus(page)).toEqual([{ rule: 'focus-obscured', node: '#clipped-stop' }])
+})
+
+test('computed body and paragraph styles fail the matrix gate and cannot be baselined', async ({ page }) => {
+  await page.setContent(readFileSync(new URL('./fixtures/body-text-negative.html', import.meta.url), 'utf8'))
+  const findings = await auditBodyText(page)
+  expect(findings).toEqual([
+    { rule: 'font-size', node: 'html > body' },
+    { rule: 'font-size', node: '#small' },
+    { rule: 'line-height', node: '#tight' },
+    { rule: 'line-height', node: '#normal' },
+    { rule: 'text-align', node: '#justified' },
+    { rule: 'text-transform', node: '#caps' },
+    { rule: 'font-size', node: '#semantic' },
+    { rule: 'line-height', node: '#chapter' },
+    { rule: 'text-align', node: '#book' }
+  ])
+  const scope = 'fixture'
+  expect(manualFailures([scope], [{ scope, findings }], []).newFailures).toHaveLength(9)
+  for (const finding of findings) {
+    const entry = { ...finding, scopes: [scope], reason: 'Fixture', issue: 'https://github.com/gobha-me/machaira/issues/432' }
+    expect(() => manualFailures([scope], [], [entry])).toThrow(/Invalid/)
+  }
 })

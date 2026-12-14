@@ -288,8 +288,7 @@ onScopeDispose(() => { navigationGeneration += 1 })
 h2 { flex: 1 0 auto; margin: 0; font-size: 15px; white-space: nowrap; }
 .head button { flex-shrink: 0; white-space: nowrap; }
 h3 { font-size: 13px; margin: 16px 0 8px; }
-p { font-size: 13px; line-height: 1.5; color: var(--muted); }
-.reference, .warning { font-size: 11px; }
+p { font-size: 1rem; line-height: 1.5; color: var(--muted); }
 button {
   font: inherit;
   font-size: 12px;

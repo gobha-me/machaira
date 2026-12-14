@@ -4,7 +4,7 @@ import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
 import { renderReportOnly } from './reportOnly'
-import { auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
+import { auditBodyText, auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
 import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
@@ -262,14 +262,13 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   mkdirSync('a11y-report', { recursive: true })
   const expectedScopes = readerFonts.flatMap(readerFont => themes.flatMap(theme => widths.flatMap(viewport =>
     screens.filter(screen => !readerFont || !mapScreens.includes(screen)).map(screen => scopeKey({ screen, theme, viewport, readerFont }))))).sort()
-  const manualScopes = themes.flatMap(theme => widths.flatMap(viewport => screens.map(screen => scopeKey({ screen, theme, viewport })))).sort()
   const summary = () => {
     const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
     return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
   }
   const writeReports = () => {
     writeFileSync('a11y-report/axe-summary.json', summary())
-    writeFileSync('a11y-report/manual-summary.json', JSON.stringify({ observations: manualObservations, ...manualFailures(manualScopes, manualObservations, manualBaseline) }, null, 2))
+    writeFileSync('a11y-report/manual-summary.json', JSON.stringify({ observations: manualObservations, ...manualFailures(expectedScopes, manualObservations, manualBaseline) }, null, 2))
     writeFileSync('a11y-report/report-only.md', renderReportOnly(observations, expectedScopes))
   }
   writeReports()
@@ -293,13 +292,14 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
               .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
             `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
             observations.push(await audit(page, { screen, theme, viewport, readerFont }, readerFont ? [] : baseline))
-            // #312 first slice is the theme/viewport matrix at the default
-            // font; the original axe checks still cover every font variant.
+            const findings = await auditBodyText(page)
+            // Focus and spacing stay on the default reader font (#312).
             if (!readerFont) {
               const spacing = await auditSpacing(page)
               const focus = await auditFocus(page)
-              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...spacing, ...focus] })
+              findings.push(...spacing, ...focus)
             }
+            manualObservations.push({ scope: scopeKey({ screen, theme, viewport, readerFont }), findings })
             writeReports()
             mock.assertMocked()
           })
@@ -419,12 +419,20 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           // #313 extends the original theme/viewport scope at the default
           // reader font; existing screens retain all four font variants.
           if (!readerFont) {
+            // Larger paragraphs can push the axis below the fold at 320px.
+            // Keep the dense targets in view for axe in both diagram states.
+            const showAxis = async () => {
+              const axis = page.locator('button.axis-node')
+              await expect(axis).toHaveCount(66)
+              await axis.first().scrollIntoViewIfNeeded()
+              await expect(axis.first()).toBeInViewport({ ratio: 1 })
+            }
             await go('map')
             await capture('map diagram', async () => {
               await heading('The cross-link map')
               await expect(page.getByRole('img', { name: /Cross-reference arcs/ })).toBeVisible()
-              await expect(page.locator('.axis-node')).toHaveCount(66)
               await expect(page.getByRole('checkbox', { name: /Colour and filter/ })).toBeEnabled()
+              await showAxis()
             })
             await button('Show accessible list').click()
             await capture('map list', () => expect(page.locator('ul.link-list li')).toHaveCount(4))
@@ -434,9 +442,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
               await expect(page.getByRole('slider')).toBeVisible()
               const axis = page.locator('button.axis-node')
               await expect(axis).toHaveCount(66)
-              // At 320px the axis straddles the fold and axe misses undersized targets.
-              await axis.first().scrollIntoViewIfNeeded()
-              await expect(axis.first()).toBeInViewport({ ratio: 1 })
+              await showAxis()
             })
           }
         } catch (error) {
@@ -457,9 +463,9 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   const { missing, stale, actualScopes, newFailures } = matrixFailures(expectedScopes, observations, baseline)
   const coverageMessage = `All ${expectedScopes.length} required screen/appearance scopes must be audited exactly once`
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
-  const manual = manualFailures(manualScopes, manualObservations, manualBaseline)
-  expect.soft(manualObservations.map(o => o.scope).sort(), 'Manual audit scope coverage').toEqual(manualScopes)
-  expect.soft(manual.newFailures, 'New focus and text-spacing violations').toEqual([])
+  const manual = manualFailures(expectedScopes, manualObservations, manualBaseline)
+  expect.soft(manualObservations.map(o => o.scope).sort(), 'Manual audit scope coverage').toEqual(expectedScopes)
+  expect.soft(manual.newFailures, 'New body text, focus and text-spacing violations').toEqual([])
   if (manual.stale !== null) expect.soft(manual.stale, 'Resolved manual baseline findings must be removed').toEqual([])
   expect.soft(actualScopes, coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])

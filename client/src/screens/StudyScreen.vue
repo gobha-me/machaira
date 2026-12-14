@@ -847,6 +847,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible, .tool-panel:f
 .notes-disclosure { border-top: 1px solid var(--line); margin-top: 28px; padding-top: 16px; }
 .notes-disclosure summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 8px 0; }
 .note-box { margin-top: 12px; }
+.note-box .sub { font-size: 1rem; }
 @media (max-width: 768px) {
   .study-tabs { gap: 0; }
   .study-tabs button { padding: 12px 5px; font-size: 12px; }
