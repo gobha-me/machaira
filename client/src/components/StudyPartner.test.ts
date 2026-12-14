@@ -352,6 +352,47 @@ describe('StudyPartner', () => {
     wrapper.unmount()
   })
 
+  it('waits for new books and ignores an old chapter response after switching translations', async () => {
+    useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
+    useAiProvider().ready = true
+    loadPassage('John', 1, 1)
+    const reader = useReader()
+    reader.books.push({ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 })
+    let resolveWeb!: (value: ReturnType<typeof chapter>) => void
+    const pending = new Promise<ReturnType<typeof chapter>>(resolve => { resolveWeb = resolve })
+    const fetchChapter = vi.spyOn(api, 'chapter')
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({ ...chapter('Gen', 1, 2), module: 'KJV' })
+      .mockResolvedValueOnce({ ...chapter('Rom', 8, 1), module: 'KJV' })
+    const chats = useChatConversations()
+    chats.activeId = 'first'
+    chats.current = {
+      id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
+      messages: [message('answer', 'assistant', 'Genesis 1:1 and Romans 8:1.', null)]
+    }
+    const wrapper = mount(StudyPartner, {
+      props: { passage: { reference: 'John 1:1', module: 'WEB', content: 'The Word' } },
+      global: { plugins: [pinia] }
+    })
+    expect(fetchChapter).toHaveBeenCalledWith('WEB', 'Gen', 1)
+    expect(wrapper.text()).toContain('Romans 8:1 (unverified)')
+    reader.moduleName = 'KJV'
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Genesis 1:1 and Romans 8:1.')
+    expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
+
+    reader.books = [...reader.books, { code: 'Rom', name: 'Romans', section: 'nt', chapters: 16 }]
+    await flushPromises()
+    expect(fetchChapter.mock.calls).toEqual([['WEB', 'Gen', 1], ['KJV', 'Gen', 1], ['KJV', 'Rom', 8]])
+    expect(wrapper.text()).toContain('Genesis 1:1 (unverified) and Romans 8:1.')
+    resolveWeb(chapter('Gen', 1, 1))
+    await flushPromises()
+    expect(wrapper.text()).toContain('Genesis 1:1 (unverified) and Romans 8:1.')
+    expect(wrapper.findAll('a.scripture-reference').map(a => a.text())).toEqual(['Romans 8:1'])
+    wrapper.unmount()
+  })
+
   it('copies original Markdown and opens a canonical reference without switching chat', async () => {
     const chats = useChatConversations()
     const ai = useAiProvider()
@@ -386,7 +427,7 @@ describe('StudyPartner', () => {
     expect(chats.current?.id).toBe('conversation-1')
   })
 
-  it('shows non-destructive clipboard and unavailable-reference errors', async () => {
+  it('keeps the passage and chat when copying fails and a verified reference fails to reload', async () => {
     const chats = useChatConversations()
     const ai = useAiProvider()
     const reader = useReader()
@@ -398,14 +439,14 @@ describe('StudyPartner', () => {
     chats.list = [{ id: 'conversation-1', title: 'Saved chat', createdAt: 100, updatedAt: 100 }]
     chats.current = {
       ...chats.list[0],
-      messages: [message('assistant-1', 'assistant', 'See Tobit 1:1.', null)]
+      messages: [message('assistant-1', 'assistant', 'See Genesis 1:1.', null)]
     }
     vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('denied'))
-    loadPassage('Tob', 1, 1)
-    vi.spyOn(reader, 'openAvailableRef').mockResolvedValue({
-      ok: false,
-      error: 'This reference is not available in WEB.'
-    })
+    loadPassage('John', 3, 16)
+    reader.books.push({ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 })
+    const fetchChapter = vi.spyOn(api, 'chapter')
+      .mockResolvedValueOnce(chapter('Gen', 1, 1))
+      .mockRejectedValueOnce(new Error('offline'))
     const wrapper = mount(StudyPartner, {
       props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'For God so loved' } },
       global: { plugins: [pinia] }
@@ -414,6 +455,9 @@ describe('StudyPartner', () => {
     await wrapper.get('.copy-response').trigger('click')
     expect(wrapper.get('.copy-feedback.error').text()).toBe('Copy failed')
     await wrapper.get('a.scripture-reference').trigger('click')
+    await flushPromises()
+    expect(fetchChapter.mock.calls).toEqual([['WEB', 'Gen', 1], ['WEB', 'Gen', 1]])
+    expect([reader.book, reader.chapter]).toEqual(['John', 3])
     expect(wrapper.get('.reference-error').text()).toBe('This reference is not available in WEB.')
     expect(chats.activeId).toBe('conversation-1')
   })

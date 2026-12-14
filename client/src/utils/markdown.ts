@@ -30,7 +30,7 @@ function citationCandidates(text: string, verified: boolean) {
     const unknown = /\bBook\s+of\s+(?:[1-4]\s+)?[A-Z][a-z]{2,}\s+\d+:\d+(?:[–-]\d+)?\b/g
     for (const match of text.slice(cursor, end).matchAll(unknown)) {
       const start = cursor + match.index
-      candidates.push({ start, end: start + match[0].length, label: match[0], target: null })
+      candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
     }
   }
   for (const match of known) {
@@ -72,7 +72,7 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
       } else {
         let cursor = 0
         for (const match of citationCandidates(child.content, !!verifyReference)) {
-          if (!match.target && !verifyReference) continue
+          if (!match.target && (!verifyReference || match.reason === 'cross-chapter')) continue
           if (match.start > cursor) {
             const text = new state.Token('text', '', 0)
             text.content = child.content.slice(cursor, match.start)

@@ -1,5 +1,5 @@
 import { findDisplayReferences, type ScriptureTarget } from '@machaira/scripture'
-import { shallowReactive, watch, type Ref } from 'vue'
+import { ref, shallowReactive, watch, type Ref } from 'vue'
 import { api, type ChapterPayload, type ChatMessage } from '../services/api'
 import { useReader } from '../stores/reader'
 
@@ -12,7 +12,12 @@ export function useCitationVerification(messages: Ref<ChatMessage[]>) {
   const chapters = shallowReactive(new Map<string, Set<number>>())
   watch(() => reader.moduleName, () => chapters.clear(), { flush: 'sync' })
 
+  // A module switch can precede replacement of the previous book list.
+  const booksModule = ref(reader.moduleName)
+  watch(() => reader.books, () => { booksModule.value = reader.moduleName }, { flush: 'sync' })
+
   function available({ book, chapter }: ScriptureTarget) {
+    if (!reader.moduleName || booksModule.value !== reader.moduleName || !reader.books.length) return null
     return reader.books.some(entry => entry.code === book && chapter <= entry.chapters)
   }
 
@@ -47,8 +52,8 @@ export function useCitationVerification(messages: Ref<ChatMessage[]>) {
 
   return (target: ScriptureTarget) => {
     const { book, chapter, verseStart, verseEnd } = target
-    if (!reader.moduleName || !reader.books.length) return null
-    if (!available(target)) return false
+    const availability = available(target)
+    if (!availability) return availability
     const verses = chapters.get(`${book}/${chapter}`)
     if (!verses) return null
     if (!verses.size) return false
