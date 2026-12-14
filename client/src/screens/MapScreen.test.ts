@@ -288,6 +288,21 @@ describe('cross-reference map failure paths and keyboard alternative', () => {
     expect(wrapper.findAll('.link-list li')).toHaveLength(1)
   })
 
+  it('distinguishes missing and zero L2 distances in similarity previews', async () => {
+    useSemanticIndex().status = { state: 'ready', modules: ['KJV'], chunkCount: 3, model: 'local', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null }
+    vi.spyOn(api, 'mapSimilarity').mockResolvedValue({ state: 'ready', distances: [0] })
+    const { wrapper } = await render()
+    const preview = async (distance: number | null) => {
+      wrapper.getComponent(CrossReferenceMapCanvas).vm.$emit('preview', { edge: graph.edges[0], distance })
+      await flushPromises()
+      return wrapper.get('.hover-detail').text()
+    }
+    expect(await preview(null)).not.toContain('L2 distance')
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    expect(await preview(0)).toContain('L2 distance 0.00')
+    expect(await preview(null)).toMatch(/no (stored )?L2 distance|L2 distance (unavailable|not stored)/i)
+  })
+
   it('filters only scored links and restores the complete list when similarity is turned off', async () => {
     useSemanticIndex().status = { state: 'ready', modules: ['KJV'], chunkCount: 3, model: 'local', updatedAt: 1, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null }
     vi.spyOn(api, 'mapSimilarity').mockResolvedValue({ state: 'ready', distances: [0.5] })

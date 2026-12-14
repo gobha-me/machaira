@@ -46,8 +46,11 @@ function sampleLabel(reference: string) {
   const [code, c, verse] = reference.split('.')
   return `${bookName(code)} ${c}:${verse}`
 }
+function distanceLabel(distance: number | null | undefined) {
+  return distance == null ? 'No stored L2 distance' : `L2 distance ${distance.toFixed(2)}`
+}
 function describe(edge: CrossReferenceMapEdge, paired = false, distance?: number | null) {
-  const detail = distance == null ? '' : ` · L2 distance ${distance.toFixed(2)}`
+  const detail = similarity.value ? ` · ${distanceLabel(distance)}` : ''
   return `${labels.value.get(edge.source)} ${paired ? '↔' : '→'} ${labels.value.get(edge.target)} · ${edge.count.toLocaleString()} links${detail}. Example: ${sampleLabel(edge.sample.source)} → ${sampleLabel(edge.sample.target)}`
 }
 function changeBook() { chapter.value = ''; chapterOptions.value = [] }
@@ -244,7 +247,7 @@ async function open(reference: string) {
             :maximum="maximum"
             :theme="settings.theme"
             :can-open="canOpen && !navigating"
-            @preview="hoverDetail = $event ? describe($event.edge, !book, similarity ? $event.distance : null) : ''"
+            @preview="hoverDetail = $event ? describe($event.edge, !book, $event.distance) : ''"
             @open="open($event.sample.target)"
             @select="selectNode"
           >
@@ -291,7 +294,7 @@ async function open(reference: string) {
               <p>
                 {{ labels.get(edge.source) }} → {{ labels.get(edge.target) }}
                 <span>· {{ edge.count.toLocaleString() }} links</span>
-                <span v-if="similarity && edgeDistances.get(edge) != null">· L2 distance {{ edgeDistances.get(edge)?.toFixed(2) }}</span>
+                <span v-if="similarity">· {{ distanceLabel(edgeDistances.get(edge)) }}</span>
               </p>
               <button
                 :disabled="!canOpen || navigating"

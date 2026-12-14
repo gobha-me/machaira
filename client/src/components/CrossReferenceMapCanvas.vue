@@ -70,9 +70,8 @@ function draw() {
   ctx.translate(view.value.x, view.value.y)
   ctx.scale(view.value.scale, view.value.scale)
   arcs = mapArcs(props.payload, width, height, props.similarity ? { distances: props.distances, maximum: props.maximum } : undefined)
-  selected.value = point && !selectedNode.value && !gesture?.dragged
+  const hovered = point && !selectedNode.value && !gesture?.dragged
     ? hitMapArc(arcs, (point.x - view.value.x) / view.value.scale, (point.y - view.value.y) / view.value.scale, 6 / view.value.scale) : null
-  emit('preview', selected.value)
   const positions = new Map(props.payload.nodes.map((node, index) => [node.id, index]))
   const monochrome = props.theme === 'eink'
   ctx.setLineDash(monochrome && props.similarity ? [6 / view.value.scale, 4 / view.value.scale] : [])
@@ -88,6 +87,7 @@ function draw() {
   const inspectedLightness = props.theme === 'ink' ? 70 : 30
   // The hovered arc is painted last, at least 1px wider than any other stroke.
   let widestStroke = 0
+  let highlightWidth = 0
   const stroke = (arc: MapArc, inspected: boolean, incident = false) => {
     const weight = mapArcWeight(arc.edge.count, maximumCount)
     ctx.beginPath()
@@ -95,12 +95,12 @@ function draw() {
     ctx.quadraticCurveTo((arc.x1 + arc.x2) / 2, arc.y - arc.rise * 2, arc.x2, arc.y)
     const lightness = inspected ? inspectedLightness : undefined
     ctx.strokeStyle = monochrome ? '#000000' : mapArcColor(positions.get(arc.edge.source) ?? 0, props.payload.nodes.length, arc.distance, lightness)
-    ctx.globalAlpha = monochrome || inspected ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
+    ctx.globalAlpha = monochrome || inspected ? 1 : hovered ? weight.opacity * 0.25 : weight.opacity
     // Preserve legible strokes as geometry zooms; link counts still determine their relative weight.
     const strokeWidth = inspected ? Math.max(2.5, weight.width + 0.5) : monochrome ? Math.max(1.5, weight.width) : weight.width
-    const lineWidth = arc === selected.value
+    const lineWidth = arc === hovered
       ? Math.max(6.25, widestStroke + 1, strokeWidth + 1.75)
-      : incident ? strokeWidth + 0.75 : strokeWidth
+      : incident ? Math.max(highlightWidth, strokeWidth + 0.75) : strokeWidth
     widestStroke = Math.max(widestStroke, lineWidth)
     ctx.lineWidth = lineWidth / view.value.scale
     ctx.stroke()
@@ -110,17 +110,23 @@ function draw() {
   arcs.sort((a, b) => a.edge.count - b.edge.count)
   const incident: MapArc[] = []
   for (const arc of arcs) {
-    if (arc === selected.value) continue
+    if (arc === hovered) continue
     if (inspectedNode && (arc.edge.source === inspectedNode || arc.edge.target === inspectedNode)) incident.push(arc)
     else stroke(arc, inspectScope)
   }
+  if (monochrome && (incident.length || hovered)) {
+    ctx.setLineDash([])
+    highlightWidth = Math.max(3, widestStroke + 1)
+  }
   for (const arc of incident) stroke(arc, true, true)
-  if (selected.value) {
-    // Put a pattern on the hovered arc so it stays identifiable among other inspected strokes.
+  if (hovered) {
     if (!monochrome) ctx.setLineDash([8 / view.value.scale, 4 / view.value.scale])
-    stroke(selected.value, true)
+    stroke(hovered, true)
     if (!monochrome) ctx.setLineDash([])
   }
+  // A single visible connection gives an axis label an unambiguous distance.
+  selected.value = hovered ?? (props.similarity && selectedNode.value && incident.length === 1 ? incident[0]! : null)
+  emit('preview', selected.value)
   void nextTick(placeTooltip)
 }
 function schedule() { if (!frame) frame = requestAnimationFrame(draw) }
@@ -299,7 +305,8 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
       <template v-if="selectedNode">
         {{ selectedNode.label }} · {{ selectedNode.verse !== null && !canOpen ? 'Passage opening unavailable' : 'Click to explore' }}
       </template>
-      <template v-else-if="selected">
+      <template v-if="selected">
+        <br v-if="selectedNode">
         <slot
           name="tooltip"
           :edge="selected.edge"
