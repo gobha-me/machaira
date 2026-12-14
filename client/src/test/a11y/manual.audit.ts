@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { auditFocus, auditSpacing, manualFailures } from './manualChecks'
+import { auditBodyText, auditFocus, auditSpacing, manualFailures } from './manualChecks'
 
 test('committed negative fixture detects obscured focus, missing focus and broken spacing', async ({ page }) => {
   await page.setContent(readFileSync(new URL('./fixtures/manual-negative.html', import.meta.url), 'utf8'))
@@ -86,4 +86,40 @@ test('a one-stop focus trap still needs a focus-specific indicator', async ({ pa
 test('non-scrollable clipping cannot hide a focus centre', async ({ page }) => {
   await page.setContent('<main><div style="width:30px;overflow:clip"><button id="clipped-stop" style="width:200px">Clipped</button></div></main>')
   expect(await auditFocus(page)).toEqual([{ rule: 'focus-obscured', node: '#clipped-stop' }])
+})
+
+test('body text uses computed styles and cannot be baselined', async ({ page }) => {
+  await page.setContent(readFileSync(new URL('./fixtures/body-text-negative.html', import.meta.url), 'utf8'))
+  const findings = await auditBodyText(page)
+  expect(findings).toEqual([
+    { rule: 'body-font-size', node: '#small' },
+    { rule: 'body-line-height', node: '#tight' },
+    { rule: 'body-line-height', node: '#normal' },
+    { rule: 'body-text-align', node: '#inherited' },
+    { rule: 'body-text-transform', node: '#inherited' }
+  ])
+  const observations = [{ scope: 'fixture', findings }]
+  expect(manualFailures(['fixture'], observations, []).newFailures).toHaveLength(5)
+  for (const finding of findings) {
+    expect(() => manualFailures(['fixture'], observations, [{
+      ...finding, scopes: ['fixture'], reason: 'Short text', issue: 'https://github.com/gobha-me/machaira/issues/432'
+    }])).toThrow(/Invalid/)
+  }
+  await page.setContent('<body id="body" style="font: 15px/1.5 serif">Body text</body>')
+  expect(await auditBodyText(page)).toEqual([{ rule: 'body-font-size', node: '#body' }])
+})
+
+test('reader prose is checked even when rendered without paragraph tags', async ({ page }) => {
+  await page.setContent(`<body style="font: 16px/1.5 serif">
+    <span id="verse" class="verse" style="font-size: 15.9px">Verse</span>
+    <div id="compare" class="cp-verse" style="line-height: 1.49">Comparison</div>
+    <article><div id="entry" class="text serif" style="text-align: justify">Book text</div></article>
+    <p style="font-size: 20px">Larger paragraph with proportional leading.</p>
+    <p class="sr-only" style="font-size: 12px">Screen reader announcement</p>
+  </body>`)
+  expect(await auditBodyText(page)).toEqual([
+    { rule: 'body-font-size', node: '#verse' },
+    { rule: 'body-line-height', node: '#compare' },
+    { rule: 'body-text-align', node: '#entry' }
+  ])
 })

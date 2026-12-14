@@ -745,7 +745,7 @@ onScopeDispose(() => {
 .conn-detail p {
   margin: 9px 0 12px;
   color: var(--ink);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.55;
 }
 .detail-actions {

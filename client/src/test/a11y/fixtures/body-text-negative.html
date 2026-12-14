@@ -1,0 +1,18 @@
+<!doctype html>
+<style>
+  body { font: 16px/1.5 sans-serif; }
+  #small { font-size: 0.95rem; }
+  #tight { font: 20px/29px serif; }
+  #normal { line-height: normal; }
+  article { text-align: justify; text-transform: uppercase; }
+  button, [hidden] { font-size: 12px; }
+</style>
+<body id="body">
+  <p id="small">Small.</p>
+  <div role="paragraph" id="tight">Too little leading for larger type.</div>
+  <p id="normal">No guaranteed line height.</p>
+  <article><p id="inherited">Inherited alignment and casing.</p></article>
+  <p>Exactly at both thresholds.</p>
+  <button>Save</button>
+  <p hidden>Hidden paragraph.</p>
+</body>

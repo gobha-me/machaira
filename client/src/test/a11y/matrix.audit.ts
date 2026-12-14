@@ -4,7 +4,7 @@ import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
 import { renderReportOnly } from './reportOnly'
-import { auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
+import { auditBodyText, auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
 import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
@@ -296,9 +296,10 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             // #312 first slice is the theme/viewport matrix at the default
             // font; the original axe checks still cover every font variant.
             if (!readerFont) {
+              const bodyText = await auditBodyText(page)
               const spacing = await auditSpacing(page)
               const focus = await auditFocus(page)
-              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...spacing, ...focus] })
+              manualObservations.push({ scope: scopeKey({ screen, theme, viewport }), findings: [...bodyText, ...spacing, ...focus] })
             }
             writeReports()
             mock.assertMocked()
@@ -419,11 +420,18 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
           // #313 extends the original theme/viewport scope at the default
           // reader font; existing screens retain all four font variants.
           if (!readerFont) {
+            const showMapAxis = async () => {
+              const axis = page.locator('button.axis-node')
+              await expect(axis).toHaveCount(66)
+              // At 320px the axis straddles the fold and axe misses undersized targets.
+              await axis.first().scrollIntoViewIfNeeded()
+              await expect(axis.first()).toBeInViewport({ ratio: 1 })
+            }
             await go('map')
             await capture('map diagram', async () => {
               await heading('The cross-link map')
               await expect(page.getByRole('img', { name: /Cross-reference arcs/ })).toBeVisible()
-              await expect(page.locator('.axis-node')).toHaveCount(66)
+              await showMapAxis()
               await expect(page.getByRole('checkbox', { name: /Colour and filter/ })).toBeEnabled()
             })
             await button('Show accessible list').click()
@@ -432,11 +440,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             await page.getByRole('checkbox', { name: /Colour and filter/ }).check()
             await capture('map similarity', async () => {
               await expect(page.getByRole('slider')).toBeVisible()
-              const axis = page.locator('button.axis-node')
-              await expect(axis).toHaveCount(66)
-              // At 320px the axis straddles the fold and axe misses undersized targets.
-              await axis.first().scrollIntoViewIfNeeded()
-              await expect(axis.first()).toBeInViewport({ ratio: 1 })
+              await showMapAxis()
             })
           }
         } catch (error) {
@@ -459,7 +463,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
     + (missing.length ? `; ${missing.length} missing scopes (theme/viewport/screen; first ${Math.min(8, missing.length)}): ${missing.slice(0, 8).join(', ')}. Stale-row checking was skipped because the audit was incomplete.` : '')
   const manual = manualFailures(manualScopes, manualObservations, manualBaseline)
   expect.soft(manualObservations.map(o => o.scope).sort(), 'Manual audit scope coverage').toEqual(manualScopes)
-  expect.soft(manual.newFailures, 'New focus and text-spacing violations').toEqual([])
+  expect.soft(manual.newFailures, 'New body text, focus and text-spacing violations').toEqual([])
   if (manual.stale !== null) expect.soft(manual.stale, 'Resolved manual baseline findings must be removed').toEqual([])
   expect.soft(actualScopes, coverageMessage).toEqual(expectedScopes)
   expect.soft(errors, 'Screen setup and route mocks').toEqual([])

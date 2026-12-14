@@ -621,6 +621,7 @@ function menuNote() {
   font-size: 12px;
   color: var(--muted);
 }
+p.sub { font-size: 16px; }
 .spacer {
   flex: 1;
 }

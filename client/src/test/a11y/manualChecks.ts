@@ -141,6 +141,25 @@ function browserChecks() {
     return findings
   }
 
+  // Include scripture rendered as spans/divs. A short paragraph is still
+  // prose, so never infer a label exemption from its length.
+  function bodyText() {
+    const found: ManualFinding[] = []
+    for (const el of document.querySelectorAll('body, p, [role="paragraph"], .verse, .cp-verse, article .text.serif')) {
+      if (!visible(el) || el.closest('.sr-only, .visually-hidden') || !el.textContent?.trim()) continue
+      const style = getComputedStyle(el)
+      const size = parseFloat(style.fontSize)
+      const height = parseFloat(style.lineHeight)
+      const node = nodePath(el)
+      if (size < 16) found.push({ rule: 'body-font-size', node })
+      // "normal" does not guarantee the minimum ratio.
+      if (!Number.isFinite(height) || height < 1.5 * size) found.push({ rule: 'body-line-height', node })
+      if (style.textAlign === 'justify') found.push({ rule: 'body-text-align', node })
+      if (style.textTransform.includes('uppercase')) found.push({ rule: 'body-text-transform', node })
+    }
+    return found
+  }
+
   function spacing() {
     const style = document.createElement('style')
     style.textContent = '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }'
@@ -230,7 +249,7 @@ function browserChecks() {
       style.remove()
     }
   }
-  return { step, finish, spacing, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
+  return { step, finish, bodyText, spacing, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
 }
 
 export async function auditFocus(page: Page): Promise<ManualFinding[]> {
@@ -251,5 +270,11 @@ export async function auditFocus(page: Page): Promise<ManualFinding[]> {
 export async function auditSpacing(page: Page): Promise<ManualFinding[]> {
   const state = await page.evaluateHandle(browserChecks)
   try { return await state.evaluate(s => s.spacing()) }
+  finally { await state.dispose() }
+}
+
+export async function auditBodyText(page: Page): Promise<ManualFinding[]> {
+  const state = await page.evaluateHandle(browserChecks)
+  try { return await state.evaluate(s => s.bodyText()) }
   finally { await state.dispose() }
 }
