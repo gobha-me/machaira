@@ -408,6 +408,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
                 scripture-links
                 :verify-reference="verifyReference"
                 :citations="message.citations ?? []"
+                @outside-citation="(index, label) => chats.warnOutsideCitation(message.id, index, label)"
                 @open-scripture="openScripture(message.id, $event)"
               />
               <span

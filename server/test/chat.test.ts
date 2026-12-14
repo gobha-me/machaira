@@ -84,6 +84,49 @@ describe('chat conversation API', () => {
 })
 
 describe('chat conversation storage', () => {
+  it('requires evidence for individual verses and tolerates absent reply targets', () => {
+    const db = openDatabase(':memory:')
+    try {
+      db.prepare("INSERT INTO users (id, username, username_normalized, password_hash, role, created_at) VALUES ('u', 'Owner', 'owner', 'hash', 'admin', 1)").run()
+      const chats = new ChatConversationService(db)
+      const { id } = chats.create('u')
+      for (const [reference, content, rangeSource] of [
+        ['John 1', '1. First\n3. Third', null],
+        ['John 1:1-3', 'Selected text', 'S1']
+      ] as const) {
+        const input = turn('Explain', reference)
+        input.passage.content = content
+        const reply = chats.startTurn('u', id, input).assistantMessage
+        chats.appendDelta('u', id, reply.id, 'John 1:1, John 1:1-3, John 1:4')
+        assert.deepEqual(chats.complete('u', id, reply.id).citations, [
+          { label: 'John 1:1', sourceId: 'S1' },
+          { label: 'John 1:1-3', sourceId: rangeSource },
+          { label: 'John 1:4', sourceId: null }
+        ])
+      }
+
+      const other = chats.create('u')
+      const foreignTurn = chats.startTurn('u', other.id, turn('Other')).userMessage!
+      for (const replyTo of [undefined, null, foreignTurn.id]) {
+        const reply = chats.startTurn('u', id, turn('Explain', 'John 1')).assistantMessage
+        chats.appendDelta('u', id, reply.id, 'Monday 10:30, Verse 3:16, Lunch 12:30. John 1, John 1:1 and John 1:999.')
+        if (replyTo !== undefined) {
+          db.prepare('UPDATE chat_messages SET reply_to_message_id = ? WHERE id = ?').run(replyTo, reply.id)
+        }
+        const saved = chats.complete('u', id, reply.id)
+        assert.equal(saved.status, 'completed')
+        assert.deepEqual(saved.citations, [
+          { label: 'John 1', sourceId: replyTo === undefined ? 'S1' : null },
+          { label: 'John 1:1', sourceId: null },
+          { label: 'John 1:999', sourceId: null }
+        ])
+        assert.deepEqual(chats.get('u', id)?.messages.at(-1), saved)
+      }
+    } finally {
+      db.close()
+    }
+  })
+
   it('persists attempts, recovers streams, bounds provider history, and cascades account deletion', () => {
     const db = openDatabase(':memory:')
     try {

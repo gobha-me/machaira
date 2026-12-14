@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   bookCode,
+  citationCandidates,
   findDisplayReferenceCandidates,
   findDisplayReferences,
   parseCrossReferenceTargets,
@@ -10,6 +11,20 @@ import {
 } from '../src/index.ts'
 
 describe('shared Scripture references', () => {
+  it('ignores prose between citations and preserves known multi-word names and offsets', () => {
+    const prose = 'Service 10:30, Ratio 3:1, Westminster Confession 1:6, Article 2:4, Monday 10:30, Verse 3:16, Lunch 12:30'
+    const text = 'Book of Imaginary 1:2, ' + prose + ', Song of Solomon 2:1 and Hezekiah 1:1.'
+    const matches = citationCandidates(text)
+    assert.deepEqual(matches.map(m => [m.label, m.target?.book, 'reason' in m && m.reason]), [
+      ['Book of Imaginary 1:2', undefined, 'invalid'],
+      ['Song of Solomon 2:1', 'Song', false],
+      ['Hezekiah 1:1', undefined, 'invalid']
+    ])
+    for (const { start, end, label } of matches) assert.equal(text.slice(start, end), label)
+    assert.deepEqual(citationCandidates('Psalms 151:1')[0].target,
+      { book: 'Ps', chapter: 151, verseStart: 1, verseEnd: 1 })
+  })
+
   it('recognizes full names, aliases, numbered books, and same-chapter ranges', () => {
     assert.deepEqual(parseDisplayTargets('Genesis 1:1; Gen 1:1–3; 1 Cor 13:4-7'), [
       { book: 'Gen', chapter: 1, verseStart: 1, verseEnd: 1 },

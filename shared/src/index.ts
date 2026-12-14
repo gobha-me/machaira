@@ -251,10 +251,10 @@ export function citationCandidates(text: string) {
   const candidates: typeof known = []
   let cursor = 0
   function appendUnknown(end: number) {
-    const unknown = /\b(?:Book\s+of\s+)?(?:[1-4]\s+)?[A-Z][a-z]{2,}\s+\d+:\d+(?:[–-]\d+)?\b/g
+    // Require a book cue except for the fictitious book Hezekiah.
+    // A capitalized word and a time (Monday 10:30) are ordinary prose.
+    const unknown = /\b(?:Book\s+of\s+(?:[1-4]\s+)?[A-Z][a-z]{2,}|Hezekiah)\s+\d+:\d+(?:[–-]\d+)?\b/g
     for (const match of text.slice(cursor, end).matchAll(unknown)) {
-      // Avoid treating common time, ratio and document labels as books.
-      if (/^(?:Service|Ratio|Confession|Article|Section|Chapter|Time|Figure|Table|Page|Meeting|At|From|Until)\s/.test(match[0])) continue
       const start = cursor + match.index
       candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
     }

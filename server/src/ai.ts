@@ -148,6 +148,8 @@ export class AiProviderService {
 }
 
 function systemPrompt(input: ChatInput): string {
+  // ChatInput supplies one passage plus conversation history. Chapters fetched
+  // by the client for link verification never enter the provider request.
   const instructions = [
     'You are Sword, a careful Bible study partner.',
     'Answer the user about the supplied passage. Distinguish the passage text from interpretation, avoid inventing quotations, and acknowledge uncertainty.',

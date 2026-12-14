@@ -6,17 +6,14 @@ import { renderWithCitations, type MarkdownRenderOptions } from '../utils/markdo
 const props = withDefaults(defineProps<MarkdownRenderOptions & { source: string }>(), {
   scriptureLinks: false
 })
-const emit = defineEmits<{ (event: 'open-scripture', target: ScriptureTarget): void }>()
+const emit = defineEmits<{
+  (event: 'open-scripture', target: ScriptureTarget): void
+  (event: 'outside-citation', index: number, label: string): void
+}>()
 const rendered = computed(() => renderWithCitations(props.source, props))
 
-// Rechecking another chapter must not log the same occurrence again.
-const logged = new Set<number>()
 watch(rendered, ({ outside }) => {
-  for (const [index, label] of outside) {
-    if (logged.has(index)) continue
-    console.warn('Study partner citation not from sources', label)
-    logged.add(index)
-  }
+  for (const [index, label] of outside) emit('outside-citation', index, label)
 }, { immediate: true })
 
 function numericAttribute(link: HTMLAnchorElement, name: string): number | null {

@@ -332,10 +332,11 @@ describe('StudyPartner', () => {
       id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
       messages: [{ ...answer, citations: ['John 3:99', 'Hezekiah 1:1', 'John 3:16'].map(label => ({ label, sourceId: null })) }]
     }
-    const wrapper = mount(StudyPartner, {
+    const openDrawer = () => mount(StudyPartner, {
       props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'Verse' }, closable: true },
       global: { plugins: [pinia, router] }
     })
+    const wrapper = openDrawer()
     await flushPromises()
     for (const label of ['John 3:99', 'Hezekiah 1:1']) {
       expect(wrapper.get(`[aria-label="${label}, unverified reference"]`).text()).toBe(label + ' (unverified)')
@@ -349,6 +350,15 @@ describe('StudyPartner', () => {
     expect(useReader().selectedVerse).toBe(16)
     expect(wrapper.emitted('close')).toHaveLength(1)
     wrapper.unmount()
+
+    const reopened = openDrawer()
+    await flushPromises()
+    expect(reopened.text()).toContain('John 3:16 (not from sources)')
+    expect(warn).toHaveBeenCalledTimes(1)
+    chats.current.messages.push({ ...chats.current.messages[0], id: 'another-answer' })
+    await flushPromises()
+    expect(warn).toHaveBeenCalledTimes(2)
+    reopened.unmount()
   })
 
   it('verifies context and retrieved verses in the active translation before linking', async () => {

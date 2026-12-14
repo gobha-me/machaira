@@ -56,7 +56,7 @@ const answer = 42
     expect(html).toContain('&lt;script&gt;')
   })
 
-  it.each(['Service 10:30', 'Ratio 3:1', 'Westminster Confession 1:6', 'Article 2:4'])(
+  it.each(['Service 10:30', 'Ratio 3:1', 'Westminster Confession 1:6', 'Article 2:4', 'Monday 10:30', 'Verse 3:16', 'Lunch 12:30'])(
     'preserves ordinary prose and provider links for %s',
     label => {
       const source = `${label} and [${label}](https://example.org/page)`

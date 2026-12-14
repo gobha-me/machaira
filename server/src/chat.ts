@@ -140,7 +140,7 @@ function citations(content: string, turn?: MessageRow): StudyCitation[] {
     if (source.verseStart !== null && (target.verseStart === null || target.verseStart < source.verseStart
       || target.verseEnd! > source.verseEnd!)) return outside
     // Numbered chapter text can omit empty verses. Native text selections have only bounds.
-    if (numbers.size && target.verseStart !== null) {
+    if (target.verseStart !== null && (source.verseStart === null || numbers.size > 0)) {
       for (let n = target.verseStart; n <= target.verseEnd!; n++) {
         if (!numbers.has(n)) return outside
       }
@@ -378,7 +378,7 @@ export class ChatConversationService {
         .run(now, conversationId)
     }
     const reply = this.requiredMessage(conversationId, assistantId)
-    return message(reply, this.requiredMessage(conversationId, reply.reply_to_message_id!))
+    return message(reply, this.messageRow(conversationId, reply.reply_to_message_id))
   }
 
   private started(
@@ -474,10 +474,15 @@ export class ChatConversationService {
     `).all(conversationId) as MessageRow[]
   }
 
-  private requiredMessage(conversationId: string, id: string): MessageRow {
-    const row = this.db.prepare(`
+  private messageRow(conversationId: string, id: string | null): MessageRow | undefined {
+    if (id === null) return undefined
+    return this.db.prepare(`
       SELECT * FROM chat_messages WHERE conversation_id = ? AND id = ?
     `).get(conversationId, id) as MessageRow | undefined
+  }
+
+  private requiredMessage(conversationId: string, id: string): MessageRow {
+    const row = this.messageRow(conversationId, id)
     if (!row) throw new ChatNotFoundError('Message not found')
     return row
   }
