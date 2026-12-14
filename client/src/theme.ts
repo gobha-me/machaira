@@ -73,6 +73,12 @@ export const PALETTES: Record<ThemeId, Palette> = {
 
 // Accent swatches offered in Settings (prototype order).
 export const ACCENTS = ['#8A3B34', '#3B5280', '#3E6B4F', '#7A5A2E'] as const
+export const ACCENT_NAMES: Record<typeof ACCENTS[number], string> = {
+  '#8A3B34': 'Terracotta',
+  '#3B5280': 'Slate',
+  '#3E6B4F': 'Green',
+  '#7A5A2E': 'Ochre'
+}
 
 // Ink needs a lighter rendering of the same swatches for text, focus and filled
 // actions. Keep the stored swatch identities unchanged (including for existing users).
@@ -81,6 +87,10 @@ const INK_ACCENTS: Readonly<Record<string, string>> = {
   '#3B5280': '#6C87BB',
   '#3E6B4F': '#55946D',
   '#7A5A2E': '#AC7F41'
+}
+
+export function accentPaint(theme: ThemeId, accent: string): string {
+  return theme === 'ink' ? INK_ACCENTS[accent.toUpperCase()] ?? accent : accent
 }
 
 // The prototype's dark-theme default accent when the user hasn't picked one.
@@ -129,8 +139,7 @@ export function applyVars(
   el.dataset.theme = opts.theme
   const dark = opts.theme === 'ink'
   const monochrome = opts.theme === 'eink'
-  const accent = dark ? INK_ACCENTS[opts.accent.toUpperCase()] ?? opts.accent : opts.accent
-  el.style.setProperty('--accent', monochrome ? p.ink : accent)
+  el.style.setProperty('--accent', monochrome ? p.ink : accentPaint(opts.theme, opts.accent))
   el.style.setProperty('--on-accent', dark || monochrome ? p.paper : ON_ACCENT)
   el.style.setProperty('--vs', String(opts.textScale))
 }
