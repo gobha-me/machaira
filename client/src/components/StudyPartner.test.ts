@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
@@ -294,12 +295,14 @@ describe('StudyPartner', () => {
     })
     await flushPromises()
     expect(fetchChapter).not.toHaveBeenCalled()
+    expect(wrapper.findAll('[aria-label$="pending verification"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('Genesis 1:1 and Genesis 1:2.')
     expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
 
     chats.current.messages[0].status = 'completed'
     await flushPromises()
     expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[aria-label$="unverified reference"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('Genesis 1:1 and Genesis 1:2.')
     expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
 
@@ -308,6 +311,43 @@ describe('StudyPartner', () => {
     expect(fetchChapter).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('a.scripture-reference').map(a => a.text())).toEqual(['Genesis 1:1', 'Genesis 1:1'])
     expect(wrapper.text()).toContain('Genesis 1:2 (unverified)')
+    wrapper.unmount()
+  })
+
+  it('flags invalid replies, logs verified outside citations and opens the reader from Settings', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: ['settings', 'read'].map(name => ({ name, path: '/' + name, component: StudyPartner }))
+    })
+    await router.push('/settings')
+    loadPassage('John', 3, 16)
+    useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
+    useAiProvider().ready = true
+    vi.spyOn(api, 'chapter').mockResolvedValue(chapter('John', 3, 16))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const chats = useChatConversations()
+    chats.activeId = 'first'
+    const answer = message('answer', 'assistant', 'John 3:99, Hezekiah 1:1 and John 3:16.', null)
+    chats.current = {
+      id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
+      messages: [{ ...answer, citations: ['John 3:99', 'Hezekiah 1:1', 'John 3:16'].map(label => ({ label, sourceId: null })) }]
+    }
+    const wrapper = mount(StudyPartner, {
+      props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'Verse' }, closable: true },
+      global: { plugins: [pinia, router] }
+    })
+    await flushPromises()
+    for (const label of ['John 3:99', 'Hezekiah 1:1']) {
+      expect(wrapper.get(`[aria-label="${label}, unverified reference"]`).text()).toBe(label + ' (unverified)')
+    }
+    expect(wrapper.text()).toContain('John 3:16 (not from sources)')
+    expect(warn).toHaveBeenCalledWith('Study partner citation not from sources', 'John 3:16')
+    expect(warn).toHaveBeenCalledTimes(1)
+    await wrapper.get('a.scripture-reference [aria-hidden="true"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('read')
+    expect(useReader().selectedVerse).toBe(16)
+    expect(wrapper.emitted('close')).toHaveLength(1)
     wrapper.unmount()
   })
 
@@ -379,6 +419,7 @@ describe('StudyPartner', () => {
     reader.moduleName = 'KJV'
     await flushPromises()
     expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[aria-label$="pending verification"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('Genesis 1:1 and Romans 8:1.')
     expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
 

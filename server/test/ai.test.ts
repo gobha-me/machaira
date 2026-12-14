@@ -315,7 +315,9 @@ describe('AI provider streaming', () => {
     const upstream = await listen(async (request, response) => {
       requests.push({ url: request.url ?? '', headers: request.headers, body: await body(request) })
       response.writeHead(200, { 'content-type': 'text/event-stream' })
-      if (request.url?.endsWith('/messages')) {
+      if (requests.length === 2) {
+        response.end('data: {"choices":[{"delta":{"content":"John 1:1, John 3:99, Hezekiah 1:1 and John 3:16."}}]}\n\ndata: [DONE]\n\n')
+      } else if (request.url?.endsWith('/messages')) {
         response.write('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Grace"}}\n\n')
         response.end('event: message_stop\ndata: {"type":"message_stop"}\n\n')
       } else {
@@ -366,6 +368,21 @@ describe('AI provider streaming', () => {
       })
       assert.equal(local.statusCode, 200)
       assert.equal(requests[1].headers.authorization, undefined)
+      assert.match(openAiMessages[0].content, /\[S1\] Current passage: John 1:1/)
+      assert.doesNotMatch(openAiMessages[0].content, /retrieved verses/i)
+      assert.match(openAi.body, /event: done\ndata: .*"citations":\[\]/)
+      const citations = [
+        { label: 'John 1:1', sourceId: 'S1' },
+        { label: 'John 3:99', sourceId: null },
+        { label: 'Hezekiah 1:1', sourceId: null },
+        { label: 'John 3:16', sourceId: null }
+      ]
+      const done = JSON.parse(local.body.split('event: done\ndata: ')[1])
+      assert.deepEqual(done.assistantMessage.citations, citations)
+      const restored = await app.inject({
+        method: 'GET', url: `/api/ai/conversations/${conversation.id}`, headers: { cookie: session }
+      })
+      assert.deepEqual(restored.json().conversation.messages.at(-1).citations, citations)
 
       await app.inject({
         method: 'PUT', url: '/api/ai/provider', headers: { cookie: session },

@@ -9,7 +9,7 @@ function verseNumbers(data: ChapterPayload) {
 
 export function useCitationVerification(messages: Ref<ChatMessage[]>) {
   const reader = useReader()
-  const chapters = shallowReactive(new Map<string, Set<number>>())
+  const chapters = shallowReactive(new Map<string, Set<number> | null>())
   watch(() => reader.moduleName, () => chapters.clear(), { flush: 'sync' })
 
   // A module switch can precede replacement of the previous book list.
@@ -39,12 +39,15 @@ export function useCitationVerification(messages: Ref<ChatMessage[]>) {
         for (const { target } of findDisplayReferences(answer)) {
           const { book, chapter } = target
           const key = `${book}/${chapter}`
-          if (!available(target) || chapters.has(key) || attempted.has(key)) continue
+          if (!available(target) || chapters.get(key) || attempted.has(key)) continue
           attempted.add(key)
+          chapters.delete(key)
           const result: ChapterPayload | null = await api.chapter(module, book, chapter).catch(() => null)
           if (stale) return
           if (result?.module === module && result.book === book && result.chapter === chapter) {
             chapters.set(key, verseNumbers(result))
+          } else {
+            chapters.set(key, null)
           }
         }
       }
@@ -55,6 +58,7 @@ export function useCitationVerification(messages: Ref<ChatMessage[]>) {
     const availability = available(target)
     if (!availability) return availability
     const verses = chapters.get(`${book}/${chapter}`)
+    if (verses === null) return 'failed' as const
     if (!verses) return null
     if (!verses.size) return false
     if (verseStart === null) return true

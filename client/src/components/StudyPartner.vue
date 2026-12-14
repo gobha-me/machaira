@@ -157,8 +157,11 @@ async function copyResponse(message: ChatMessage): Promise<void> {
 async function openScripture(messageId: string, target: ScriptureTarget): Promise<void> {
   const result = await reader.openAvailableRef(target)
   const next = { ...referenceErrors.value }
-  if (result.ok) delete next[messageId]
-  else next[messageId] = result.error
+  if (result.ok) {
+    delete next[messageId]
+    if (ui.screen !== 'study') ui.go('read')
+    if (props.closable) emit('close')
+  } else next[messageId] = result.error
   referenceErrors.value = next
 }
 </script>
@@ -404,6 +407,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
                 :source="message.content"
                 scripture-links
                 :verify-reference="verifyReference"
+                :citations="message.citations ?? []"
                 @open-scripture="openScripture(message.id, $event)"
               />
               <span

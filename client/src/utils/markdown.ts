@@ -1,10 +1,11 @@
 import MarkdownIt, { type Env } from 'markdown-it'
-import { findDisplayReferenceCandidates, type ScriptureTarget } from '@machaira/scripture'
+import { citationCandidates, findDisplayReferenceCandidates, type StudyCitation, type ScriptureTarget } from '@machaira/scripture'
 
 export interface MarkdownRenderOptions {
   scriptureLinks?: boolean
   // null means the chapter is still unknown.
-  verifyReference?: (target: ScriptureTarget) => boolean | null
+  verifyReference?: (target: ScriptureTarget) => boolean | null | 'failed'
+  citations?: StudyCitation[]
 }
 
 const explicitScheme = /^([a-z][a-z0-9+.-]*):/i
@@ -17,36 +18,15 @@ const markdown = new MarkdownIt({
   typographer: false
 })
 
-type MarkdownEnvironment = Env & MarkdownRenderOptions
-
-// Require an explicit book cue for unknown names so prose like "Service 10:30" stays intact.
-// Only scan gaps so multi-word names like Song of Solomon take precedence.
-function citationCandidates(text: string, verified: boolean) {
-  const known = findDisplayReferenceCandidates(text)
-  if (!verified) return known
-  const candidates: typeof known = []
-  let cursor = 0
-  function appendUnknown(end: number) {
-    const unknown = /\bBook\s+of\s+(?:[1-4]\s+)?[A-Z][a-z]{2,}\s+\d+:\d+(?:[–-]\d+)?\b/g
-    for (const match of text.slice(cursor, end).matchAll(unknown)) {
-      const start = cursor + match.index
-      candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
-    }
-  }
-  for (const match of known) {
-    appendUnknown(match.start)
-    candidates.push(match)
-    cursor = match.end
-  }
-  appendUnknown(text.length)
-  return candidates
-}
+type MarkdownEnvironment = Env & MarkdownRenderOptions & { outside: Map<number, string> }
 
 // Keep code and ordinary links intact. In verified replies the reader owns citation
 // destinations, even if a provider supplied its own Markdown URL.
 markdown.core.ruler.after('inline', 'scripture_references', (state) => {
-  const { scriptureLinks, verifyReference } = state.env as MarkdownEnvironment
+  const { scriptureLinks, verifyReference, citations, outside } = state.env as MarkdownEnvironment
   if (!scriptureLinks) return
+  let occurrence = 0
+  const unsourced = new Set(citations?.filter(c => c.sourceId === null).map(c => c.label))
   for (const block of state.tokens) {
     if (block.type !== 'inline' || !block.children) continue
     const rewritten: typeof block.children = []
@@ -59,7 +39,7 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
         let citation = false
         while (end < block.children.length && block.children[end].type !== 'link_close') {
           const token = block.children[end++]
-          if (token.type === 'text' && citationCandidates(token.content, true).length) citation = true
+          if (token.type === 'text' && citationCandidates(token.content).length) citation = true
         }
         if (citation) {
           citationClose = end
@@ -71,7 +51,7 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
         rewritten.push(child)
       } else {
         let cursor = 0
-        for (const match of citationCandidates(child.content, !!verifyReference)) {
+        for (const match of verifyReference ? citationCandidates(child.content) : findDisplayReferenceCandidates(child.content)) {
           if (!match.target && (!verifyReference || match.reason === 'cross-chapter')) continue
           if (match.start > cursor) {
             const text = new state.Token('text', '', 0)
@@ -79,11 +59,21 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
             rewritten.push(text)
           }
           cursor = match.end
+          occurrence++
           const verified = match.target && verifyReference ? verifyReference(match.target) : true
-          if (!match.target || !verified) {
+          if (!match.target || verified !== true) {
             const text = new state.Token('text', '', 0)
-            text.content = verified === null ? match.label : match.label + ' (unverified)'
-            rewritten.push(text)
+            text.content = match.label
+            if (verified !== null && verified !== 'failed') text.content += ' (unverified)'
+            if (citations) {
+              const status = new state.Token('span_open', 'span', 1)
+              status.attrSet('role', 'img')
+              status.attrSet('aria-label', match.label + (verified === null ? ', pending verification' : ', unverified reference'))
+              if (verified === null || verified === 'failed') {
+                status.attrSet('data-status', verified === null ? ' (pending)' : ' (unverified)')
+              }
+              rewritten.push(status, text, new state.Token('span_close', 'span', -1))
+            } else rewritten.push(text)
             continue
           }
           const open = new state.Token('link_open', 'a', 1)
@@ -97,7 +87,20 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
           }
           const label = new state.Token('text', '', 0)
           label.content = match.label
-          rewritten.push(open, label, new state.Token('link_close', 'a', -1))
+          rewritten.push(open)
+          if (citations) {
+            const icon = new state.Token('span_open', 'span', 1)
+            icon.attrSet('class', 'citation-book')
+            icon.attrSet('aria-hidden', 'true')
+            rewritten.push(icon, new state.Token('span_close', 'span', -1))
+          }
+          rewritten.push(label, new state.Token('link_close', 'a', -1))
+          if (unsourced.has(match.label)) {
+            const tag = new state.Token('text', '', 0)
+            tag.content = ' (not from sources)'
+            rewritten.push(tag)
+            outside.set(occurrence, match.label)
+          }
         }
         if (cursor < child.content.length) {
           const text = new state.Token('text', '', 0)
@@ -141,7 +144,12 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
     : self.renderToken(tokens, index, options)
 }
 
+export function renderWithCitations(source: string, options: MarkdownRenderOptions) {
+  const outside = new Map<number, string>()
+  const environment: MarkdownEnvironment = { ...options, outside }
+  return { html: markdown.render(source, environment), outside }
+}
+
 export function renderMarkdown(source: string, options: MarkdownRenderOptions = {}): string {
-  const environment: MarkdownEnvironment = { ...options }
-  return markdown.render(source, environment)
+  return renderWithCitations(source, options).html
 }

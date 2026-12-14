@@ -1,16 +1,23 @@
 <script setup lang="ts">
 import type { ScriptureTarget } from '@machaira/scripture'
-import { computed } from 'vue'
-import { renderMarkdown, type MarkdownRenderOptions } from '../utils/markdown'
+import { computed, watch } from 'vue'
+import { renderWithCitations, type MarkdownRenderOptions } from '../utils/markdown'
 
 const props = withDefaults(defineProps<MarkdownRenderOptions & { source: string }>(), {
   scriptureLinks: false
 })
 const emit = defineEmits<{ (event: 'open-scripture', target: ScriptureTarget): void }>()
-const rendered = computed(() => renderMarkdown(props.source, {
-  scriptureLinks: props.scriptureLinks,
-  verifyReference: props.verifyReference
-}))
+const rendered = computed(() => renderWithCitations(props.source, props))
+
+// Rechecking another chapter must not log the same occurrence again.
+const logged = new Set<number>()
+watch(rendered, ({ outside }) => {
+  for (const [index, label] of outside) {
+    if (logged.has(index)) continue
+    console.warn('Study partner citation not from sources', label)
+    logged.add(index)
+  }
+}, { immediate: true })
 
 function numericAttribute(link: HTMLAnchorElement, name: string): number | null {
   const raw = link.getAttribute(name)
@@ -35,7 +42,7 @@ function activateLink(event: MouseEvent): void {
 
 <template>
   <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line, vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Delegate native link clicks, including keyboard activation, from Markdown anchors; renderMarkdown escapes raw HTML and validates links. Keep the tag on one line for a local suppression. -->
-  <div class="markdown-content" @click="activateLink" v-html="rendered" />
+  <div class="markdown-content" @click="activateLink" v-html="rendered.html" />
 </template>
 
 <style scoped>
@@ -87,6 +94,24 @@ function activateLink(event: MouseEvent): void {
 .markdown-content :deep(.scripture-reference) {
   font-weight: 600;
   text-decoration-line: underline;
+  text-decoration-style: solid;
+}
+.markdown-content :deep([data-status]::after) { content: attr(data-status); }
+.markdown-content :deep(.citation-book) {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: .25em;
+  vertical-align: -.15em;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M12 6Q7 3 2 5V20Q7 18 12 21Q17 18 22 20V5Q17 3 12 6V21'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .markdown-content :deep(.scripture-reference:has(.citation-book)) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
 }
 .markdown-content :deep(code) {
   border: 1px solid var(--line);
