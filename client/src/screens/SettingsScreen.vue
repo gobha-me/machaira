@@ -2626,7 +2626,7 @@ h1 {
 .provider-group-description {
   margin: 0 0 24px;
   color: var(--ink);
-  font-size: 16px;
+  font-size: 1rem;
 }
 .section-label {
   font-size: 11px;
@@ -2949,7 +2949,7 @@ h1 {
   }
 }
 
-.simple-description { font-size: 16px; line-height: 1.5; margin: 8px 0 0; color: var(--muted); }
+.simple-description { font-size: 1rem; line-height: 1.5; margin: 8px 0 0; color: var(--muted); }
 .simple-settings :deep(button), .simple-settings :deep(select), .simple-settings :deep(input) {
   min-height: 44px;
   min-width: 44px;

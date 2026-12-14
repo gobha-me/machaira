@@ -88,25 +88,38 @@ test('non-scrollable clipping cannot hide a focus centre', async ({ page }) => {
   expect(await auditFocus(page)).toEqual([{ rule: 'focus-obscured', node: '#clipped-stop' }])
 })
 
-test('body text uses computed styles and cannot be baselined', async ({ page }) => {
+test('computed body and paragraph styles fail the matrix gate and cannot be baselined', async ({ page }) => {
   await page.setContent(readFileSync(new URL('./fixtures/body-text-negative.html', import.meta.url), 'utf8'))
   const findings = await auditBodyText(page)
   expect(findings).toEqual([
-    { rule: 'body-font-size', node: '#small' },
-    { rule: 'body-line-height', node: '#tight' },
-    { rule: 'body-line-height', node: '#normal' },
-    { rule: 'body-text-align', node: '#inherited' },
-    { rule: 'body-text-transform', node: '#inherited' }
+    { rule: 'font-size', node: 'html > body' },
+    { rule: 'font-size', node: '#small' },
+    { rule: 'line-height', node: '#tight' },
+    { rule: 'line-height', node: '#normal' },
+    { rule: 'text-align', node: '#justified' },
+    { rule: 'text-transform', node: '#caps' },
+    { rule: 'font-size', node: '#semantic' },
+    { rule: 'line-height', node: '#chapter' },
+    { rule: 'text-align', node: '#book' }
   ])
-  const observations = [{ scope: 'fixture', findings }]
-  expect(manualFailures(['fixture'], observations, []).newFailures).toHaveLength(5)
+  const scope = 'fixture'
+  expect(manualFailures([scope], [{ scope, findings }], []).newFailures).toHaveLength(9)
   for (const finding of findings) {
-    expect(() => manualFailures(['fixture'], observations, [{
-      ...finding, scopes: ['fixture'], reason: 'Short text', issue: 'https://github.com/gobha-me/machaira/issues/432'
-    }])).toThrow(/Invalid/)
+    const entry = { ...finding, scopes: [scope], reason: 'Fixture', issue: 'https://github.com/gobha-me/machaira/issues/432' }
+    expect(() => manualFailures([scope], [], [entry])).toThrow(/Invalid/)
   }
-  await page.setContent('<body id="body" style="font: 15px/1.5 serif">Body text</body>')
-  expect(await auditBodyText(page)).toEqual([{ rule: 'body-font-size', node: '#body' }])
+})
+
+test('body alignment, inherited capitalization and inline verse overrides are checked', async ({ page }) => {
+  await page.setContent(readFileSync(new URL('./fixtures/typography-negative.html', import.meta.url), 'utf8'))
+  expect(await auditBodyText(page)).toEqual([
+    { rule: 'text-align', node: '#body' },
+    { rule: 'font-size', node: '#small' },
+    { rule: 'line-height', node: '#tight' },
+    { rule: 'line-height', node: '#normal' },
+    { rule: 'text-transform', node: '#caps' },
+    { rule: 'font-size', node: '#reading' }
+  ])
 })
 
 test('reader prose is checked even when rendered without paragraph tags', async ({ page }) => {
@@ -118,8 +131,8 @@ test('reader prose is checked even when rendered without paragraph tags', async 
     <p class="sr-only" style="font-size: 12px">Screen reader announcement</p>
   </body>`)
   expect(await auditBodyText(page)).toEqual([
-    { rule: 'body-font-size', node: '#verse' },
-    { rule: 'body-line-height', node: '#compare' },
-    { rule: 'body-text-align', node: '#entry' }
+    { rule: 'font-size', node: '#verse' },
+    { rule: 'line-height', node: '#compare' },
+    { rule: 'text-align', node: '#entry' }
   ])
 })

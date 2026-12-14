@@ -1,18 +1,24 @@
 <!doctype html>
+<html lang="en">
+<title>Body text audit</title>
 <style>
-  body { font: 16px/1.5 sans-serif; }
-  #small { font-size: 0.95rem; }
-  #tight { font: 20px/29px serif; }
-  #normal { line-height: normal; }
-  article { text-align: justify; text-transform: uppercase; }
-  button, [hidden] { font-size: 12px; }
+  body { font-size: 15px; line-height: 1.5 }
+  main { font-size: 16px }
+  section { text-align: justify }
 </style>
-<body id="body">
-  <p id="small">Small.</p>
-  <div role="paragraph" id="tight">Too little leading for larger type.</div>
-  <p id="normal">No guaranteed line height.</p>
-  <article><p id="inherited">Inherited alignment and casing.</p></article>
-  <p>Exactly at both thresholds.</p>
-  <button>Save</button>
-  <p hidden>Hidden paragraph.</p>
+<body>
+  <main>
+    <p>Exactly 16px with 24px line height.</p>
+    <p id="small" style="font-size: 15.9px">Too small.</p>
+    <p id="tight" style="font-size: 20px; line-height: 29px">Too tight for this size.</p>
+    <p id="normal" style="line-height: normal">No guaranteed minimum spacing.</p>
+    <section><p id="justified">Inherited alignment.</p></section>
+    <p id="caps" style="text-transform: uppercase">Forced capitals.</p>
+    <div role="paragraph" id="semantic" style="font-size: 12px">Semantic paragraph.</div>
+    <div class="verses" id="chapter" style="line-height: 1.4">Chapter prose.</div>
+    <article class="entry"><div class="text" id="book" style="text-align: justify">Book prose.</div></article>
+    <p hidden style="font-size: 10px">Hidden paragraph.</p>
+    <button style="font-size: 12px">OK</button>
+  </main>
 </body>
+</html>
