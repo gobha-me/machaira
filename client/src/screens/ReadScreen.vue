@@ -2760,7 +2760,8 @@ h1 {
   }
 }
 
-@media (min-width: 480px) and (max-width: 699.98px) {
+/* Keep two rows and allow the full translation label room at increased text spacing. */
+@media (600px <= width < 700px) {
   .trans-pick {
     max-width: 45vw;
   }

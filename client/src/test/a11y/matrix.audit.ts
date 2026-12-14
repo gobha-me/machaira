@@ -265,11 +265,27 @@ const variants = [
     height: desktopZoom.viewport.height, deviceScaleFactor: desktopZoom.deviceScaleFactor }
 ] as const
 
+const expectedScopes = variants.flatMap(({ readerFont, theme, viewport }) =>
+  screens.filter(screen => !readerFont || !mapScreens.includes(screen)).map(screen => scopeKey({ screen, theme, viewport, readerFont }))).sort()
+const manualScopes = variants.filter(v => !v.readerFont).flatMap(({ theme, viewport }) =>
+  screens.map(screen => scopeKey({ screen, theme, viewport }))).sort()
+
 test('zoom adds one complete default-font pass without multiplying the matrix', () => {
   expect(variants.filter(v => v.deviceScaleFactor === 2)).toEqual([
     { theme: 'paper', readerFont: undefined, viewport: 640, height: 450, deviceScaleFactor: 2 }
   ])
   expect(variants).toHaveLength(readerFonts.length * themes.length * widths.length + 1)
+  const required = screens.map(screen => `paper/640/${screen}`).sort()
+  expect(required).toHaveLength(26)
+  expect(required).toEqual(expect.arrayContaining(['paper/640/map diagram', 'paper/640/map list', 'paper/640/map similarity']))
+  for (const scopes of [expectedScopes, manualScopes]) {
+    expect(scopes.filter(scope => scope.includes('/640/'))).toEqual(required)
+  }
+  const zoomRows = manualBaseline.filter(row => row.scopes.some(scope => required.includes(scope)))
+  for (const row of zoomRows) {
+    expect(row.scopes.every(scope => required.includes(scope))).toBe(true)
+    expect(row.reason).toContain('200% desktop zoom')
+  }
 })
 
 test('screen matrix: new violations and stale baseline entries fail', async ({ browser }, info) => {
@@ -279,10 +295,6 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
   const errors: string[] = []
   const blocked = new Set<string>()
   mkdirSync('a11y-report', { recursive: true })
-  const expectedScopes = variants.flatMap(({ readerFont, theme, viewport }) =>
-    screens.filter(screen => !readerFont || !mapScreens.includes(screen)).map(screen => scopeKey({ screen, theme, viewport, readerFont }))).sort()
-  const manualScopes = variants.filter(v => !v.readerFont).flatMap(({ theme, viewport }) =>
-    screens.map(screen => scopeKey({ screen, theme, viewport }))).sort()
   const summary = () => {
     const { missing, stale } = baselineCoverage(expectedScopes, observations, baseline)
     return JSON.stringify({ observations, errors, blockedHosts: [...blocked].sort(), missingScopes: missing, stale }, null, 2)
