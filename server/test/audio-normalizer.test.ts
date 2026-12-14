@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { AudioValidationError, normalizeRecordedAudio } from '../src/audio-normalizer.ts'
+
+const recording = Buffer.from('recording')
+const durationError = 'Recording duration must be between 1 ms and 60 seconds'
+
+function validationError(message: string) {
+  return (error: unknown) => {
+    assert.ok(error instanceof AudioValidationError)
+    assert.equal(error.message, message)
+    return true
+  }
+}
+
+describe('normalizeRecordedAudio input validation', () => {
+  for (const duration of [0, -1, 60_001, 1.5, NaN]) {
+    it(`rejects a declared duration of ${duration} ms`, async () => {
+      await assert.rejects(
+        normalizeRecordedAudio(recording, 'audio/webm', duration),
+        validationError(durationError)
+      )
+    })
+  }
+
+  it('rejects unsupported recording formats', async () => {
+    await assert.rejects(
+      normalizeRecordedAudio(recording, 'video/mp4', 1000),
+      validationError('Recording format is not supported')
+    )
+  })
+
+  it('rejects empty recordings', async () => {
+    await assert.rejects(
+      normalizeRecordedAudio(Buffer.alloc(0), 'audio/webm', 1000),
+      validationError('Recording is empty')
+    )
+  })
+
+  it('checks duration before format', async () => {
+    await assert.rejects(
+      normalizeRecordedAudio(recording, 'video/mp4', 0),
+      validationError(durationError)
+    )
+  })
+
+  it('accepts mixed-case WebM with codec parameters before checking for empty input', async () => {
+    await assert.rejects(
+      normalizeRecordedAudio(Buffer.alloc(0), 'Audio/WebM; codecs=opus', 1000),
+      validationError('Recording is empty')
+    )
+  })
+})
