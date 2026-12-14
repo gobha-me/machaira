@@ -432,7 +432,11 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
             await page.getByRole('checkbox', { name: /Colour and filter/ }).check()
             await capture('map similarity', async () => {
               await expect(page.getByRole('slider')).toBeVisible()
-              await expect(page.locator('.axis-node')).toHaveCount(66)
+              const axis = page.locator('button.axis-node')
+              await expect(axis).toHaveCount(66)
+              // At 320px the axis straddles the fold and axe misses undersized targets.
+              await axis.first().scrollIntoViewIfNeeded()
+              await expect(axis.first()).toBeInViewport({ ratio: 1 })
             })
           }
         } catch (error) {
