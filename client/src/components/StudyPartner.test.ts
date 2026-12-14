@@ -352,10 +352,11 @@ describe('StudyPartner', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const chats = useChatConversations()
     chats.activeId = 'first'
-    const answer = message('answer', 'assistant', 'John 3:99, Hezekiah 1:1 and John 3:16.', null)
+    const invalid = ['John 3:99', 'Hezekiah 1:1', 'Gideon 1:1', 'Barnabas 2:3']
+    const answer = message('answer', 'assistant', `${invalid.join(', ')} and John 3:16.`, null)
     chats.current = {
       id: 'first', title: 'Saved', createdAt: 100, updatedAt: 100,
-      messages: [{ ...answer, citations: ['John 3:99', 'Hezekiah 1:1', 'John 3:16'].map(label => ({ label, sourceId: null })) }]
+      messages: [{ ...answer, citations: [...invalid, 'John 3:16'].map(label => ({ label, sourceId: null })) }]
     }
     const openDrawer = () => mount(StudyPartner, {
       props: { passage: { reference: 'John 3:16', module: 'WEB', content: 'Verse' }, closable },
@@ -363,7 +364,7 @@ describe('StudyPartner', () => {
     })
     const wrapper = openDrawer()
     await flushPromises()
-    for (const label of ['John 3:99', 'Hezekiah 1:1']) {
+    for (const label of invalid) {
       expect(wrapper.get(`[aria-label="${label}, unverified reference"]`).text()).toBe(label + ' (unverified)')
     }
     expect(wrapper.text()).toContain('John 3:16 (not from sources)')

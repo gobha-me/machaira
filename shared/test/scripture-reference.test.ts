@@ -27,6 +27,14 @@ describe('shared Scripture references', () => {
       { book: 'Ps', chapter: 151, verseStart: 1, verseEnd: 1 })
   })
 
+  it('flags bare unknown names while ignoring times and document labels', () => {
+    const text = 'Gideon 1:1, Worship 10:30, Mass 9:00, Sermon 11:00, Prayer 7:30, Vespers 6:00, Figure 2:1, Table 3:4, Barnabas 2:3.'
+    assert.deepEqual(citationCandidates(text).map(match => [match.label, match.target]), [
+      ['Gideon 1:1', null],
+      ['Barnabas 2:3', null]
+    ])
+  })
+
   it('recognizes full names, aliases, numbered books, and same-chapter ranges', () => {
     assert.deepEqual(parseDisplayTargets('Genesis 1:1; Gen 1:1–3; 1 Cor 13:4-7'), [
       { book: 'Gen', chapter: 1, verseStart: 1, verseEnd: 1 },

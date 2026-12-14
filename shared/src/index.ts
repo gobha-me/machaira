@@ -255,8 +255,13 @@ export function passageVerseNumbers(content: string): Set<number> {
   return new Set(Array.from(content.matchAll(/^(\d+)\. [^\r\n]*\S/gm), match => Number(match[1])))
 }
 
-// Recognize unsupported titles without treating arbitrary schedule labels as books.
-const unsupportedTitles = new Set(['Enoch', 'Hezekiah', 'Jasher', 'Jubilees'])
+// Bare chapter:verse patterns also occur in schedules and document references.
+// An explicit "Book of" still takes precedence over these prose labels.
+const proseLabels = new Set([
+  'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+  'Breakfast', 'Lunch', 'Dinner', 'Service', 'Worship', 'Mass', 'Sermon', 'Prayer', 'Vespers',
+  'Ratio', 'Confession', 'Article', 'Verse', 'Chapter', 'Section', 'Figure', 'Table'
+])
 
 // Only scan gaps so multi-word names like Song of Solomon take precedence.
 export function citationCandidates(text: string) {
@@ -264,9 +269,9 @@ export function citationCandidates(text: string) {
   const candidates: typeof known = []
   let cursor = 0
   function appendUnknown(end: number) {
-    const unknown = /\b(Book\s+of\s+)?(?:[1-4]\s+)?([A-Z][a-z]{2,})\s+\d+:\d+(?:[–-]\d+)?\b/g
+    const unknown = /(?<![\p{L}\p{N}_])(Book\s+of\s+)?(?:[1-4]\s+)?(\p{Lu}\p{Ll}+)\s+\d+:\d+(?:[–-]\d+)?(?![\p{L}\p{N}_])/gu
     for (const match of text.slice(cursor, end).matchAll(unknown)) {
-      if (!match[1] && !unsupportedTitles.has(match[2])) continue
+      if (!match[1] && proseLabels.has(match[2])) continue
       const start = cursor + match.index
       candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
     }
