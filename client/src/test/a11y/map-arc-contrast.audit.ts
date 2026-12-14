@@ -124,9 +124,9 @@ test('Map live hover text uses the same paired L2 distance as the visual tooltip
   } finally { await context.close() }
 })
 
-// E-ink is always opaque. Width identifies inspection and dashes encode similarity.
+// Only unhighlighted E-ink similarity strokes use the shared dash pattern.
 for (const width of widths) {
-  test(`E-ink Map preserves solid and dashed strokes during inspection at ${width}px`, async ({ browser }) => {
+  test(`E-ink Map highlights inspected arcs in solid black above all count widths at ${width}px`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
     try {
       const mock = await mockApp(context, 'eink')
@@ -136,8 +136,7 @@ for (const width of widths) {
       const canvas = page.locator('.map-viewport canvas')
       const strokes = () => readStrokes(canvas)
       const dimensions = await canvas.evaluate(el => ({ width: el.clientWidth, height: el.clientHeight }))
-      const arc = mapArcs(mapFixture(), dimensions.width, dimensions.height).find(a => a.edge.target === 'Rev')!
-      const revelation = page.getByRole('button', { name: 'Rev — Explore Revelation' })
+      const arcs = mapArcs(mapFixture(), dimensions.width, dimensions.height)
       for (const similarity of [false, true]) {
         if (similarity) await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
         await expect.poll(strokes).toHaveLength(similarity ? 2 : 3)
@@ -145,22 +144,41 @@ for (const width of widths) {
         for (const stroke of before) {
           expect(stroke).toMatchObject({ color: '#000000', opacity: 1, dash: similarity ? [6, 4] : [] })
         }
-        const expectInspection = async () => {
+        // The single Psalms link must stand out even beside the reciprocal Revelation pair.
+        const widest = Math.max(...before.map(s => s.width))
+        for (const [book, label, distance] of [['Rev', 'Revelation', '1.00'], ['Ps', 'Psalms', '0.90']] as const) {
+          const arc = arcs.find(a => a.edge.target === book)!
+          const node = page.getByRole('button', { name: `${book} — Explore ${label}` })
           const previous = before.find(s => s.end === arc.x2)!
-          await expect.poll(async () => (await strokes()).at(-1)?.width).toBeGreaterThan(previous.width)
-          const painted = await strokes()
-          expect(painted.slice(0, -1)).toEqual(before.filter(s => s.end !== arc.x2))
-          expect(painted.at(-1)).toEqual({ ...previous, width: expect.any(Number) })
+          if (book === 'Ps') expect(previous.width).toBeLessThan(widest)
+          const expectInspection = async () => {
+            await expect.poll(async () => (await strokes()).at(-1)?.width).toBeGreaterThan(widest)
+            const painted = await strokes()
+            expect(painted.slice(0, -1)).toEqual(before.filter(s => s.end !== arc.x2))
+            expect(painted.at(-1)).toEqual({ ...previous, dash: [], width: expect.any(Number) })
+            expect(painted.at(-1)!.width).toBeGreaterThanOrEqual(3)
+            if (similarity) {
+              const text = `L2 distance ${distance}`
+              await expect(page.getByRole('tooltip')).toContainText(text)
+              await expect(page.locator('.hover-detail[aria-live="polite"]')).toContainText(text)
+            }
+          }
+          await node.focus()
+          await expectInspection()
+          await node.blur()
+          await expect.poll(strokes).toEqual(before)
+          await canvas.hover({ position: { x: (arc.x1 + arc.x2) / 2, y: arc.y - arc.rise } })
+          await expectInspection()
+          await page.getByRole('heading', { name: 'The cross-link map' }).hover()
+          await expect.poll(strokes).toEqual(before)
         }
-        await revelation.focus()
-        await expectInspection()
-        await revelation.blur()
-        await expect.poll(strokes).toEqual(before)
-        await canvas.hover({ position: { x: (arc.x1 + arc.x2) / 2, y: arc.y - arc.rise } })
-        await expectInspection()
-        await page.getByRole('heading', { name: 'The cross-link map' }).hover()
-        await expect.poll(strokes).toEqual(before)
       }
+      await page.getByRole('button', { name: 'Show accessible list' }).click()
+      await expect(page.locator('.link-list li')).toHaveText([
+        /Genesis → Revelation.*L2 distance 0\.50/,
+        /Revelation → Genesis.*L2 distance 1\.50/,
+        /Genesis → Psalms.*L2 distance 0\.90/
+      ])
       mock.assertMocked()
     } finally { await context.close() }
   })
