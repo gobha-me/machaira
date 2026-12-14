@@ -7,10 +7,10 @@ for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 800 })
     const mock = await mockApp(context, 'paper')
     const summary = { id: 'saved', title: 'Genesis', createdAt: 100, updatedAt: 100 }
-    const labels = ['Genesis 1:1', 'Genesis 1:2', 'Genesis 1:3']
+    const labels = ['Genesis 1:1', 'Genesis 1:2', 'Genesis 1:3', 'Gen 1']
     const message = {
       id: 'answer', role: 'assistant', status: 'complete', createdAt: 100,
-      content: labels.join(', ') + ' and Gideon 1:1.',
+      content: labels.slice(0, 3).join(', ') + ', Gideon 1:1 and Gen 1.',
       citations: labels.map((label, index) => ({ label, sourceId: index === 2 ? null : 'S1' }))
     }
     await page.route('**/api/ai/provider', route => route.fulfill({
@@ -28,23 +28,30 @@ for (const width of [320, 390]) {
     await expect(links).toHaveText(labels)
     await expect(reply).toContainText('(not from sources)')
     await expect(links.locator('.citation-book[aria-hidden="true"]')).toHaveCount(labels.length)
-    const boxes = await links.evaluateAll(nodes => nodes.map(node => {
+    for (const link of await links.all()) {
+      await expect(link).toHaveCSS('text-decoration-line', 'underline')
+      await expect(link).toHaveCSS('text-decoration-style', 'solid')
+      await expect(link).toHaveCSS('min-width', '44px')
+    }
+    const invalid = reply.getByLabel('Gideon 1:1, unverified reference')
+    await expect(invalid).toHaveText('Gideon 1:1 (unverified)')
+    const boxes = await links.or(invalid).evaluateAll(nodes => nodes.map(node => {
       const { left, right, top, bottom, height } = node.getBoundingClientRect()
-      const hitsLink = [top + 1, bottom - 1].every(y =>
-        document.elementFromPoint((left + right) / 2, y)?.closest('a') === node)
-      return { left, right, top, bottom, height, hitsLink }
+      const hitsCitation = [top + 1, bottom - 1].every(y => {
+        const hit = document.elementFromPoint((left + right) / 2, y)
+        return node.matches('a') ? hit?.closest('a') === node : node.contains(hit) && !hit?.closest('a')
+      })
+      return { left, right, top, bottom, height, hitsCitation }
     }))
+    expect(boxes).toHaveLength(labels.length + 1)
     for (const [index, box] of boxes.entries()) {
-      await expect(links.nth(index)).toHaveCSS('text-decoration-line', 'underline')
-      await expect(links.nth(index)).toHaveCSS('text-decoration-style', 'solid')
       expect(box.right - box.left).toBeGreaterThanOrEqual(44)
       expect(box.height).toBeGreaterThanOrEqual(44)
-      expect(box.hitsLink).toBe(true)
+      expect(box.hitsCitation).toBe(true)
       for (const other of boxes.slice(index + 1)) {
         expect(box.right <= other.left || box.bottom <= other.top).toBe(true)
       }
     }
-    await expect(reply.getByLabel('Gideon 1:1, unverified reference')).toHaveText('Gideon 1:1 (unverified)')
     mock.assertMocked()
   })
 }

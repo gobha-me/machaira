@@ -255,15 +255,21 @@ export function passageVerseNumbers(content: string): Set<number> {
   return new Set(Array.from(content.matchAll(/^(\d+)\. [^\r\n]*\S/gm), match => Number(match[1])))
 }
 
+const unsupportedTitles = new Set(['Enoch', 'Hezekiah', 'Jasher', 'Jubilees'])
+
 // For bare unknown names, treat zero-padded minutes and quarter hours as
 // schedule times. Keep explicit titles, numbered books and verse ranges.
 const clockTime = /\s(?:[01]?\d|2[0-3]):(?:0\d|15|30|45)$/
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const proseNouns = [
+  ...weekdays, 'Breakfast', 'Lunch', 'Dinner', 'Service', 'Mass', 'Sermon', 'Prayer', 'Meeting',
+  'Ratio', 'Score', 'Page', 'Confession', 'Article', 'Verse', 'Chapter', 'Section', 'Figure', 'Table', 'Step'
+]
 const proseLabels = new Set([
-  ...weekdays.flatMap(day => [day, day + 's', day.slice(0, 3)]),
-  'Tues', 'Weds', 'Thur', 'Thurs',
-  'Breakfast', 'Lunch', 'Dinner', 'Service', 'Worship', 'Mass', 'Sermon', 'Prayer', 'Vespers',
-  'Ratio', 'Odds', 'Score', 'Page', 'Confession', 'Article', 'Verse', 'Chapter', 'Section', 'Figure', 'Table'
+  ...proseNouns.flatMap(noun => [noun, noun + (/(?:ch|ss)$/.test(noun) ? 'es' : 's')]),
+  ...weekdays.map(day => day.slice(0, 3)), 'Tues', 'Weds', 'Thur', 'Thurs',
+  'Worship', 'Vespers', 'Odds',
+  'See', 'Compare', 'Read', 'Consider', 'Note', 'Review', 'Study', 'Discuss', 'Remember'
 ])
 
 // Only scan gaps so multi-word names like Song of Solomon take precedence.
@@ -274,7 +280,8 @@ export function citationCandidates(text: string) {
   function appendUnknown(end: number) {
     const unknown = /(?<![\p{L}\p{N}_])((?:Book\s+of\s+)?(?:[1-4]\s+)?)(\p{Lu}\p{Ll}{2,})\s+\d+:\d+(?:[–-]\d+)?(?![\p{L}\p{N}_])/gu
     for (const match of text.slice(cursor, end).matchAll(unknown)) {
-      if (!match[1] && (proseLabels.has(match[2]) || clockTime.test(match[0]))) continue
+      const [, prefix, name] = match
+      if (!prefix && !unsupportedTitles.has(name) && (proseLabels.has(name) || clockTime.test(match[0]))) continue
       const start = cursor + match.index
       candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
     }

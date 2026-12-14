@@ -45,6 +45,23 @@ describe('shared Scripture references', () => {
     assert.deepEqual(citationCandidates(text), [])
   })
 
+  it('flags unsupported titles even when chapter and verse resemble a time', () => {
+    for (const label of ['Enoch 3:15', 'Hezekiah 1:45', 'Jasher 10:30', 'Jubilees 1:00', 'Jubilees 2:30']) {
+      assert.deepEqual(citationCandidates(label), [
+        { start: 0, end: label.length, label, target: null, reason: 'invalid' }
+      ], label)
+    }
+  })
+
+  it('leaves lead-ins, instructions and plural prose labels untouched', () => {
+    const text = [
+      'See 3:16', 'Compare 2:4', 'Read 5:1', 'Step 1:2', 'Meeting 2:20',
+      'Verses 1:2', 'Chapters 3:4', 'Pages 2:3', 'Articles 3:1', 'Sections 4:2',
+      'Figures 1:2', 'Tables 3:4', 'Ratios 2:1', 'Services 9:20', 'Masses 8:40'
+    ].join(', ')
+    assert.deepEqual(citationCandidates(text), [])
+  })
+
   it('preserves Unicode names and references with evidence beyond a clock time', () => {
     const text = 'Ézéchias 1:1, John 10:30, Book of Morning 6:30, Enoch 3:15–17, Jasher 24:45'
     assert.deepEqual(citationCandidates(text).map(m => [m.label, m.target?.book, 'reason' in m && m.reason]), [
