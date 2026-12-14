@@ -35,6 +35,7 @@
 - #439 — Visible keyboard focus restored on form and graph controls (closes #435)
 - #440, #441 — Settings theme choices and general-book labels stay readable with increased text spacing (closes #436, #437)
 - #458 — Stronger contrast for inspected Map arcs (closes #443)
+- #513 — E-ink Map arcs: the hovered or focused arc is solid black and heavier than every other arc, and similarity links show their L2 distance as text (closes #471)
 - #462 — Font comparison cards have short names for screen readers (closes #459)
 - #514 — Keyboard focus stays visible around reader pickers and passage panels (closes #434)
 - Landmarks and headings: #386, #390, #391 (closes #315, #317, #318)
