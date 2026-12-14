@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { ReaderFont } from '@machaira/scripture'
-import { computed, onBeforeUnmount, useId } from 'vue'
-import { createReadAloudController } from '../../composables/useReadAloud'
+import { computed, onBeforeUnmount, useId, watch } from 'vue'
+import type { TtsConfig } from '../../services/api'
+import { createReadAloudController, readAloudConfig } from '../../composables/useReadAloud'
 import { READER_FONTS, READER_FONT_SAMPLE, readerFontFamily } from '../../readerFonts'
 
 const props = defineProps<{
@@ -10,6 +11,7 @@ const props = defineProps<{
   lineHeight: number
   extraSpacing: boolean
   browserVoice: string | null
+  ttsConfig?: TtsConfig
 }>()
 defineEmits<{ 'update:modelValue': [value: ReaderFont | null] }>()
 const pickerId = useId()
@@ -18,17 +20,22 @@ const options = READER_FONTS.map(option => ({ ...option, id: `${pickerId}-${opti
 const sample = createReadAloudController({
   verses: () => [{ n: 1, text: READER_FONT_SAMPLE }],
   startVerse: () => 1,
-  // Like the first-setup voice preview, always use the device's speech.
-  // An unset or unavailable member voice leaves the utterance voice unset,
-  // allowing the browser to choose its default.
-  config: () => ({ order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }),
+  config: (): TtsConfig => {
+    // First setup has only the device voice selected in the wizard.
+    if (!props.ttsConfig) return { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }
+    const config = readAloudConfig(props.ttsConfig, props.browserVoice)
+    if (config.order.includes('browser')) return config
+    return { ...config, order: [...config.order, 'browser'] }
+  },
   browserVoice: () => props.browserVoice
 })
-const { active, completed, error, supported } = sample
+const { active, completed, error, supported, needsAudioGesture } = sample
 const playingSample = computed(() => active.value && !completed.value && !error.value)
-onBeforeUnmount(() => {
+function stopSample() {
   if (active.value) sample.stop()
-})
+}
+watch(() => props.ttsConfig, stopSample, { deep: true })
+onBeforeUnmount(stopSample)
 </script>
 
 <template>
@@ -43,6 +50,14 @@ onBeforeUnmount(() => {
       @click="playingSample ? sample.stop() : sample.start()"
     >
       {{ playingSample ? 'Stop sample' : 'Hear this verse' }}
+    </button>
+    <button
+      v-if="needsAudioGesture"
+      class="hear-verse"
+      type="button"
+      @click="sample.recoverAudio"
+    >
+      Resume sample
     </button>
     <div
       v-if="!supported"

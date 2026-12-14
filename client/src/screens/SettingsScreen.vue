@@ -1109,6 +1109,7 @@ async function cancelSemanticIndex(): Promise<void> {
               :line-height="settings.lineHeight"
               :extra-spacing="settings.extraSpacing"
               :browser-voice="settings.browserVoiceURI ?? null"
+              :tts-config="ttsProvider.ready ? ttsProvider.config : undefined"
               @update:model-value="settings.setReaderFont"
             />
           </div>
