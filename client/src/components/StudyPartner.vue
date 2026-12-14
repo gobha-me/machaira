@@ -552,6 +552,14 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .stream-status { margin-left: 4px; color: var(--muted); font-size: 12px; font-style: italic; }
 @media (max-width: 768px) {
   .partner { width: 100%; flex: 1; }
+  .assistant-message :deep(.scripture-reference),
+  .assistant-message :deep(.citation-status) {
+    display: inline-flex;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+    vertical-align: middle;
+  }
   .model { display: none; }
   .history-wrap { position: static; }
   .history-menu { right: 14px; top: calc(100% - 4px); width: min(340px, calc(100vw - 28px)); }

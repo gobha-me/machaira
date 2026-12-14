@@ -67,6 +67,7 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
             if (verified !== null && (!citations || verified !== 'failed')) text.content += ' (unverified)'
             if (citations) {
               const status = new state.Token('span_open', 'span', 1)
+              status.attrSet('class', 'citation-status')
               status.attrSet('role', 'img')
               status.attrSet('aria-label', match.label + (verified === null ? ', pending verification' : ', unverified reference'))
               if (verified === null || verified === 'failed') {

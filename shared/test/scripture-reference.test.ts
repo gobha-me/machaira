@@ -27,6 +27,56 @@ describe('shared Scripture references', () => {
       { book: 'Ps', chapter: 151, verseStart: 1, verseEnd: 1 })
   })
 
+  it('flags bare unknown names while ignoring times and document labels', () => {
+    const text = 'Gideon 1:1, Worship 10:30, Mass 9:00, Sermon 11:00, Prayer 7:30, Vespers 6:00, Figure 2:1, Table 3:4, Barnabas 2:3.'
+    assert.deepEqual(citationCandidates(text).map(match => [match.label, match.target]), [
+      ['Gideon 1:1', null],
+      ['Barnabas 2:3', null]
+    ])
+  })
+
+  it('ignores short words, clock times, weekdays and other prose labels', () => {
+    const text = [
+      'At 10:30 we gather', 'By 5:00', 'On 7:30', 'Up 3:1',
+      'Morning 6:30', 'Evening 7:00', 'Noon 12:00', 'Doors 6:30', 'Class 3:15',
+      'Arrival 08:05', 'Departure 23:45', 'Mon 9:00', 'Sundays 10:30', 'Thurs 9:17',
+      'Tuesdays 8:22', 'Odds 3:1', 'Score 2:1', 'Page 3:4'
+    ].join(', ')
+    assert.deepEqual(citationCandidates(text), [])
+  })
+
+  it('flags bare unknown names even when chapter and verse resemble a time', () => {
+    for (const label of [
+      'Enoch 3:15', 'Hezekiah 1:45', 'Jasher 10:30', 'Jubilees 1:00', 'Jubilees 2:30',
+      'Gideon 1:15', 'Gideon 2:30', 'Barnabas 3:45', 'Gideon 1:05', 'Gideon 12:00'
+    ]) {
+      assert.deepEqual(citationCandidates(label), [
+        { start: 0, end: label.length, label, target: null, reason: 'invalid' }
+      ], label)
+    }
+  })
+
+  it('leaves lead-ins, instructions and plural prose labels untouched', () => {
+    const text = [
+      'See 3:16', 'Compare 2:4', 'Read 5:1', 'Step 1:2', 'Meeting 2:20',
+      'Verses 1:2', 'Chapters 3:4', 'Pages 2:3', 'Articles 3:1', 'Sections 4:2',
+      'Figures 1:2', 'Tables 3:4', 'Ratios 2:1', 'Services 9:20', 'Masses 8:40'
+    ].join(', ')
+    assert.deepEqual(citationCandidates(text), [])
+  })
+
+  it('preserves Unicode names and references with evidence beyond a clock time', () => {
+    const text = 'Ézéchias 1:1, John 10:30, Book of Morning 6:30, Enoch 3:15–17, Jasher 24:45, Song of Songs 2:1'
+    assert.deepEqual(citationCandidates(text).map(m => [m.label, m.target?.book, 'reason' in m && m.reason]), [
+      ['Ézéchias 1:1', undefined, 'invalid'],
+      ['John 10:30', 'John', false],
+      ['Book of Morning 6:30', undefined, 'invalid'],
+      ['Enoch 3:15–17', undefined, 'invalid'],
+      ['Jasher 24:45', undefined, 'invalid'],
+      ['Song of Songs 2:1', 'Song', false]
+    ])
+  })
+
   it('recognizes full names, aliases, numbered books, and same-chapter ranges', () => {
     assert.deepEqual(parseDisplayTargets('Genesis 1:1; Gen 1:1–3; 1 Cor 13:4-7'), [
       { book: 'Gen', chapter: 1, verseStart: 1, verseEnd: 1 },

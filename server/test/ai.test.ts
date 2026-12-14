@@ -317,7 +317,7 @@ describe('AI provider streaming', () => {
       requests.push({ url: request.url ?? '', headers: request.headers, body: payload })
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       if (payload.model === 'llama-test') {
-        response.end('data: {"choices":[{"delta":{"content":"John 1:1, John 3:99, Hezekiah 1:1, Jasher 1:1 and John 3:16."}}]}\n\ndata: [DONE]\n\n')
+        response.end('data: {"choices":[{"delta":{"content":"John 1:1, John 3:99, Hezekiah 1:1, Gideon 1:1, Barnabas 2:3, Jasher 1:1 and John 3:16."}}]}\n\ndata: [DONE]\n\n')
       } else if (request.url?.endsWith('/messages')) {
         response.write('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Grace"}}\n\n')
         response.end('event: message_stop\ndata: {"type":"message_stop"}\n\n')
@@ -380,6 +380,8 @@ describe('AI provider streaming', () => {
         { label: 'John 1:1', sourceId: 'S1' },
         { label: 'John 3:99', sourceId: null },
         { label: 'Hezekiah 1:1', sourceId: null },
+        { label: 'Gideon 1:1', sourceId: null },
+        { label: 'Barnabas 2:3', sourceId: null },
         { label: 'Jasher 1:1', sourceId: null },
         { label: 'John 3:16', sourceId: null }
       ]
