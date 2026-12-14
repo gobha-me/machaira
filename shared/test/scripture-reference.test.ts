@@ -13,12 +13,14 @@ import {
 describe('shared Scripture references', () => {
   it('ignores prose between citations and preserves known multi-word names and offsets', () => {
     const prose = 'Service 10:30, Ratio 3:1, Westminster Confession 1:6, Article 2:4, Monday 10:30, Verse 3:16, Lunch 12:30'
-    const text = 'Book of Imaginary 1:2, ' + prose + ', Song of Solomon 2:1 and Hezekiah 1:1.'
+    const text = 'Book of Imaginary 1:2, ' + prose + ', Song of Solomon 2:1 and Hezekiah 1:1, Jasher 1:1, Enoch 2:3–5.'
     const matches = citationCandidates(text)
     assert.deepEqual(matches.map(m => [m.label, m.target?.book, 'reason' in m && m.reason]), [
       ['Book of Imaginary 1:2', undefined, 'invalid'],
       ['Song of Solomon 2:1', 'Song', false],
-      ['Hezekiah 1:1', undefined, 'invalid']
+      ['Hezekiah 1:1', undefined, 'invalid'],
+      ['Jasher 1:1', undefined, 'invalid'],
+      ['Enoch 2:3–5', undefined, 'invalid']
     ])
     for (const { start, end, label } of matches) assert.equal(text.slice(start, end), label)
     assert.deepEqual(citationCandidates('Psalms 151:1')[0].target,

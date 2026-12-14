@@ -280,9 +280,11 @@ describe('StudyPartner', () => {
     useAiProvider().ready = true
     loadPassage('John', 1, 1)
     useReader().books.push({ code: 'Gen', name: 'Genesis', section: 'ot', chapters: 50 })
+    let resolveRetry!: (value: ReturnType<typeof chapter>) => void
+    const retry = new Promise<ReturnType<typeof chapter>>(resolve => { resolveRetry = resolve })
     const fetchChapter = vi.spyOn(api, 'chapter')
       .mockRejectedValueOnce(new Error('Offline'))
-      .mockResolvedValue(chapter('Gen', 1, 1))
+      .mockReturnValueOnce(retry)
     const chats = useChatConversations()
     chats.activeId = 'first'
     chats.current = {
@@ -306,7 +308,25 @@ describe('StudyPartner', () => {
     expect(wrapper.text()).toContain('Genesis 1:1 and Genesis 1:2.')
     expect(wrapper.find('a.scripture-reference').exists()).toBe(false)
 
+    chats.current.messages.push(message('other', 'assistant', 'See John 1:1.', null, 'streaming'))
+    await flushPromises()
+    chats.current.messages[1].content = 'No other references.'
+    chats.current.messages[1].status = 'completed'
+    await flushPromises()
+    useReader().data = chapter('John', 1, 1)
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[aria-label$="unverified reference"]')).toHaveLength(2)
+
     chats.current.messages.push(message('next', 'assistant', 'See Genesis 1:1.', null))
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('[data-status=" (unverified)"]')).toHaveLength(3)
+    useReader().data = chapter('John', 1, 1)
+    await flushPromises()
+    expect(fetchChapter).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('[data-status=" (unverified)"]')).toHaveLength(3)
+    resolveRetry(chapter('Gen', 1, 1))
     await flushPromises()
     expect(fetchChapter).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('a.scripture-reference').map(a => a.text())).toEqual(['Genesis 1:1', 'Genesis 1:1'])

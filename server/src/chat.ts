@@ -139,8 +139,10 @@ function citations(content: string, turn?: MessageRow): StudyCitation[] {
     if (!source || !target || source.book !== target.book || source.chapter !== target.chapter) return outside
     if (source.verseStart !== null && (target.verseStart === null || target.verseStart < source.verseStart
       || target.verseEnd! > source.verseEnd!)) return outside
-    // Numbered chapter text can omit empty verses. Native text selections have only bounds.
-    if (target.verseStart !== null && (source.verseStart === null || numbers.size > 0)) {
+    // Without verse markers rely on the passage bounds. For a whole chapter,
+    // use Psalm 119's length as a ceiling until the client checks the module.
+    if (!numbers.size && source.verseStart === null && (target.verseEnd ?? 0) > 176) return outside
+    if (target.verseStart !== null && numbers.size > 0) {
       for (let n = target.verseStart; n <= target.verseEnd!; n++) {
         if (!numbers.has(n)) return outside
       }

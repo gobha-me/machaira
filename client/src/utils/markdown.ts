@@ -64,7 +64,7 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
           if (!match.target || verified !== true) {
             const text = new state.Token('text', '', 0)
             text.content = match.label
-            if (verified !== null && verified !== 'failed') text.content += ' (unverified)'
+            if (verified !== null && (!citations || verified !== 'failed')) text.content += ' (unverified)'
             if (citations) {
               const status = new state.Token('span_open', 'span', 1)
               status.attrSet('role', 'img')

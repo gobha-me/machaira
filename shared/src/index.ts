@@ -245,16 +245,22 @@ export interface StudyCitation {
   sourceId: string | null
 }
 
+// Common labels for times, ratios and non-scriptural document references.
+const nonBookWords = new Set([
+  'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+  'Today', 'Tomorrow', 'Yesterday', 'Breakfast', 'Lunch', 'Dinner', 'Service', 'Meeting', 'Time',
+  'Ratio', 'Scale', 'Score', 'Article', 'Section', 'Confession', 'Chapter', 'Verse', 'Verses', 'Page'
+])
+
 // Only scan gaps so multi-word names like Song of Solomon take precedence.
 export function citationCandidates(text: string) {
   const known = findDisplayReferenceCandidates(text)
   const candidates: typeof known = []
   let cursor = 0
   function appendUnknown(end: number) {
-    // Require a book cue except for the fictitious book Hezekiah.
-    // A capitalized word and a time (Monday 10:30) are ordinary prose.
-    const unknown = /\b(?:Book\s+of\s+(?:[1-4]\s+)?[A-Z][a-z]{2,}|Hezekiah)\s+\d+:\d+(?:[–-]\d+)?\b/g
+    const unknown = /\b(Book\s+of\s+)?(?:[1-4]\s+)?([A-Z][a-z]{2,})\s+\d+:\d+(?:[–-]\d+)?\b/g
     for (const match of text.slice(cursor, end).matchAll(unknown)) {
+      if (!match[1] && nonBookWords.has(match[2])) continue
       const start = cursor + match.index
       candidates.push({ start, end: start + match[0].length, label: match[0], target: null, reason: 'invalid' })
     }
