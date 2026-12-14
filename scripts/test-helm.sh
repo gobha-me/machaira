@@ -90,6 +90,13 @@ test "$(grep -Ec '^        - name: (stt|tts)$' "${chart_test_dir}/custom-probes.
 render live -f "${chart_dir}/../values-live.yaml" --set inference.stt.mode=bundled,inference.tts.mode=bundled
 grep -Fxq '          image: "ghcr.io/gobha-me/machaira:0.23.0@sha256:6d66583afc7b35329af55a9893b2cdd4490db77ff05652c5808e29679ad2df4d"' "${chart_test_dir}/live.yaml"
 
+# Reusing 0.19.4 values can leave both new probe maps absent. Helm treats
+# null overrides as deletions when coalescing the chart defaults.
+render reused-values -f "${chart_dir}/../values-live.yaml" \
+  --set inference.stt.mode=bundled,inference.tts.mode=bundled \
+  --set inference.stt.livenessProbe=null,inference.tts.livenessProbe=null
+diff -u "${chart_test_dir}/live.yaml" "${chart_test_dir}/reused-values.yaml"
+
 render plain-tag --set-string image.tag=1.2.3
 grep -Fxq '          image: "ghcr.io/gobha-me/machaira:1.2.3"' "${chart_test_dir}/plain-tag.yaml"
 
