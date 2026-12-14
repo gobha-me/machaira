@@ -34,7 +34,7 @@ const axis = computed(() => {
   })).filter((item) => item.width > 0 && item.left + item.width > 0 && item.left < size.value.width && item.top >= 0 && item.top < size.value.height)
 })
 // Keep the original tick positions even when the controls need multiple rows.
-const wrapAxis = computed(() => (axis.value[0]?.width ?? 0) < 24)
+const wrapAxis = computed(() => axis.value.some(item => item.width < 24))
 const labels = computed(() => new Map(props.payload.nodes.map((node) => [node.id, node.label])))
 const overview = computed(() => props.payload.nodes.every((node) => node.chapter === null && node.verse === null))
 
@@ -349,10 +349,11 @@ canvas { display: block; width: 100%; height: clamp(240px, 39vh, 380px); }
 .axis-node { position: absolute; box-sizing: border-box; height: 40px; padding: 12px 0 0; border: 0; border-top: 5px solid var(--node-color); border-radius: 0; background: transparent; color: var(--muted); font: 10px var(--member-font, sans-serif); text-align: center; cursor: pointer; }
 .wrap-axis { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 3px; touch-action: auto; cursor: auto; }
 .wrap-axis canvas { grid-column: 1 / -1; touch-action: none; cursor: grab; }
-.wrap-axis .axis-node { position: relative; height: 36px; padding: 0; font-size: 12px; color: var(--ink); }
+.wrap-axis .axis-node { position: relative; min-width: 0; height: auto; min-height: 36px; padding: 4px 2px; font-size: 12px; color: var(--ink); }
 .axis-tick { position: absolute; height: 5px; pointer-events: none; }
-.axis-tick span { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); color: var(--muted); font: 10px var(--member-font, sans-serif); }
+.axis-tick span { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); color: var(--muted); background: var(--paper); font: 10px var(--member-font, sans-serif); }
 .axis-node span { display: block; white-space: nowrap; pointer-events: none; }
+.wrap-axis .axis-node span { white-space: normal; overflow-wrap: anywhere; }
 .label-hidden { visibility: hidden; }
 .axis-node:hover, .axis-node:focus-visible { background: var(--paper); color: var(--ink); z-index: 1; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

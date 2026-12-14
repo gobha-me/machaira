@@ -152,6 +152,19 @@ test('all 66 map targets fit without overlap and match their names at both audit
         expect(usable, `${screen} at ${width}px`).toBe(66)
         const result = await audit(page, { screen, viewport: width, theme: 'paper' }, [])
         expect(result.findings.filter(f => ['label-content-name-mismatch', 'target-size'].includes(f.rule))).toEqual([])
+        const spacing = await page.addStyleTag({
+          content: '* { line-height: 1.5 !important; letter-spacing: 0.12em !important; word-spacing: 0.16em !important; }'
+        })
+        const contained = await buttons.evaluateAll(nodes => nodes.filter(node => {
+          const button = node.getBoundingClientRect()
+          const range = document.createRange()
+          range.selectNodeContents(node.querySelector('span')!)
+          const text = range.getBoundingClientRect()
+          return text.width > 0 && text.height > 0 && text.left >= button.left && text.right <= button.right
+            && text.top >= button.top && text.bottom <= button.bottom
+        }).length)
+        expect(contained, `${screen} labels with increased spacing at ${width}px`).toBe(66)
+        await spacing.evaluate(style => { style.parentNode!.removeChild(style) })
       }
       // A canvas drag must not suppress the next click on a wrapped button.
       const canvas = page.locator('canvas')
