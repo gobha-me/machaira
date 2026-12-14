@@ -83,6 +83,28 @@ test('Map similarity keeps the density overview when the threshold excludes no d
   } finally { await context.close() }
 })
 
+test('Map inspects the remaining arcs when only an unscored edge is hidden at maximum 2', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
+  try {
+    const mock = await mockApp(context, 'paper')
+    await recordStrokes(context)
+    const page = await context.newPage()
+    await page.goto('/#/map')
+    const canvas = page.locator('.map-viewport canvas')
+    await expect.poll(() => readStrokes(canvas)).toHaveLength(3)
+    await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
+    await expect(page.getByRole('slider')).toHaveValue('2')
+    expect(mapDistances({})).toEqual([0.5, 1.5, 0.9, null])
+    await expect.poll(() => readStrokes(canvas)).toHaveLength(2)
+    for (const stroke of await readStrokes(canvas)) {
+      expect(stroke.opacity).toBe(1)
+      expect(stroke.width).toBeGreaterThanOrEqual(2.5)
+    }
+    await expect(page.locator('.map-explanation')).not.toContainText('Faint overview')
+    mock.assertMocked()
+  } finally { await context.close() }
+})
+
 test('Map live hover text uses the same paired L2 distance as the visual tooltip at 320px', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
   try {
@@ -102,6 +124,49 @@ test('Map live hover text uses the same paired L2 distance as the visual tooltip
   } finally { await context.close() }
 })
 
+// E-ink is always opaque. Width identifies inspection and dashes encode similarity.
+for (const width of widths) {
+  test(`E-ink Map preserves solid and dashed strokes during inspection at ${width}px`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width, height: 900 } })
+    try {
+      const mock = await mockApp(context, 'eink')
+      await recordStrokes(context)
+      const page = await context.newPage()
+      await page.goto('/#/map')
+      const canvas = page.locator('.map-viewport canvas')
+      const strokes = () => readStrokes(canvas)
+      const dimensions = await canvas.evaluate(el => ({ width: el.clientWidth, height: el.clientHeight }))
+      const arc = mapArcs(mapFixture(), dimensions.width, dimensions.height).find(a => a.edge.target === 'Rev')!
+      const revelation = page.getByRole('button', { name: 'Rev — Explore Revelation' })
+      for (const similarity of [false, true]) {
+        if (similarity) await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
+        await expect.poll(strokes).toHaveLength(similarity ? 2 : 3)
+        const before = await strokes()
+        for (const stroke of before) {
+          expect(stroke).toMatchObject({ color: '#000000', opacity: 1, dash: similarity ? [6, 4] : [] })
+        }
+        const expectInspection = async () => {
+          const previous = before.find(s => s.end === arc.x2)!
+          await expect.poll(async () => (await strokes()).at(-1)?.width).toBeGreaterThan(previous.width)
+          const painted = await strokes()
+          expect(painted.slice(0, -1)).toEqual(before.filter(s => s.end !== arc.x2))
+          expect(painted.at(-1)).toEqual({ ...previous, width: expect.any(Number) })
+        }
+        await revelation.focus()
+        await expectInspection()
+        await revelation.blur()
+        await expect.poll(strokes).toEqual(before)
+        await canvas.hover({ position: { x: (arc.x1 + arc.x2) / 2, y: arc.y - arc.rise } })
+        await expectInspection()
+        await page.getByRole('heading', { name: 'The cross-link map' }).hover()
+        await expect.poll(strokes).toEqual(before)
+      }
+      mock.assertMocked()
+    } finally { await context.close() }
+  })
+}
+
+// Only colour themes use translucent density strokes.
 for (const theme of themes) for (const width of widths) {
   test(`Map inspection strokes clear 3:1 at ${theme}/${width}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 } })

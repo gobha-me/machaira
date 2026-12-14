@@ -30,6 +30,10 @@ export function mapArcWeight(count: number, maximum: number) {
   return { opacity: 0.025 + strength * 0.5, width: 0.4 + strength * 3.6 }
 }
 
+export function withinMapThreshold(distance: number | null | undefined, maximum: number) {
+  return distance != null && Number.isFinite(distance) && distance >= 0 && Number.isFinite(maximum) && distance <= maximum
+}
+
 /** Geometry is independent of canvas so the same bounded work is exercised in CI. */
 export function mapArcs(payload: CrossReferenceMapPayload, width: number, height: number, filter?: { distances: Array<number | null>; maximum: number }): MapArc[] {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 40 || height < 80) return []
@@ -44,7 +48,7 @@ export function mapArcs(payload: CrossReferenceMapPayload, width: number, height
     if (source === undefined || target === undefined || !Number.isSafeInteger(edge.count) || edge.count < 1) return
     const distance = filter?.distances[index] ?? null
     // Filter directed edges before combining reciprocal pairs, so missing scores never leak in.
-    if (filter && (distance === null || !Number.isFinite(distance) || distance < 0 || !Number.isFinite(filter.maximum) || distance > filter.maximum)) return
+    if (filter && !withinMapThreshold(distance, filter.maximum)) return
     const pair = JSON.stringify([Math.min(source, target), Math.max(source, target)])
     const existing = overview ? pairs.get(pair) : undefined
     if (existing) {

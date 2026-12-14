@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { CrossReferenceMapPayload, CrossReferenceMapEdge, CrossReferenceMapNode } from '@machaira/scripture'
 import type { ThemeId } from '../theme'
-import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
+import { mapArcs, hitMapArc, mapArcColor, mapArcWeight, withinMapThreshold, initialMapViewport, panMap, zoomMap, type MapArc } from '../utils/crossReferenceMap'
 
 const props = withDefaults(defineProps<{ payload: CrossReferenceMapPayload; distances: Array<number | null>; similarity: boolean; maximum: number; canOpen?: boolean; theme?: ThemeId }>(), { canOpen: true, theme: 'paper' })
 const emit = defineEmits<{ preview: [arc: Pick<MapArc, 'edge' | 'distance'> | null]; open: [edge: CrossReferenceMapEdge]; select: [node: CrossReferenceMapNode] }>()
@@ -77,16 +77,17 @@ function draw() {
   const monochrome = props.theme === 'eink'
   ctx.setLineDash(monochrome && props.similarity ? [6 / view.value.scale, 4 / view.value.scale] : [])
   const maximumCount = arcs.reduce((maximum, arc) => Math.max(maximum, arc.edge.count), 1)
-  // Similarity can recolor the overview without excluding any scored edges.
-  const thresholdExcludesEdges = props.similarity && props.distances.some(distance =>
-    distance !== null && Number.isFinite(distance) && distance > props.maximum)
-  const inspectScope = !overview.value || thresholdExcludesEdges
+  // Check directed edges before reciprocal pairs merge into one overview arc.
+  const inspectScope = !overview.value || (props.similarity && props.payload.edges.some(
+    (_, index) => !withinMapThreshold(props.distances[index], props.maximum)))
   const active = document.activeElement
   const focusedId = active instanceof HTMLButtonElement && viewport.value?.contains(active) ? active.dataset.node : undefined
   const inspectedNode = selectedNode.value?.id ?? focusedId
   // Keep source and similarity hues while giving every inspected stroke
   // enough luminance contrast on the light cards and the Ink card.
   const inspectedLightness = props.theme === 'ink' ? 70 : 30
+  // The hovered arc is painted last, at least 1px wider than any other stroke.
+  let widestStroke = 0
   const stroke = (arc: MapArc, inspected: boolean, incident = false) => {
     const weight = mapArcWeight(arc.edge.count, maximumCount)
     ctx.beginPath()
@@ -97,8 +98,11 @@ function draw() {
     ctx.globalAlpha = monochrome || inspected ? 1 : selected.value ? weight.opacity * 0.25 : weight.opacity
     // Preserve legible strokes as geometry zooms; link counts still determine their relative weight.
     const strokeWidth = inspected ? Math.max(2.5, weight.width + 0.5) : monochrome ? Math.max(1.5, weight.width) : weight.width
-    // Even a low-count hover must stand out over the thickest incident stroke (5.25px).
-    ctx.lineWidth = (arc === selected.value ? 6.25 : incident ? strokeWidth + 0.75 : strokeWidth) / view.value.scale
+    const lineWidth = arc === selected.value
+      ? Math.max(6.25, widestStroke + 1, strokeWidth + 1.75)
+      : incident ? strokeWidth + 0.75 : strokeWidth
+    widestStroke = Math.max(widestStroke, lineWidth)
+    ctx.lineWidth = lineWidth / view.value.scale
     ctx.stroke()
   }
   // Draw inspected connections over the density layer, and a hovered arc

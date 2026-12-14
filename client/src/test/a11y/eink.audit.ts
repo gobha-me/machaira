@@ -226,7 +226,7 @@ test('E-ink separates saved highlights, selection, read-aloud and map strokes us
     await expect.poll(paint).toEqual({ color: '#000000', dash: [], opacity: 1, width: 4 })
     await page.getByRole('checkbox', { name: 'Filter by embedding similarity' }).check()
     await expect(page.getByText('Dashed lines show similarity-filtered links.')).toBeVisible()
-    await expect.poll(paint).toEqual({ color: '#000000', dash: [6, 4], opacity: 1, width: 4 })
+    await expect.poll(paint).toEqual({ color: '#000000', dash: [6, 4], opacity: 1, width: 4.5 })
     mock.assertMocked()
   } finally { await context.close() }
 })

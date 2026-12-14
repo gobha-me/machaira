@@ -8,6 +8,7 @@ import { useReader } from '../stores/reader'
 import { useSettings } from '../stores/settings'
 import { useSemanticIndex } from '../stores/semanticIndex'
 import { passageRoute } from '../router'
+import { withinMapThreshold } from '../utils/crossReferenceMap'
 import { moduleLabel } from '../utils/moduleLabel'
 import CrossReferenceMapCanvas from '../components/CrossReferenceMapCanvas.vue'
 
@@ -36,7 +37,7 @@ const books = computed(() => overview.value?.nodes ?? [])
 const chapters = computed(() => !chapter.value ? payload.value?.nodes.filter((node) => node.book === book.value && node.chapter !== null).map((node) => node.chapter!) ?? [] : chapterOptions.value)
 const chapterOptions = ref<number[]>([])
 const eligible = computed(() => semantic.status?.state === 'ready' && canOpen.value && semantic.status.modules.includes(moduleName.value))
-const visibleEdges = computed(() => (payload.value?.edges ?? []).filter((_edge, index) => !similarity.value || (distances.value[index] != null && distances.value[index]! <= maximum.value)))
+const visibleEdges = computed(() => (payload.value?.edges ?? []).filter((_edge, index) => !similarity.value || withinMapThreshold(distances.value[index], maximum.value)))
 const rows = computed(() => visibleEdges.value.slice(page.value * 40, (page.value + 1) * 40))
 const edgeDistances = computed(() => new Map(payload.value?.edges.map((edge, index) => [edge, distances.value[index]])))
 const title = computed(() => book.value ? `${bookName(book.value)}${chapter.value ? ` ${chapter.value}` : ''}` : 'All Scripture')
@@ -346,7 +347,7 @@ async function open(reference: string) {
         Install a Bible in Library to open passages in Read.
       </p>
       <p class="map-explanation">
-        {{ book ? 'Showing incoming and outgoing links for this selection. Other books stay grouped.' : 'All 66 books in canonical order. Each arc combines links in both directions for a book pair. Choose an axis label to explore a book, chapter, or verse.' }} {{ monochrome ? 'Wider lines mark highlighted connections.' : 'Faint overview arcs show density. Thicker arcs mark inspected or filtered connections.' }} {{ monochrome ? 'Line width also reflects link count.' : similarity ? 'Colour reflects distance between mean embeddings.' : 'Colour follows the representative source along the axis.' }}
+        {{ book ? 'Showing incoming and outgoing links for this selection. Other books stay grouped.' : 'All 66 books in canonical order. Each arc combines links in both directions for a book pair. Choose an axis label to explore a book, chapter, or verse.' }} {{ monochrome ? 'Wider lines mark highlighted connections.' : book || visibleEdges.length < payload.edges.length ? 'Thicker arcs mark inspected or filtered connections.' : 'Faint overview arcs show density. Thicker arcs mark inspected connections.' }} {{ monochrome ? 'Line width also reflects link count.' : similarity ? 'Colour reflects distance between mean embeddings.' : 'Colour follows the representative source along the axis.' }}
       </p>
       <p class="credits">
         Data: <a href="https://www.openbible.info/labs/cross-references/">OpenBible.info Bible Cross References</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Aggregated for display; ranges plotted at their starting verse. Canonical coordinates are mapped to your translation when opening Read. Inspired by Chris Harrison’s arc diagrams.

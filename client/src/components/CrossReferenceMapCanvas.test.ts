@@ -53,6 +53,7 @@ afterEach(() => {
   wrapper?.unmount()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  context.stroke.mockReset()
   vi.clearAllMocks()
   document.body.innerHTML = ''
 })
@@ -77,25 +78,45 @@ describe('map stroke patterns', () => {
 describe('map pointer interactions and recovery', () => {
   it('highlights E-ink axis connections on hover and keyboard focus, then restores density on blur', async () => {
     await render()
-    await wrapper.setProps({ theme: 'eink' })
+    const strokes = new Map<number, { width: number; color: string; opacity: number }>()
+    context.stroke.mockImplementation(() => {
+      const end = context.quadraticCurveTo.mock.lastCall![2]
+      strokes.set(end, { width: context.lineWidth, color: context.strokeStyle, opacity: context.globalAlpha })
+    })
+    const mixed = {
+      ...payload,
+      nodes: [...payload.nodes, { id: 'Ps', book: 'Ps', label: 'Psalms', chapter: null, verse: null }],
+      edges: [...payload.edges, { ...payload.edges[0]!, source: 'Rev', target: 'Ps' }]
+    }
+    const [incident, unrelated] = mapArcs(mixed, 800, 300)
+    await wrapper.setProps({ theme: 'eink', payload: mixed })
     await draw()
-    const density = { globalAlpha: context.globalAlpha, lineWidth: context.lineWidth }
-    expect(density.globalAlpha).toBe(1)
+    const density = new Map(strokes)
+    expect(density.size).toBe(2)
+    for (const stroke of density.values()) expect(stroke).toMatchObject({ color: '#000000', opacity: 1 })
+    const expectHighlight = () => {
+      expect(strokes.size).toBe(2)
+      expect(strokes.get(incident!.x2)).toMatchObject({ color: '#000000', opacity: 1 })
+      expect(strokes.get(incident!.x2)!.width).toBeGreaterThan(density.get(incident!.x2)!.width)
+      expect(strokes.get(unrelated!.x2)).toEqual(density.get(unrelated!.x2))
+    }
     const node = wrapper.get<HTMLButtonElement>('[data-node="Gen"]')
+    strokes.clear()
     await node.trigger('pointermove', { clientX: 230, clientY: 290 })
     await draw()
-    expect(context).toMatchObject({ strokeStyle: '#000000', globalAlpha: 1 })
-    expect(context.lineWidth).toBeGreaterThan(density.lineWidth)
+    expectHighlight()
+    strokes.clear()
     await wrapper.get('.map-viewport').trigger('pointerleave')
     await draw()
-    expect(context).toMatchObject(density)
+    expect(strokes).toEqual(density)
+    strokes.clear()
     node.element.focus()
     await draw()
-    expect(context).toMatchObject({ strokeStyle: '#000000', globalAlpha: 1 })
-    expect(context.lineWidth).toBeGreaterThan(density.lineWidth)
+    expectHighlight()
+    strokes.clear()
     node.element.blur()
     await draw()
-    expect(context).toMatchObject(density)
+    expect(strokes).toEqual(density)
   })
 
   it('zooms at the cursor, hit-tests transformed arcs, and resets at scope changes', async () => {
