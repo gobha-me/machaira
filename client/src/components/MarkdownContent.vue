@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ScriptureTarget } from '@machaira/scripture'
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { renderWithCitations, type MarkdownRenderOptions } from '../utils/markdown'
 
 const props = withDefaults(defineProps<MarkdownRenderOptions & { source: string }>(), {
@@ -15,6 +15,56 @@ const rendered = computed(() => renderWithCitations(props.source, props))
 watch(rendered, ({ outside }) => {
   for (const [index, label] of outside) emit('outside-citation', index, label)
 }, { immediate: true })
+
+const content = ref<HTMLElement | null>(null)
+
+// Study partner lines are 20.8px apart. Centre a stack of 24px targets on
+// each run of consecutive citation lines without moving the text itself.
+function positionTargets(root: HTMLElement) {
+  const rows: { centre: number; links: { link: HTMLElement; box: DOMRect }[] }[] = []
+  for (const link of root.querySelectorAll<HTMLElement>('a.scripture-reference')) {
+    const box = link.getBoundingClientRect()
+    const centre = box.top + box.height / 2
+    const last = rows.at(-1)
+    if (last && Math.abs(centre - last.centre) < 1) last.links.push({ link, box })
+    else rows.push({ centre, links: [{ link, box }] })
+  }
+  const spacing = 24
+  for (let start = 0; start < rows.length;) {
+    let end = start
+    while (rows[end + 1] && rows[end + 1].centre - rows[end].centre < spacing) end++
+    const middle = (rows[start].centre + rows[end].centre) / 2
+    // Beyond four rows, vertical offsets would encroach on the glyphs.
+    // Stagger 24px squares horizontally instead, keeping the whole label active.
+    const stagger = end - start >= 4
+    let previous: number[] = []
+    for (let i = start; i <= end; i++) {
+      const offset = middle + (i - (start + end) / 2) * spacing - rows[i].centre
+      const current: number[] = []
+      for (const { link, box } of rows[i].links) {
+        let left = box.left
+        if (stagger) {
+          for (const x of previous) {
+            if (Math.abs(left - x) < spacing) left = x + spacing
+          }
+          current.push(left)
+        }
+        link.style.setProperty('--target-left', (left - box.left) + 'px')
+        link.style.setProperty('--target-width', stagger ? spacing + 'px' : '100%')
+        link.style.setProperty('--target-offset', stagger ? '0px' : offset + 'px')
+      }
+      previous = current
+    }
+    start = end + 1
+  }
+}
+
+watch([content, rendered], ([root], _, onCleanup) => {
+  if (!root || !props.citations || !root.querySelector('.scripture-reference')) return
+  const observer = new ResizeObserver(() => positionTargets(root))
+  observer.observe(root)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 
 function numericAttribute(link: HTMLAnchorElement, name: string): number | null {
   const raw = link.getAttribute(name)
@@ -39,7 +89,7 @@ function activateLink(event: MouseEvent): void {
 
 <template>
   <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line, vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Delegate native link clicks, including keyboard activation, from Markdown anchors; renderMarkdown escapes raw HTML and validates links. Keep the tag on one line for a local suppression. -->
-  <div class="markdown-content" @click="activateLink" v-html="rendered.html" />
+  <div ref="content" class="markdown-content" @click="activateLink" v-html="rendered.html" />
 </template>
 
 <style scoped>
@@ -92,6 +142,19 @@ function activateLink(event: MouseEvent): void {
   font-weight: 600;
   text-decoration-line: underline;
   text-decoration-style: solid;
+}
+.markdown-content :deep(.scripture-reference:has(.citation-book)) {
+  position: relative;
+  display: inline-block;
+}
+.markdown-content :deep(.scripture-reference:has(.citation-book)::before) {
+  content: '';
+  position: absolute;
+  left: var(--target-left, 0px);
+  width: var(--target-width, 100%);
+  top: calc(50% - 12px + var(--target-offset, 0px));
+  height: 24px;
+  z-index: 1;
 }
 .markdown-content :deep([data-status]::after) { content: attr(data-status); }
 .markdown-content :deep(.citation-book) {
