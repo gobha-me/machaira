@@ -22,7 +22,10 @@ const content = ref<HTMLElement | null>(null)
 // each run of consecutive citation lines without moving the text itself.
 function positionTargets(root: HTMLElement) {
   const rows: { centre: number; links: { link: HTMLElement; box: DOMRect }[] }[] = []
-  for (const link of root.querySelectorAll<HTMLElement>('a.scripture-reference')) {
+  const links = root.querySelectorAll<HTMLElement>('a.scripture-reference')
+  // Retry at the natural line height after a resize or font change.
+  for (const link of links) link.style.removeProperty('min-height')
+  for (const link of links) {
     const box = link.getBoundingClientRect()
     const centre = box.top + box.height / 2
     const last = rows.at(-1)
@@ -37,33 +40,52 @@ function positionTargets(root: HTMLElement) {
     // Beyond four rows, vertical offsets would encroach on the glyphs.
     // Stagger 24px squares horizontally instead, keeping the whole label active.
     const stagger = end - start >= 4
-    let previous: number[] = []
-    for (let i = start; i <= end; i++) {
-      const offset = middle + (i - (start + end) / 2) * spacing - rows[i].centre
-      const current: number[] = []
-      for (const { link, box } of rows[i].links) {
-        let left = box.left
-        if (stagger) {
-          for (const x of previous) {
-            if (Math.abs(left - x) < spacing) left = x + spacing
-          }
-          current.push(left)
+    const run = rows.slice(start, end + 1)
+    // Place links with the least room on the right first. A short link on
+    // the next line can then claim its space before a longer one above it.
+    const targets = run.flatMap(({ links }, row) => links.map(item => ({ ...item, row, left: item.box.left })))
+    let fits = true
+    if (stagger) {
+      const occupied = run.map((): number[] => [])
+      targets.sort((a, b) => a.box.right - b.box.right)
+      for (const target of targets) {
+        const { row, box } = target
+        const nearby = occupied.slice(Math.max(0, row - 1), row + 2).flat().sort((a, b) => a - b)
+        for (const x of nearby) {
+          if (Math.abs(target.left - x) < spacing) target.left = x + spacing
         }
-        link.style.setProperty('--target-left', (left - box.left) + 'px')
-        link.style.setProperty('--target-width', stagger ? spacing + 'px' : '100%')
-        link.style.setProperty('--target-offset', stagger ? '0px' : offset + 'px')
+        if (target.left + spacing > box.right) {
+          fits = false
+          break
+        }
+        occupied[row].push(target.left)
       }
-      previous = current
+    }
+    for (const { link, box, left, row } of targets) {
+      const offset = Math.round(middle + (row - (end - start) / 2) * spacing) - run[row].centre
+      // If no square fits within a label, give this run real vertical room.
+      if (!fits) link.style.minHeight = spacing + 'px'
+      link.style.setProperty('--target-left', (fits ? left - box.left : 0) + 'px')
+      link.style.setProperty('--target-width', stagger && fits ? spacing + 'px' : '100%')
+      link.style.setProperty('--target-offset', stagger ? '0px' : offset + 'px')
     }
     start = end + 1
   }
 }
 
-watch([content, rendered], ([root], _, onCleanup) => {
-  if (!root || !props.citations || !root.querySelector('.scripture-reference')) return
-  const observer = new ResizeObserver(() => positionTargets(root))
+watch([content, rendered, () => props.citations], ([root, , citations], _, onCleanup) => {
+  if (!root || !citations) return
+  const links = root.querySelectorAll('a.scripture-reference')
+  if (!links.length) return
+  const reposition = () => positionTargets(root)
+  const observer = new ResizeObserver(reposition)
   observer.observe(root)
-  onCleanup(() => observer.disconnect())
+  for (const link of links) observer.observe(link)
+  document.fonts?.addEventListener('loadingdone', reposition)
+  onCleanup(() => {
+    observer.disconnect()
+    document.fonts?.removeEventListener('loadingdone', reposition)
+  })
 }, { flush: 'post' })
 
 function numericAttribute(link: HTMLAnchorElement, name: string): number | null {
@@ -156,6 +178,7 @@ function activateLink(event: MouseEvent): void {
   height: 24px;
   z-index: 1;
 }
+.markdown-content :deep(.citation-status) { position: relative; z-index: 2; }
 .markdown-content :deep([data-status]::after) { content: attr(data-status); }
 .markdown-content :deep(.citation-book) {
   display: inline-block;
