@@ -143,9 +143,14 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText') {
 
   function bodyText() {
     const found: ManualFinding[] = []
-    // Chapter and general-book prose use divs. Include short labels when
-    // marked up as paragraphs, without guessing from their text length.
-    for (const el of document.querySelectorAll('body, p, [role="paragraph"], .verses, article.entry > .text')) {
+    // Include reading, search and note prose outside paragraphs. Short
+    // labels marked up as paragraphs still have to meet the same limits.
+    const selectors = [
+      'body', 'p', '[role="paragraph"]', '.verses', '[data-selection-text]',
+      'article.entry > .text', '.text.serif', '.context.serif', '.rtext',
+      '.rtext-note', '.preview.serif', '.body-input', '.xref-text', '.cp-verse', '.cc-text'
+    ]
+    for (const el of document.querySelectorAll(selectors.join(','))) {
       if (!visible(el) || el.closest('.sr-only, .visually-hidden')) continue
       const style = getComputedStyle(el)
       const size = parseFloat(style.fontSize)

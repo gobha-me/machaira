@@ -627,11 +627,11 @@ h1 {
   padding: 2px 7px;
 }
 .rtext {
-  font-size: 15.5px;
+  font-size: 1rem;
   line-height: 1.6;
 }
 .rtext-note {
-  font-size: 13.5px;
+  font-size: 1rem;
   line-height: 1.6;
   color: var(--ink);
 }

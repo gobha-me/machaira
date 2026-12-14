@@ -109,3 +109,15 @@ test('computed body and paragraph styles fail the matrix gate and cannot be base
     expect(() => manualFailures([scope], [], [entry])).toThrow(/Invalid/)
   }
 })
+
+test('body alignment, inherited capitalization and inline verse overrides are checked', async ({ page }) => {
+  await page.setContent(readFileSync(new URL('./fixtures/typography-negative.html', import.meta.url), 'utf8'))
+  expect(await auditBodyText(page)).toEqual([
+    { rule: 'text-align', node: '#body' },
+    { rule: 'font-size', node: '#small' },
+    { rule: 'line-height', node: '#tight' },
+    { rule: 'line-height', node: '#normal' },
+    { rule: 'text-transform', node: '#caps' },
+    { rule: 'font-size', node: '#reading' }
+  ])
+})

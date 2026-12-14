@@ -664,7 +664,7 @@ onScopeDispose(() => {
   margin: 0 auto 16px;
 }
 .editor-empty p {
-  font-size: 14px;
+  font-size: 1rem;
 }
 .conn-col {
   width: clamp(280px, 30vw, 430px);

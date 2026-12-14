@@ -1,0 +1,19 @@
+<!doctype html>
+<style>
+  body { font-size: 16px; line-height: 1.5; text-align: justify; }
+  main { text-align: start; }
+  .small { font-size: 0.99em; }
+  .caps { text-transform: uppercase; }
+</style>
+<body id="body">
+  <main>
+    <p id="boundary">Readable at both minimums.</p>
+    <p id="small" class="small">Small.</p>
+    <p id="tight" style="font-size: 20px; line-height: 29.9px">Too tight for this size.</p>
+    <p id="normal" style="line-height: normal">No guaranteed minimum.</p>
+    <section class="caps"><p id="caps">Inherited transform.</p></section>
+    <span class="verse"><span id="reading" data-selection-text class="small">Verse text.</span></span>
+    <p hidden class="small">Hidden paragraph.</p>
+    <button class="small">Go</button>
+  </main>
+</body>

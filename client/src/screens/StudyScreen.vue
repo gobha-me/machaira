@@ -650,7 +650,7 @@ function menuNote() {
 }
 .strongs-hint,
 .strongs-error {
-  font-size: 12.5px;
+  font-size: 1rem;
   line-height: 1.5;
   color: var(--muted);
   margin: 10px 0 0;
