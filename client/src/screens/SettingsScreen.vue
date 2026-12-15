@@ -2707,20 +2707,29 @@ h1 {
 }
 .accent-row { flex-wrap: wrap; }
 .eink-choice { min-width: 44px; min-height: 44px; }
-.eink-accents {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.eink-accents,
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  max-width: 100%;
-  margin-left: auto;
+  width: 100%;
+  margin-inline-start: auto;
+}
+.eink-accents button,
+.swatch {
+  /* Give each name room for its longest word before wrapping buttons. */
+  flex: 1 1 7rem;
+  min-width: min-content;
+  min-height: 44px;
+  overflow-wrap: normal;
+  word-break: normal;
+  cursor: pointer;
 }
 .eink-accents button {
   display: grid;
   align-content: center;
   justify-items: center;
   gap: 2px;
-  min-width: 44px;
-  min-height: 44px;
   padding: 4px 8px;
   border: 1px solid var(--ink);
   border-radius: 5px;
@@ -2728,34 +2737,21 @@ h1 {
   color: var(--ink);
   font: inherit;
   line-height: 1.4;
-  white-space: nowrap;
-  cursor: pointer;
 }
 .eink-accents button[aria-pressed='true'] { border-width: 2px; }
 .eink-accents button span { font-size: 0.8em; font-weight: 700; }
-.swatches {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(44px, 1fr));
-  gap: 8px;
-  max-width: 100%;
-  margin-inline-start: auto;
-}
 .swatch {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 44px;
-  min-height: 44px;
   padding: 6px 8px;
   border: 2px solid transparent;
   border-radius: 8px;
   background: var(--card);
   color: var(--ink);
   font: 600 0.875rem/1.4 var(--font-ui);
-  white-space: nowrap;
-  cursor: pointer;
 }
 .swatch[aria-pressed="true"] { border-color: var(--ink); }
 .eink-accents button:focus-visible,
@@ -2764,20 +2760,20 @@ h1 {
   outline-offset: 4px;
 }
 .swatch-chip {
-  position: relative;
+  display: grid;
+  place-items: center;
   width: 24px;
   height: 24px;
   border-radius: 50%;
 }
 .swatch-check {
-  position: absolute;
-  inset-inline-end: -6px;
-  inset-block-end: -2px;
   display: grid;
   place-items: center;
   width: 16px;
   height: 16px;
-  /* The outer edge contrasts with the chip, the inner edge with the card. */
+  font-size: 14px;
+  line-height: 1;
+  /* Keep the contrasting outline entirely on the chip. */
   outline: 2px solid var(--card);
   border: 1px solid var(--ink);
   border-radius: 50%;
@@ -2785,8 +2781,8 @@ h1 {
   color: var(--ink);
 }
 @media (max-width: 560px) {
-  .eink-accents,
-  .swatches { width: 100%; grid-template-columns: repeat(2, minmax(44px, 1fr)); }
+  .eink-accents button,
+  .swatch { flex-basis: max(7rem, 50% - 4px); }
 }
 .stepper {
   display: flex;
