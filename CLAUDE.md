@@ -17,6 +17,7 @@ npm run dev          # runs server + client together (concurrently)
 npm run dev:server   # Fastify API on http://127.0.0.1:5274
 npm run dev:client   # Vite dev server on http://localhost:5273 (proxies /api -> :5274)
 npm run build        # server (tsc) then client (vue-tsc -b && vite build)
+npm run typecheck    # build temporary shared declarations, then check shared, server, and client
 npm run lint         # ESLint, including type-aware promise checks; zero warnings
 npm test             # builds shared, then runs shared, server, and client tests
 npm run test:lint    # adversarial checks for lint coverage and suppression policy
@@ -24,8 +25,7 @@ docker build .       # production image: native addon + server + compiled client
 ```
 
 Per-workspace: `npm -w shared run <script>`, `npm -w server run <script>`, or
-`npm -w client run <script>`. There is no
-`typecheck` script yet — use `npx vue-tsc --noEmit` (client) / `npx tsc --noEmit` (server).
+`npm -w client run <script>`. Each `typecheck` command leaves `dist/` untouched.
 
 ## Layout
 
