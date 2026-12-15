@@ -9,6 +9,49 @@ const choices = [
   { name: 'Ochre', stored: '#7A5A2E', ink: '#AC7F41' }
 ]
 
+for (const theme of [...themes, 'eink'] as const) {
+  test(`Terracotta stays on one line and focus is separate from selection in ${theme}`, async ({ context, page }) => {
+    const mock = await mockApp(context, theme)
+    await page.goto(theme === 'eink' ? '/?sim=eink#/settings' : '/#/settings')
+    const group = page.getByRole('group', { name: 'Accent', exact: true })
+    const selected = group.getByRole('button', { name: 'Terracotta', pressed: true })
+    await expect(selected).toBeVisible()
+    await expect(selected).toHaveCSS('white-space', 'normal')
+    for (const fontSize of ['200%', '']) {
+      await page.evaluate(size => { document.documentElement.style.fontSize = size }, fontSize)
+      const widths = fontSize ? [320, 561] : [320, 441, 460, 479, 560, 561, 1024]
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 900 })
+        const fits = await selected.evaluate(button => {
+          const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT)
+          let label = walker.nextNode()
+          while (label && label.textContent?.trim() !== 'Terracotta') label = walker.nextNode()
+          if (!label) throw new Error('Missing Terracotta text node')
+          const range = document.createRange()
+          range.selectNodeContents(label)
+          const lines = range.getClientRects()
+          const bounds = button.getBoundingClientRect()
+          return lines.length === 1 && lines[0]!.left >= bounds.left && lines[0]!.right <= bounds.right
+            && bounds.left >= 0 && bounds.right <= window.innerWidth
+        })
+        expect.soft(fits, `Terracotta fits at ${width}px with ${fontSize || 'default'} text`).toBe(true)
+      }
+    }
+    await selected.press('Tab')
+    const focused = group.getByRole('button', { name: 'Slate', pressed: false })
+    await expect(focused).toBeFocused()
+    await expect(selected).toHaveCSS('border-top-style', 'solid')
+    await expect(selected).toHaveCSS('border-top-width', '2px')
+    await expect(selected).toHaveCSS('outline-style', 'none')
+    if (theme === 'eink') await expect(focused).toHaveCSS('border-top-width', '1px')
+    else await expect(focused).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)')
+    await expect(focused).toHaveCSS('outline-width', '2px')
+    await expect(focused).toHaveCSS('outline-style', 'solid')
+    expect(await focused.evaluate(el => parseFloat(getComputedStyle(el).outlineOffset))).toBeGreaterThanOrEqual(4)
+    mock.assertMocked()
+  })
+}
+
 for (const theme of themes) for (const width of [320, 1024]) {
   test(`Settings accent choices have readable names, selected state and contrast at ${theme}/${width}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
@@ -60,7 +103,25 @@ for (const theme of themes) for (const width of [320, 1024]) {
         await expect(page.locator('html')).toHaveCSS('--accent', paint)
         await expect(group.getByRole('button', { pressed: true })).toHaveCount(1)
         await expect(button).toHaveAttribute('aria-pressed', 'true')
-        await expect(button.getByText('✓')).toBeVisible()
+        const badge = button.getByText('✓')
+        await expect(badge).toBeVisible()
+        await expect(badge).toHaveCSS('outline-width', '2px')
+        await expect(badge).toHaveCSS('outline-offset', '0px')
+        const chipBounds = (await chip.boundingBox())!
+        const badgeBounds = (await badge.boundingBox())!
+        const centerDistance = Math.hypot(
+          badgeBounds.x + badgeBounds.width / 2 - (chipBounds.x + chipBounds.width / 2),
+          badgeBounds.y + badgeBounds.height / 2 - (chipBounds.y + chipBounds.height / 2)
+        )
+        const outerRadius = Math.max(badgeBounds.width, badgeBounds.height) / 2 + 2
+        expect(centerDistance + outerRadius).toBeLessThanOrEqual(Math.min(chipBounds.width, chipBounds.height) / 2)
+        const edge = await badge.evaluate(el => {
+          const style = getComputedStyle(el)
+          return { border: style.borderColor, outline: style.outlineColor, style: style.outlineStyle }
+        })
+        expect(edge.style).toBe('solid')
+        expect(contrastRatio(edge.outline, rgb), `${name} badge against chip`).toBeGreaterThanOrEqual(3)
+        expect(contrastRatio(edge.border, card), `${name} badge against card`).toBeGreaterThanOrEqual(3)
         await expect(button).toHaveCSS('border-top-width', '2px')
         await expect(button).toHaveCSS('border-top-style', 'solid')
         expect(contrastRatio(await button.evaluate(el => getComputedStyle(el).borderTopColor), card)).toBeGreaterThanOrEqual(3)
