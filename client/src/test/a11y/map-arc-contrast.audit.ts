@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Locator } from '@playwright/test'
-import { mapArcs } from '../../utils/crossReferenceMap'
+import { mapArcs, mapArcWeight } from '../../utils/crossReferenceMap'
 import { mockApp, themes, widths } from './fixtures/app'
-import { mapDistances, mapFixture } from './fixtures/map'
+import { denseMapFixture, mapDistances, mapFixture } from './fixtures/map'
 
 interface Stroke { color: string; opacity: number; width: number; end: number; dash: number[] }
 
@@ -45,6 +45,10 @@ function readStrokes(canvas: Locator): Promise<Stroke[]> {
   return canvas.evaluate(el => JSON.parse(el.getAttribute('data-strokes') ?? '[]'))
 }
 
+async function readWeights(canvas: Locator) {
+  return (await readStrokes(canvas)).map(({ end, opacity, width }) => ({ end, opacity, width }))
+}
+
 test('Map similarity keeps the density overview when the threshold excludes no distances at 320px', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
   try {
@@ -59,7 +63,7 @@ test('Map similarity keeps the density overview when the threshold excludes no d
     const dimensions = await canvas.evaluate(el => ({ width: el.clientWidth, height: el.clientHeight }))
     const payload = mapFixture()
     const arcs = mapArcs(payload, dimensions.width, dimensions.height)
-    const weights = async () => (await readStrokes(canvas)).map(({ end, opacity, width }) => ({ end, opacity, width }))
+    const weights = () => readWeights(canvas)
     await expect.poll(async () => (await weights()).length).toBe(arcs.length)
     const density = await weights()
     const sourceColors = (await readStrokes(canvas)).map(stroke => stroke.color)
@@ -78,12 +82,13 @@ test('Map similarity keeps the density overview when the threshold excludes no d
     const filtered = mapArcs(payload, dimensions.width, dimensions.height, { distances, maximum: 1 })
     await expect.poll(async () => (await readStrokes(canvas)).map(stroke => stroke.end).sort((a, b) => a - b))
       .toEqual(filtered.map(arc => arc.x2).sort((a, b) => a - b))
-    expect((await readStrokes(canvas)).every(stroke => stroke.opacity === 1 && stroke.width >= 2.5)).toBe(true)
+    // The reciprocal pair now has only one direction, so both counts are one.
+    expect(await weights()).toEqual(filtered.map(arc => ({ end: arc.x2, ...mapArcWeight(1, 1) })))
     mock.assertMocked()
   } finally { await context.close() }
 })
 
-test('Map inspects the remaining arcs when only an unscored edge is hidden at maximum 2', async ({ browser }) => {
+test('Map preserves density when only an unscored edge is hidden at maximum 2', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
   try {
     const mock = await mockApp(context, 'paper')
@@ -92,18 +97,54 @@ test('Map inspects the remaining arcs when only an unscored edge is hidden at ma
     await page.goto('/#/map')
     const canvas = page.locator('.map-viewport canvas')
     await expect.poll(() => readStrokes(canvas)).toHaveLength(3)
+    const weights = () => readWeights(canvas)
+    const density = await weights()
     await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
     await expect(page.getByRole('slider')).toHaveValue('2')
     expect(mapDistances({})).toEqual([0.5, 1.5, 0.9, null])
     await expect.poll(() => readStrokes(canvas)).toHaveLength(2)
-    for (const stroke of await readStrokes(canvas)) {
-      expect(stroke.opacity).toBe(1)
-      expect(stroke.width).toBeGreaterThanOrEqual(2.5)
-    }
-    await expect(page.locator('.map-explanation')).not.toContainText('Faint overview')
+    // Acts is the middle endpoint between Psalms and Revelation.
+    const acts = density.map(s => s.end).sort((a, b) => a - b)[1]
+    expect(await weights()).toEqual(density.filter(s => s.end !== acts))
+    await expect(page.locator('.map-explanation')).toContainText('Faint overview')
     mock.assertMocked()
   } finally { await context.close() }
 })
+
+for (const theme of [...themes, 'eink'] as const) {
+  for (const filter of ['slider', 'missing score']) {
+    test(`Dense overview retains stroke weights after filtering by ${filter} at ${theme}/320`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
+      try {
+        const mock = await mockApp(context, theme)
+        const payload = denseMapFixture()
+        const distances = payload.edges.map((_, i) => i ? 0.75 : filter === 'slider' ? 1.5 : null)
+        await context.route('**/api/cross-reference-map', route => route.fulfill({ json: payload }))
+        await context.route('**/api/cross-reference-map/similarity', route =>
+          route.fulfill({ json: { state: 'ready', distances } }))
+        await recordStrokes(context)
+        const page = await context.newPage()
+        await page.goto('/#/map')
+        await expect(page.locator('.axis-node')).toHaveCount(66)
+        const canvas = page.locator('.map-viewport canvas')
+        const weights = () => readWeights(canvas)
+        expect(payload.edges.length).toBeGreaterThan(300)
+        await expect.poll(weights).toHaveLength(payload.edges.length)
+        const density = await weights()
+        expect(density.every(s => theme === 'eink' ? s.opacity === 1 : s.opacity < 0.55)).toBe(true)
+        expect(density[0]!.width).toBeLessThan(2.5)
+
+        await page.getByRole('checkbox', { name: /filter by embedding similarity/i }).check()
+        const slider = page.getByRole('slider')
+        await expect(slider).toHaveValue('2')
+        if (filter === 'slider') await slider.fill('1')
+        await expect.poll(weights).toHaveLength(density.length - 1)
+        expect(await weights()).toEqual(density.slice(1))
+        mock.assertMocked()
+      } finally { await context.close() }
+    })
+  }
+}
 
 test('Map live hover text uses the same paired L2 distance as the visual tooltip at 320px', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 320, height: 900 } })
@@ -261,6 +302,11 @@ for (const theme of themes) for (const width of widths) {
       await hoverArc()
       // The two directed Genesis/Revelation scores merge into one overview arc.
       await expect(tooltip).toContainText('L2 distance 1.00')
+      const inspectedOverview = await strokes()
+      expect(await foreground()).toHaveLength(1)
+      assertContrast(await foreground())
+      expect(inspectedOverview.at(-1)!.dash).toEqual([8, 4])
+      expect(inspectedOverview.at(-1)!.width).toBeGreaterThanOrEqual(1 + Math.max(...inspectedOverview.slice(0, -1).map(s => s.width)))
       await expect(live).toHaveText(await tooltip.innerText())
       await similarity.uncheck()
       await hoverArc()
