@@ -2728,14 +2728,11 @@ h1 {
   color: var(--ink);
   font: inherit;
   line-height: 1.4;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   cursor: pointer;
 }
 .eink-accents button[aria-pressed='true'] { border-width: 2px; }
 .eink-accents button span { font-size: 0.8em; font-weight: 700; }
-@media (max-width: 440px) {
-  .eink-accents { grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
-}
 .swatches {
   display: grid;
   grid-template-columns: repeat(4, minmax(44px, 1fr));
@@ -2757,11 +2754,15 @@ h1 {
   background: var(--card);
   color: var(--ink);
   font: 600 0.875rem/1.4 var(--font-ui);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   cursor: pointer;
 }
 .swatch[aria-pressed="true"] { border-color: var(--ink); }
-.swatch:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.eink-accents button:focus-visible,
+.swatch:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 4px;
+}
 .swatch-chip {
   position: relative;
   width: 24px;
@@ -2776,12 +2777,15 @@ h1 {
   place-items: center;
   width: 16px;
   height: 16px;
+  /* The outer edge contrasts with the chip, the inner edge with the card. */
+  outline: 2px solid var(--card);
   border: 1px solid var(--ink);
   border-radius: 50%;
   background: var(--card);
   color: var(--ink);
 }
-@media (max-width: 440px) {
+@media (max-width: 560px) {
+  .eink-accents,
   .swatches { width: 100%; grid-template-columns: repeat(2, minmax(44px, 1fr)); }
 }
 .stepper {

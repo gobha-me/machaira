@@ -9,6 +9,34 @@ const choices = [
   { name: 'Ochre', stored: '#7A5A2E', ink: '#AC7F41' }
 ]
 
+for (const theme of [...themes, 'eink'] as const) {
+  test(`Terracotta stays on one line and focus is separate from selection in ${theme}`, async ({ context, page }) => {
+    const mock = await mockApp(context, theme)
+    await page.goto(theme === 'eink' ? '/?sim=eink#/settings' : '/#/settings')
+    const group = page.getByRole('group', { name: 'Accent', exact: true })
+    const selected = group.getByRole('button', { name: 'Terracotta', pressed: true })
+    await expect(selected).toBeVisible()
+    for (const width of [320, 441, 460, 479, 560, 561, 1024]) {
+      await page.setViewportSize({ width, height: 900 })
+      const fits = await selected.evaluate(button => {
+        const range = document.createRange()
+        range.selectNodeContents(button.querySelector('span:not([aria-hidden])') ?? button.firstChild!)
+        const lines = range.getClientRects()
+        const bounds = button.getBoundingClientRect()
+        return lines.length === 1 && lines[0]!.left >= bounds.left && lines[0]!.right <= bounds.right
+      })
+      expect.soft(fits, `Terracotta fits at ${width}px`).toBe(true)
+    }
+    await selected.press('Tab')
+    const focused = group.getByRole('button', { name: 'Slate', pressed: false })
+    await expect(focused).toBeFocused()
+    await expect(selected).toHaveCSS('border-top-style', 'solid')
+    await expect(focused).toHaveCSS('outline-style', 'solid')
+    expect(await focused.evaluate(el => parseFloat(getComputedStyle(el).outlineOffset))).toBeGreaterThanOrEqual(4)
+    mock.assertMocked()
+  })
+}
+
 for (const theme of themes) for (const width of [320, 1024]) {
   test(`Settings accent choices have readable names, selected state and contrast at ${theme}/${width}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 } })
@@ -61,6 +89,14 @@ for (const theme of themes) for (const width of [320, 1024]) {
         await expect(group.getByRole('button', { pressed: true })).toHaveCount(1)
         await expect(button).toHaveAttribute('aria-pressed', 'true')
         await expect(button.getByText('✓')).toBeVisible()
+        const badge = button.getByText('✓')
+        const edge = await badge.evaluate(el => {
+          const style = getComputedStyle(el)
+          return { border: style.borderColor, outline: style.outlineColor, style: style.outlineStyle }
+        })
+        expect(edge.style).toBe('solid')
+        expect(contrastRatio(edge.outline, rgb), `${name} badge against chip`).toBeGreaterThanOrEqual(3)
+        expect(contrastRatio(edge.border, card), `${name} badge against card`).toBeGreaterThanOrEqual(3)
         await expect(button).toHaveCSS('border-top-width', '2px')
         await expect(button).toHaveCSS('border-top-style', 'solid')
         expect(contrastRatio(await button.evaluate(el => getComputedStyle(el).borderTopColor), card)).toBeGreaterThanOrEqual(3)
