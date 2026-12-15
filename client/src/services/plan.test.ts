@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { bookName as scriptureBookName } from '@machaira/scripture'
 import {
-  chaptersThroughDay, daySlice, FLAT, isPlanChapter, PLAN_DAYS, rangeLabel, TOTAL_CHAPTERS
+  bookName, CANON, chaptersThroughDay, daySlice, FLAT, isPlanChapter, PLAN_DAYS, rangeLabel, TOTAL_CHAPTERS
 } from './plan'
 
 describe('Bible in a year', () => {
@@ -34,6 +35,23 @@ describe('Bible in a year', () => {
   it('includes Genesis and excludes Tobit', () => {
     expect(isPlanChapter('Gen', 1)).toBe(true)
     expect(isPlanChapter('Tob', 1)).toBe(false)
+  })
+})
+
+describe('bookName', () => {
+  it('matches the shared names for all 66 plan books', () => {
+    expect(CANON).toHaveLength(66)
+    for (const { code } of CANON) {
+      expect(bookName(code), code).toBe(scriptureBookName(code))
+    }
+  })
+
+  it('recognizes shared books outside the plan', () => {
+    expect(bookName('Tob')).toBe('Tobit')
+  })
+
+  it('returns unknown codes unchanged', () => {
+    expect(bookName('UnknownBook')).toBe('UnknownBook')
   })
 })
 
