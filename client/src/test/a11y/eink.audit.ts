@@ -223,10 +223,14 @@ test('E-ink separates saved highlights, selection, read-aloud and map strokes us
     const canvas = page.locator('canvas')
     await expect(page.getByText('Solid lines use link count for width.')).toBeVisible()
     const paint = () => canvas.evaluate(el => JSON.parse(el.getAttribute('data-painted-stroke') ?? '{}'))
-    await expect.poll(paint).toEqual({ color: '#000000', dash: [], opacity: 1, width: 4 })
-    await page.getByRole('checkbox', { name: 'Filter by embedding similarity' }).check()
+    const overview = { color: '#000000', dash: [], opacity: 1, width: 4 }
+    await expect.poll(paint).toEqual(overview)
+    const similarity = page.getByRole('checkbox', { name: 'Filter by embedding similarity' })
+    await similarity.check()
     await expect(page.getByText('Dashed lines show similarity-filtered links.')).toBeVisible()
-    await expect.poll(paint).toEqual({ color: '#000000', dash: [6, 4], opacity: 1, width: 4.5 })
+    await expect.poll(paint).toEqual({ ...overview, dash: [6, 4] })
+    await similarity.uncheck()
+    await expect.poll(paint).toEqual(overview)
     mock.assertMocked()
   } finally { await context.close() }
 })

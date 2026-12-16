@@ -38,3 +38,18 @@ export function mapFixture(scope: CrossReferenceMapScope = {}): CrossReferenceMa
 export function mapDistances(scope: CrossReferenceMapScope) {
   return mapFixture(scope).edges.map((_, i) => [0.5, 1.5, 0.9, null][i] ?? null)
 }
+
+// Unique book pairs across short and long spans. The first link is a minimum-
+// weight singleton so removing it leaves the count scale unchanged.
+export function denseMapFixture(): CrossReferenceMapPayload {
+  const { nodes } = mapFixture()
+  const edges = nodes.flatMap(({ id: source }, index) =>
+    [1, 3, 7, 13, 21, 34, 45, 65].flatMap(span => {
+      const target = nodes[index + span]?.id
+      if (!target) return []
+      const count = 1 + ((index * span) % 12) ** 2
+      return [{ source, target, count, sample: { source: source + '.1.1', target: target + '.1.1' } }]
+    }))
+  const totalLinks = edges.reduce((sum, edge) => sum + edge.count, 0)
+  return { nodes, edges, totalLinks, matchedLinks: totalLinks }
+}
