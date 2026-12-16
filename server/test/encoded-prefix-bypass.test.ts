@@ -34,6 +34,8 @@ let app: FastifyInstance
 let port = 0
 let adminToken = ''
 
+const tempCredentials = { username: 'Temp', password: 'fixture temp passphrase' }
+
 function rawRequest(method: string, target: string, cookie?: string, body = ''): Promise<{ status: number; body: string }> {
   return new Promise((resolve) => {
     const socket = net.connect(port, '127.0.0.1')
@@ -49,6 +51,11 @@ before(async () => {
   app = await buildApp({ databasePath: ':memory:', secretKey: randomBytes(32), logger: false })
   const boot = await app.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: { username: 'Owner', password: 'fixture owner passphrase' } })
   adminToken = boot.cookies.find((c) => c.name === SESSION_COOKIE)!.value
+  const created = await app.inject({
+    method: 'POST', url: '/api/users', cookies: { [SESSION_COOKIE]: adminToken },
+    payload: { ...tempCredentials, role: 'member' },
+  })
+  assert.equal(created.statusCode, 201, created.body)
   await app.listen({ host: '127.0.0.1', port: 0 })
   port = (app.server.address() as net.AddressInfo).port
   swordCalls().length = 0
@@ -71,7 +78,7 @@ describe('API authentication across request-target spellings (loopback)', () => 
       assert.equal(r.status, 200, `${target} returned ${r.body}`)
     }
   })
-  for (const [label, target] of [
+  const privateTargets = [
     ['percent-encoded api prefix', '/%61pi/sources/installed'],
     ['percent-encoded p in the api prefix', '/a%70i/sources/installed'],
     ['percent-encoded i in the api prefix', '/ap%69/sources/installed'],
@@ -79,7 +86,8 @@ describe('API authentication across request-target spellings (loopback)', () => 
     ['uppercase hex in installed with an encoded api prefix', '/%61pi/sources/insta%6Cled'],
     ['absolute-form request target', 'http://127.0.0.1/api/sources/installed'],
     ['unknown path with an encoded api prefix', '/%61pi/does-not-exist'],
-  ] as const) {
+  ] as const
+  for (const [label, target] of privateTargets) {
     it(`rejects an anonymous request with ${label}`, async () => {
       const r = await rawRequest('GET', target)
       assert.equal(r.status, 401, r.body)
@@ -94,5 +102,51 @@ describe('API authentication across request-target spellings (loopback)', () => 
     ]
     assert.deepEqual(results.map((r) => r.status), [401, 401, 401], JSON.stringify(results))
     assert.deepEqual(swordCalls().filter((c) => /^(uninstallModule|installModule|refreshRepoConfig|refreshLocalModules)/.test(c)), [])
+  })
+  it('lets a must-change member sign in without a cookie via an encoded api prefix', async () => {
+    const r = await rawRequest('POST', '/%61pi/auth/login', undefined, JSON.stringify(tempCredentials))
+    assert.equal(r.status, 200, r.body)
+    assert.equal(JSON.parse(r.body).user.mustChangePassword, true)
+  })
+
+  describe('first-sign-in gate', () => {
+    let mustChangeToken = ''
+
+    before(async () => {
+      const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: tempCredentials })
+      assert.equal(login.statusCode, 200, login.body)
+      const session = login.cookies.find((c) => c.name === SESSION_COOKIE)
+      assert.ok(session)
+      mustChangeToken = session.value
+    })
+
+    it('control: plain path is gated for a must-change session and 401 for anonymous', async () => {
+      const r = await rawRequest('GET', '/api/sources/installed', mustChangeToken)
+      assert.equal(r.status, 403, r.body)
+      assert.match(r.body, /Password change required/)
+      assert.equal((await rawRequest('GET', '/api/sources/installed')).status, 401)
+    })
+    for (const [label, target] of privateTargets) {
+      it(`must-change session cannot reach a handler via ${label}`, async () => {
+        const r = await rawRequest('GET', target, mustChangeToken)
+        assert.equal(r.status, 403, r.body)
+        assert.match(r.body, /Password change required/)
+      })
+    }
+    it('serves auth status to a must-change session with either prefix spelling', async () => {
+      for (const target of ['/api/auth/status', '/%61pi/auth/status']) {
+        const r = await rawRequest('GET', target, mustChangeToken)
+        assert.equal(r.status, 200, `${target} returned ${r.body}`)
+        const status = JSON.parse(r.body)
+        assert.equal(status.state, 'authenticated')
+        assert.equal(status.user.mustChangePassword, true)
+      }
+    })
+    it('serves health checks to a must-change session with either prefix spelling', async () => {
+      for (const target of ['/api/health', '/%61pi/health']) {
+        const r = await rawRequest('GET', target, mustChangeToken)
+        assert.equal(r.status, 200, `${target} returned ${r.body}`)
+      }
+    })
   })
 })
