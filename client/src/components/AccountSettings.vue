@@ -360,6 +360,7 @@ onMounted(loadUsers)
 .pill.action { cursor: pointer; }
 .pill:disabled { cursor: default; opacity: 0.5; }
 .password-form, .create-form { padding: 17px 18px; }
+.password-form .row-sub { font-size: 1rem; line-height: 1.75; }
 .fields { display: grid; gap: 9px; margin-top: 13px; }
 .fields.horizontal { grid-template-columns: 1fr 1.5fr auto auto; }
 input, select {
