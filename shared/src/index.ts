@@ -258,13 +258,13 @@ export function passageVerseNumbers(content: string): Set<number> {
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const proseNouns = [
   ...weekdays, 'Breakfast', 'Lunch', 'Dinner', 'Service', 'Mass', 'Sermon', 'Prayer', 'Meeting',
+  'Morning', 'Afternoon', 'Evening', 'Noon', 'Door', 'Class', 'Arrival', 'Departure', 'Supper', 'School',
   'Ratio', 'Score', 'Page', 'Confession', 'Article', 'Verse', 'Chapter', 'Section', 'Figure', 'Table', 'Step'
 ]
 const proseLabels = new Set([
   ...proseNouns.flatMap(noun => [noun, noun + (/(?:ch|ss)$/.test(noun) ? 'es' : 's')]),
   ...weekdays.map(day => day.slice(0, 3)), 'Tues', 'Weds', 'Thur', 'Thurs',
   'Worship', 'Vespers', 'Odds',
-  'Morning', 'Evening', 'Noon', 'Doors', 'Class', 'Arrival', 'Departure',
   'See', 'Compare', 'Read', 'Consider', 'Note', 'Review', 'Study', 'Discuss', 'Remember'
 ])
 
