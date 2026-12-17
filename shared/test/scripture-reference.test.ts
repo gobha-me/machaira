@@ -45,6 +45,27 @@ describe('shared Scripture references', () => {
     assert.deepEqual(citationCandidates(text), [])
   })
 
+  for (const label of [
+    'Door 6:00', 'Classes 9:15', 'Supper 6:00', 'Afternoon 3:30', 'Sunday School 9:45',
+    'Mornings 6:30', 'Evenings 7:00', 'Noons 12:00', 'Arrivals 08:05', 'Departures 23:45',
+    'Suppers 6:00', 'Afternoons 3:30', 'Schools 9:45'
+  ]) {
+    it(`leaves the schedule label "${label}" as plain text`, () => {
+      assert.deepEqual(citationCandidates(label), [])
+    })
+  }
+
+  it('still resolves books and flags unsupported names next to a schedule', () => {
+    const text = 'Door 6:00, Jn 3:16, Classes 9:15, Gideon 1:15, Sunday School 9:45, Song of Songs 2:1'
+    const matches = citationCandidates(text)
+    assert.deepEqual(matches.map(m => [m.label, m.target?.book, 'reason' in m && m.reason]), [
+      ['Jn 3:16', 'John', false],
+      ['Gideon 1:15', undefined, 'invalid'],
+      ['Song of Songs 2:1', 'Song', false]
+    ])
+    for (const { start, end, label } of matches) assert.equal(text.slice(start, end), label)
+  })
+
   it('flags bare unknown names even when chapter and verse resemble a time', () => {
     for (const label of [
       'Enoch 3:15', 'Hezekiah 1:45', 'Jasher 10:30', 'Jubilees 1:00', 'Jubilees 2:30',
