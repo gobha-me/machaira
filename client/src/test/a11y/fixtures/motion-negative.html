@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Reduced motion audit fixture</title>
+<style>
+  @keyframes slide { from { transform: translateX(-1rem); } }
+  @keyframes spin { to { rotate: 1turn; } }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes colour { from { background-color: blue; } to { background-color: white; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    #transform { transition: transform 400ms; }
+    #slide { animation: slide 100ms -1s; }
+    #spinner::before {
+      content: '';
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      border: 2px solid;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: spin 800ms linear infinite;
+    }
+    #smooth { height: 2em; overflow: auto; scroll-behavior: smooth; }
+    #smooth > span { display: block; height: 4em; }
+    #long-fade { animation: fade 201ms -1s; }
+    #repeat { animation: fade 99ms 2; }
+    #delayed::after { content: ' delayed'; transition: opacity 200ms 1ms; }
+    #listed { transition-property: opacity, color, translate; transition-duration: 100ms, 200ms; }
+    #long-transition { transition: opacity 201ms -1s; }
+    #ungenerated::before { animation: fade 80ms infinite; }
+    #all { transition: all 80ms; }
+    #boundary { transition: opacity 200ms, color 150ms 50ms; }
+    #allowed::before { content: 'Colour fade'; animation: colour 200ms; }
+    #allowed::after { content: 'Opacity fade'; animation: fade 200ms; }
+    #disabled { animation: slide 0s; transition: transform 0s; }
+  }
+</style>
+<main>
+  <h1>Reduced motion examples</h1>
+  <p id="transform">Transform transition</p>
+  <p id="slide">Slide in</p>
+  <p id="spinner">Loading</p>
+  <div id="smooth"><span>Scroll area</span></div>
+  <p id="long-fade">Long fade</p>
+  <p id="repeat">Repeating fade</p>
+  <p id="delayed">Fade with a delay</p>
+  <p id="listed">Repeated transition durations</p>
+  <p id="long-transition">Long transition</p>
+  <p id="ungenerated">Named animation on an ungenerated pseudo-element</p>
+  <p id="all">Unrestricted transition</p>
+  <p id="boundary">Fade at the limit</p>
+  <p id="allowed"></p>
+  <p id="disabled">Motion disabled</p>
+</main>
+</html>

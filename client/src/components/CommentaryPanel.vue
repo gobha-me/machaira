@@ -207,7 +207,7 @@ watch(
   flex-shrink: 0;
 }
 .cc-state {
-  font-size: 13px;
+  font-size: 1rem;
   line-height: 1.5;
   color: var(--muted);
   margin: 0;

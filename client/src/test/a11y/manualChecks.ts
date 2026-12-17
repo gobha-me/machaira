@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 
 export interface ManualFinding { rule: string; node: string }
+export interface ComputedFinding extends ManualFinding { value: string }
 export interface ManualObservation { scope: string; findings: ManualFinding[] }
 export interface ManualBaseline extends ManualFinding { scopes: string[]; reason: string; issue: string }
 
@@ -36,7 +37,7 @@ export function manualFailures(expected: string[], observations: ManualObservati
 
 // This function runs entirely in the browser. Use structural selectors instead
 // of text so changing labels does not accidentally waive a different control.
-function browserChecks(check: 'focus' | 'spacing' | 'bodyText') {
+function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'reflow') {
   function nodePath(element: Element): string {
     if (element.id) return '#' + CSS.escape(element.id)
     const parent = element.parentElement
@@ -253,7 +254,159 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText') {
       style.remove()
     }
   }
-  return { step, finish, bodyText, spacing, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
+  function motion(): ComputedFinding[] {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) throw new Error('Reduced motion is required')
+    const briefFadeMs = 200
+    const found: ComputedFinding[] = []
+    const times = (list: string) => list.split(',').map(value => {
+      const time = value.trim()
+      return parseFloat(time) * (time.endsWith('ms') ? 1 : 1000)
+    })
+    const fadeProperties = new Set([
+      'opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity', 'color',
+      'background-color', 'border-color', 'border-block-color', 'border-inline-color', 'border-top-color', 'border-right-color',
+      'border-bottom-color', 'border-left-color', 'border-block-start-color', 'border-block-end-color',
+      'border-inline-start-color', 'border-inline-end-color', 'outline-color', 'text-decoration-color',
+      'text-emphasis-color', 'column-rule-color', 'caret-color', 'accent-color', 'fill', 'stroke',
+      'flood-color', 'lighting-color', 'stop-color'
+    ])
+    const metadata = ['offset', 'computedOffset', 'easing', 'composite']
+    const inspected = new WeakMap<Element, Set<string>>()
+    // Keep completed CSS animations available for inspecting their keyframes
+    // even if the state took longer to become ready than the animation lasted.
+    const retain = document.createElement('style')
+    retain.textContent = '*, *::before, *::after { animation-fill-mode: both !important }'
+    document.head.append(retain)
+    try {
+      for (const animation of document.getAnimations()) {
+        const effect = animation.effect
+        if (!(effect instanceof KeyframeEffect) || !effect.target || animation instanceof CSSTransition) continue
+        const pseudo = effect.pseudoElement ?? ''
+        if (animation instanceof CSSAnimation) {
+          const names = inspected.get(effect.target) ?? new Set<string>()
+          names.add(pseudo + ':' + animation.animationName)
+          inspected.set(effect.target, names)
+        }
+        const timing = effect.getComputedTiming()
+        const delay = timing.delay ?? 0
+        const endDelay = timing.endDelay ?? 0
+        const active = typeof timing.activeDuration === 'number' ? timing.activeDuration : Infinity
+        if (!active && delay <= 0 && endDelay <= 0 && timing.iterations !== Infinity) continue
+        const properties = [...new Set(effect.getKeyframes().flatMap(frame =>
+          Object.keys(frame).filter(key => !metadata.includes(key))
+            .map(key => key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))))]
+        const elapsed = active + Math.max(0, delay) + Math.max(0, endDelay)
+        if (elapsed > briefFadeMs || timing.iterations !== 1 || properties.some(key => !fadeProperties.has(key))) {
+          const name = animation instanceof CSSAnimation ? animation.animationName : 'Web animation'
+          const repeats = timing.iterations === Infinity ? 'infinite' : timing.iterations
+          found.push({
+            rule: 'animation', node: nodePath(effect.target) + pseudo,
+            value: `${name} [${properties.join(', ')}], duration ${String(timing.duration)}ms, delay ${delay}ms, end delay ${endDelay}ms, iterations ${repeats}`
+          })
+        }
+      }
+      for (const element of document.querySelectorAll('*')) {
+        for (const pseudo of ['', '::before', '::after']) {
+          const css = getComputedStyle(element, pseudo)
+          if (css.scrollBehavior === 'smooth') {
+            found.push({ rule: 'scroll-behavior', node: nodePath(element) + pseudo, value: css.scrollBehavior })
+          }
+          // Hidden elements and pseudo-elements without a generated box can
+          // still have named animations in their computed style.
+          if (css.animationName !== 'none') {
+            const durations = times(css.animationDuration)
+            const delays = times(css.animationDelay)
+            const repeats = css.animationIterationCount.split(',').map(value => value.trim())
+            for (const [index, name] of css.animationName.split(',').map(value => value.trim()).entries()) {
+              if (name === 'none' || inspected.get(element)?.has(pseudo + ':' + name)) continue
+              const duration = durations[index % durations.length]!
+              const delay = delays[index % delays.length]!
+              const iterations = repeats[index % repeats.length]!
+              const active = duration * Number(iterations)
+              if (iterations === 'infinite' || active + Math.max(delay, 0) > briefFadeMs ||
+                  (active > 0 && iterations !== '1')) {
+                found.push({
+                  rule: 'animation', node: nodePath(element) + pseudo,
+                  value: `${name}, duration ${duration}ms, delay ${delay}ms, iterations ${iterations}`
+                })
+              }
+            }
+          }
+          if (css.transitionProperty === 'none' || (css.transitionDuration === '0s' && css.transitionDelay === '0s')) continue
+          // Transitions may be idle. CSS repeats shorter duration and delay
+          // lists to match the computed property list.
+          const durations = times(css.transitionDuration)
+          const delays = times(css.transitionDelay)
+          for (const [index, property] of css.transitionProperty.split(',').map(value => value.trim()).entries()) {
+            const duration = durations[index % durations.length]!
+            const delay = delays[index % delays.length]!
+            if (property === 'none' || (!duration && delay <= 0)) continue
+            if (!fadeProperties.has(property) || duration + Math.max(0, delay) > briefFadeMs) {
+              found.push({
+                rule: 'transition', node: nodePath(element) + pseudo,
+                value: `${property}, duration ${duration}ms, delay ${delay}ms`
+              })
+            }
+          }
+        }
+      }
+      return found
+    } finally {
+      retain.remove()
+    }
+  }
+
+  function reflow(): ComputedFinding[] {
+    const root = document.documentElement
+    const scroller = document.scrollingElement ?? root
+    const tolerance = 1 // scroll and client dimensions are rounded to integer CSS pixels
+    const found: ComputedFinding[] = []
+    const overX = scroller.scrollWidth > root.clientWidth + tolerance
+    const overY = scroller.scrollHeight > root.clientHeight + tolerance
+    if (overX) {
+      found.push({
+        rule: overY ? 'two-axis-scroll' : 'horizontal-scroll', node: nodePath(scroller),
+        value: overY
+          ? `${scroller.scrollWidth}×${scroller.scrollHeight}px content in ${root.clientWidth}×${root.clientHeight}px viewport`
+          : `${scroller.scrollWidth}px content in ${root.clientWidth}px viewport`
+      })
+    }
+    for (const element of document.querySelectorAll('body, body *')) {
+      if (element === scroller || !visible(element)) continue
+      const css = getComputedStyle(element)
+      // A one-pixel accessible label with an empty paint area has no
+      // visible content to reflow. Ordinary clipping is still a finding.
+      if (css.position === 'absolute' && element.clientWidth <= 1 && element.clientHeight <= 1 &&
+          (css.clipPath === 'inset(50%)' || css.clip === 'rect(0px, 0px, 0px, 0px)')) continue
+      const x = element.clientWidth > 0 && element.scrollWidth > element.clientWidth + tolerance
+      const y = element.clientHeight > 0 && element.scrollHeight > element.clientHeight + tolerance
+      const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll'
+      const clips = (overflow: string) => overflow === 'hidden' || overflow === 'clip'
+      // Panning may clip the canvas in its own viewport. The parent layout
+      // and any separately scrolling controls still need to fit.
+      const mapCanvas = element.matches('.map-viewport') && element.querySelector(':scope > canvas')
+      const clipped = !mapCanvas && ((x && clips(css.overflowX)) || (y && clips(css.overflowY)))
+      const horizontal = !mapCanvas && x && scrolls(css.overflowX)
+      if (clipped || horizontal) {
+        found.push({
+          rule: clipped ? 'content-clipped' : y && scrolls(css.overflowY) ? 'two-axis-scroll' : 'horizontal-scroll',
+          node: nodePath(element),
+          value: `${element.scrollWidth}×${element.scrollHeight}px content in ${element.clientWidth}×${element.clientHeight}px (${css.overflowX} / ${css.overflowY})`
+        })
+      }
+      if (css.position === 'fixed') {
+        const rect = element.getBoundingClientRect()
+        if (rect.left < -tolerance || rect.right > root.clientWidth + tolerance ||
+            rect.top < -tolerance || rect.bottom > root.clientHeight + tolerance) {
+          found.push({ rule: 'viewport-clipped', node: nodePath(element),
+            value: `fixed box (${rect.left}, ${rect.top})–(${rect.right}, ${rect.bottom}) in ${root.clientWidth}×${root.clientHeight}px viewport` })
+        }
+      }
+    }
+    return found
+  }
+
+  return { step, finish, bodyText, spacing, motion, reflow, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
 }
 
 export async function auditFocus(page: Page): Promise<ManualFinding[]> {
@@ -280,5 +433,19 @@ export async function auditSpacing(page: Page): Promise<ManualFinding[]> {
 export async function auditBodyText(page: Page): Promise<ManualFinding[]> {
   const state = await page.evaluateHandle(browserChecks, 'bodyText' as const)
   try { return await state.evaluate(s => s.bodyText()) }
+  finally { await state.dispose() }
+}
+
+export interface ComputedFinding extends ManualFinding { value: string }
+
+export async function auditMotion(page: Page): Promise<ComputedFinding[]> {
+  const state = await page.evaluateHandle(browserChecks, 'motion' as const)
+  try { return await state.evaluate(s => s.motion()) }
+  finally { await state.dispose() }
+}
+
+export async function auditReflow(page: Page): Promise<ComputedFinding[]> {
+  const state = await page.evaluateHandle(browserChecks, 'reflow' as const)
+  try { return await state.evaluate(s => s.reflow()) }
   finally { await state.dispose() }
 }

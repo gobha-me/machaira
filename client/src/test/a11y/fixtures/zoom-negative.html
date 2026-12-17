@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Zoom audit fixture</title>
+<style>
+  body { margin: 0; }
+  #wide { width: 720px; }
+  #two-axis, #vertical, #map-viewport { width: 240px; height: 100px; overflow: auto; }
+  #map-viewport { overflow: hidden; }
+  #two-axis > p, #map-viewport > canvas { width: 300px; height: 180px; }
+  #vertical > p { height: 180px; }
+  #clipped { width: 200px; overflow: hidden; }
+  #clipped > p { width: 300px; }
+  #cropped { height: 40px; overflow: clip; }
+  #cropped > p { height: 100px; }
+</style>
+<main>
+  <h1>Reflow examples</h1>
+  <p id="wide">A fixed-width passage that needs horizontal scrolling at 640 pixels.</p>
+  <section id="two-axis"><p>A scroll region spanning two axes.</p></section>
+  <section id="vertical"><p>A scroll region spanning only one axis.</p></section>
+  <section id="clipped"><p>A wide passage inside a clipping container.</p></section>
+  <section id="cropped"><p>A tall passage inside a clipping container.</p></section>
+  <section id="map-viewport" class="map-viewport" role="region" aria-label="Map viewport"><canvas></canvas></section>
+</main>
+</html>

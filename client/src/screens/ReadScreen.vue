@@ -2293,7 +2293,8 @@ h1 {
   padding: 0 2px;
 }
 .word-card-state {
-  font-size: 13px;
+  font-size: 1rem;
+  line-height: 1.5;
   color: var(--muted);
 }
 .word-card-error {
@@ -2804,7 +2805,14 @@ h1 {
   }
 }
 
-@media (min-width: 600px) and (max-width: 768px) {
+/* Keep two rows and give the expanded translation label room to fit. */
+@media (600px <= width < 700px) {
+  .trans-pick {
+    max-width: 45vw;
+  }
+}
+
+@media (min-width: 700px) and (max-width: 768px) {
   .topbar {
     min-height: 58px;
     grid-template-columns: minmax(110px, auto) minmax(0, max-content) minmax(0, 1fr) auto 44px auto auto;
