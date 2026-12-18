@@ -13,6 +13,9 @@ for (const theme of themes) for (const width of widths) {
       for (const label of ['Paper', 'Cream', 'Soft blue', 'Ink']) {
         await expect(page.getByRole('button', { name: new RegExp(label + '$') })).toBeVisible()
       }
+      const passwordHint = page.locator('.password-form .row-sub')
+      await expect(passwordHint).toBeVisible()
+      await expect(passwordHint).toHaveCSS('font-size', '16px')
       const status = page.locator('.semantic-job-status > span:first-child')
       const live = page.locator('.semantic-live[aria-live="polite"]')
       await expect(status).toBeVisible()
