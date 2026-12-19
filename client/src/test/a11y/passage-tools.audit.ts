@@ -320,3 +320,70 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
     }
   })
 }
+
+for (const motion of ['reduce', 'no-preference'] as const) {
+  test.describe('reader focus after returning from desktop / ' + motion, () => {
+    test.use({ reducedMotion: motion })
+    for (const theme of variantThemes) {
+      test(theme + ' / keep the newly focused verse clear of Tools', async ({ page }) => {
+        const trigger = page.getByRole('button', { name: 'Tools', exact: true })
+        const verse = page.getByRole('button', { name: 'Select verse 1', exact: true })
+        const mobile = page.locator('.read > #passage-tools')
+        const backdrop = page.locator('.tools-backdrop')
+        async function tabTo(target: Locator) {
+          for (let n = 0; n < 60; n++) {
+            await page.keyboard.press('Tab')
+            if (await target.evaluate(el => el === document.activeElement)) return
+          }
+          throw new Error('Keyboard did not reach ' + target.toString())
+        }
+        await visitVariant(page, theme, {
+          name: 'verse return', route: 'read/WEB/Gen/1',
+          async visit(p, capture) {
+            await expect(p.locator('.verse')).toHaveCount(3)
+            await capture('reader before Tools', trigger)
+          }
+        }, async () => {
+          await tabTo(trigger)
+          await page.keyboard.press('Enter')
+          await expect(mobile.getByRole('button', { name: 'Close passage tools', exact: true })).toBeFocused()
+          await expect(backdrop).toBeVisible()
+          await page.setViewportSize(desktopViewport)
+          await expect(page.locator('.read > .body .cols > #passage-tools')).toBeVisible()
+          await expect(page.locator('button[aria-controls="reader-book-picker"]')).toBeFocused()
+          await tabTo(verse)
+          const original = await verse.evaluateHandle(el => el)
+          try {
+            await page.setViewportSize(zoomViewport)
+            await expect(mobile).toHaveCount(1)
+            await page.evaluate(() => new Promise<void>(resolve =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+            // Check before any more input can reveal the verse or change focus.
+            const state = await verse.evaluate((el, prior) => {
+              const box = el.getBoundingClientRect()
+              const style = getComputedStyle(el)
+              return {
+                sameFocus: el === prior && el === document.activeElement && el.matches(':focus-visible'),
+                ring: [style.outlineStyle, style.outlineWidth],
+                inView: box.width > 0 && box.height > 0 && box.top >= 0 && box.left >= 0 &&
+                  box.bottom <= innerHeight && box.right <= innerWidth
+              }
+            }, original)
+            expect({
+              ...state,
+              uncovered: await ownsCenter(verse),
+              drawer: await mobile.isVisible(),
+              backdrops: await backdrop.count(),
+              expanded: await trigger.getAttribute('aria-expanded')
+            }).toEqual({
+              sameFocus: true, ring: ['solid', '2px'], inView: true, uncovered: true,
+              drawer: false, backdrops: 0, expanded: 'false'
+            })
+          } finally {
+            await original.dispose()
+          }
+        })
+      })
+    }
+  })
+}

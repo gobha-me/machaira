@@ -373,6 +373,11 @@ const toolsToggleEl = ref<HTMLButtonElement | null>(null)
 const toolsCloseEl = ref<HTMLButtonElement | null>(null)
 
 let closeBlurredOnResize = false
+let desktopVerse: { target: EventTarget | null, number: number } | null = null
+
+function rememberDesktopVerse(event: FocusEvent, number: number) {
+  desktopVerse = !toolsMedia.matches && toolsOpen.value ? { target: event.currentTarget, number } : null
+}
 
 function rememberCloseOnResize(event: FocusEvent) {
   // The desktop CSS can hide Close before the media-query callback runs.
@@ -385,6 +390,19 @@ function updateToolsLayout() {
   closeBlurredOnResize = false
   const mobile = toolsMedia.matches
   mobileTools.value = mobile
+  const verse = desktopVerse
+  desktopVerse = null
+  // A verse reached on desktop takes precedence over reopening the phone drawer.
+  if (mobile && toolsOpen.value && verse && active instanceof HTMLElement && active === verse.target) {
+    toolsOpen.value = false
+    requestAnimationFrame(() => {
+      if (!toolsMedia.matches || toolsOpen.value || document.activeElement !== active ||
+        !readingEl.value?.contains(active)) return
+      if (paged.value) showPagedVerse(verse.number)
+      else active.scrollIntoView?.({ behavior: 'instant', block: 'center', inline: 'nearest' })
+    })
+    return
+  }
   if (!(active instanceof HTMLElement) || !toolsEl.value?.contains(active)) return
 
   requestAnimationFrame(() => {
@@ -1276,6 +1294,7 @@ function menuNote() {
                     :aria-pressed="reader.selectedVerses.includes(v.n)"
                     aria-keyshortcuts="Shift+F10"
                     title="Select verse; Shift+F10 opens passage actions"
+                    @focus="rememberDesktopVerse($event, v.n)"
                     @click.stop="onVerseClick(v.n, $event)"
                     @keydown="onVerseKeydown(v.n, $event)"
                   >{{ v.n }}</button><span
