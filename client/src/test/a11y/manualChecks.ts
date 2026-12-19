@@ -451,7 +451,10 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       let checkX = true, checkY = true
       const isBox = kind === 'box'
       const parent = isBox ? clippingParent(element) : element
+      const documentParent = parent === document.body || parent === root
+      let reachesDocument = documentParent
       for (let ancestor = parent; ancestor && (checkX || checkY); ancestor = clippingParent(ancestor)) {
+        if (ancestor === document.body || ancestor === root) reachesDocument = true
         const port = ports.get(ancestor)
         if (!port) continue
         const { overflowX, overflowY, reportedX, reportedY, canvas, reverseX, reverseY } = port
@@ -485,10 +488,10 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
         checkX = checkX && !clipX && !scrollX
         checkY = checkY && !clipY && !scrollY
       }
-      // Document-positioned boxes can cross a viewport edge without adding
-      // any root overflow. Account for all positions exposed by root scrolling.
-      if (isBox && (position === 'absolute' || position === 'relative') &&
-          (parent === document.body || parent === root)) {
+      // Relative boxes can reach the document through ordinary wrappers.
+      // Check the viewport only on axes still exposed after ancestor clipping.
+      if (isBox && (checkX || checkY) &&
+          ((position === 'relative' && reachesDocument) || (position === 'absolute' && documentParent))) {
         const { clientWidth, clientHeight } = root
         const unreachableX = checkX && outsideScrollRange(
           rect.left, rect.right, clientWidth, scroller.scrollWidth, scroller.scrollLeft, rootDirections.reverseX)

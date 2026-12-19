@@ -160,34 +160,65 @@ test('document viewport reports only unreachable edges', async ({ page }, info) 
   }
 })
 
-test('relative document control reports an unreachable start edge', async ({ page }, info) => {
-  await page.setContent(`<!doctype html><style>
-    body { margin: 0; }
-    button { display: block; position: relative; width: 110px; height: 32px; }
-    </style><button id="relative-control">Save</button>`)
-  expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 360, 2])
+for (const wrapped of [false, true]) {
+  const name = wrapped ? 'wrapped relative document control' : 'relative document control'
+  test(name + ' reports an unreachable start edge', async ({ page }, info) => {
+    const button = '<button id="relative-control">Save</button>'
+    await page.setContent(`<!doctype html><style>
+      body { margin: 0; }
+      button { display: block; position: relative; width: 110px; height: 32px; }
+      </style>${wrapped ? '<div id="app">' + button + '</div>' : button}`)
+    expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 360, 2])
 
-  for (const offset of [0, 20, -40]) {
-    const measured = await page.locator('#relative-control').evaluate((control, offset) => {
-      control.style.left = offset + 'px'
+    const control = page.locator('#relative-control')
+    for (const offset of [0, 20, -40]) {
+      const measured = await control.evaluate((element, offset) => {
+        element.style.left = offset + 'px'
+        const ancestors = []
+        for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+          ancestor.scrollLeft = -1000
+          ancestor.scrollTop = -1000
+          const min = [ancestor.scrollLeft, ancestor.scrollTop]
+          ancestor.scrollLeft = 1000
+          ancestor.scrollTop = 1000
+          ancestors.push({ name: ancestor.id || ancestor.tagName, min, max: [ancestor.scrollLeft, ancestor.scrollTop] })
+        }
+        const { left, top, right, bottom } = element.getBoundingClientRect()
+        return { box: [left, top, right, bottom], ancestors }
+      }, offset)
+      const findings = await auditReflow(page)
+      await info.attach(name + ' at ' + offset, {
+        body: JSON.stringify({ measured, findings }), contentType: 'application/json'
+      })
+      expect(measured).toEqual({
+        box: [offset, 0, offset + 110, 32],
+        ancestors: (wrapped ? ['app', 'BODY', 'HTML'] : ['BODY', 'HTML'])
+          .map(name => ({ name, min: [0, 0], max: [0, 0] }))
+      })
+      expect.soft(findings, name + ' at ' + offset).toEqual(offset < 0 ? [{
+        rule: 'content-clipped', node: '#relative-control',
+        value: 'box (-40, 0)–(70, 32) outside reachable area of 640×360px document viewport'
+      }] : [])
+    }
+
+    const scrolled = await control.evaluate(element => {
+      element.style.left = '20px'
+      element.style.top = '540px'
       const root = document.scrollingElement!
-      root.scrollLeft = -1000
-      const min = root.scrollLeft
-      const { left, width } = control.getBoundingClientRect()
-      root.scrollLeft = 1000
-      return { left, width, min, max: root.scrollLeft }
-    }, offset)
-    const findings = await auditReflow(page)
-    await info.attach('relative control at ' + offset, {
-      body: JSON.stringify({ measured, findings }), contentType: 'application/json'
+      const start = element.getBoundingClientRect().top
+      root.scrollTop = 1000
+      return { start, bottom: element.getBoundingClientRect().bottom, travel: root.scrollTop }
     })
-    expect(measured).toEqual({ left: offset, width: 110, min: 0, max: 0 })
-    expect.soft(findings, 'relative control at ' + offset).toEqual(offset < 0 ? [{
-      rule: 'content-clipped', node: '#relative-control',
-      value: 'box (-40, 0)–(70, 32) outside reachable area of 640×360px document viewport'
-    }] : [])
-  }
-})
+    const findings = await auditReflow(page)
+    await info.attach(name + ' at the end of document scroll', {
+      body: JSON.stringify({ scrolled, findings }), contentType: 'application/json'
+    })
+    expect(scrolled).toEqual({ start: 540, bottom: 360, travel: 212 })
+    expect(findings).toEqual([])
+    await page.evaluate(() => { document.scrollingElement!.scrollTop = 0 })
+    expect(await auditReflow(page)).toEqual([])
+  })
+}
 
 test('indented text reports an unreachable scrollport start edge', async ({ page }, info) => {
   await page.setContent(`<!doctype html><style>
