@@ -50,7 +50,12 @@ test('fixed-width and clipped content fail the reflow check', async ({ page }, i
     Object.assign((el as HTMLElement).style, { left: '20px', top: '20px' })
   })
   await page.locator('#map-control').evaluate(el => { (el as HTMLElement).style.width = '80px' })
-  await page.locator('#vertical').evaluate(el => { el.scrollTop = 50 })
+  const scrolled = await page.locator('#vertical').evaluate(el => {
+    el.scrollTop = 50
+    return { top: el.firstElementChild!.getBoundingClientRect().top - el.getBoundingClientRect().top, offset: el.scrollTop }
+  })
+  expect(scrolled.offset).toBe(50)
+  expect(scrolled.top).toBeLessThan(-1)
   await page.locator('#two-axis, #clipped, #cropped').evaluateAll(elements => elements.forEach(el => el.remove()))
   const wide = page.locator('#wide')
   await wide.evaluate(el => { (el as HTMLElement).style.width = '100%' })
@@ -72,6 +77,50 @@ test('fixed-width and clipped content fail the reflow check', async ({ page }, i
   expect(await auditReflow(page)).toEqual([
     { node: 'html', rule: 'horizontal-scroll', value: '642px content in 640px viewport' }
   ])
+})
+
+test('auto scrollports report only unreachable edges', async ({ page }, info) => {
+  await page.setContent(readFileSync(new URL('./fixtures/zoom-negative.html', import.meta.url), 'utf8'))
+  const port = page.locator('#start-clip')
+  for (const [left, top] of [[-40, 10], [20, -12], [-40, -12], [20, 10]] as const) {
+    const measured = await port.evaluate((el, [x, y]) => {
+      const control = el.querySelector<HTMLButtonElement>('#start-control')!
+      el.style.overflow = 'auto'
+      Object.assign(control.style, { left: x + 'px', top: y + 'px' })
+      el.scrollTo(-1000, -1000)
+      const min = [el.scrollLeft, el.scrollTop]
+      el.scrollTo(1000, 1000)
+      const max = [el.scrollLeft, el.scrollTop]
+      const box = control.getBoundingClientRect()
+      const clip = el.getBoundingClientRect()
+      return { min, max, left: box.left - clip.left, top: box.top - clip.top }
+    }, [left, top] as const)
+    const hits = (await auditReflow(page)).filter(f => f.node === '#start-control')
+    await info.attach('auto at ' + left + ', ' + top, {
+      body: JSON.stringify({ measured, hits }), contentType: 'application/json'
+    })
+    expect(measured).toEqual({ min: [0, 0], max: [0, 0], left, top })
+    expect.soft(hits, 'start-edge findings at ' + left + ', ' + top).toEqual(left < 0 || top < 0 ? [{
+      rule: 'content-clipped', node: '#start-control',
+      value: 'box (' + left + ', ' + top + ')–(' + (left + 80) + ', ' + (top + 32) + ') in 240×100px #start-clip (auto / auto)'
+    }] : [])
+  }
+
+  const scrolled = await port.evaluate(el => {
+    const extent = document.createElement('div')
+    Object.assign(extent.style, { width: '320px', height: '180px' })
+    el.append(extent)
+    el.scrollTo(1000, 1000)
+    const box = el.querySelector('#start-control')!.getBoundingClientRect()
+    const clip = el.getBoundingClientRect()
+    return { offset: [el.scrollLeft, el.scrollTop], left: box.left - clip.left, top: box.top - clip.top }
+  })
+  const hits = (await auditReflow(page)).filter(f => f.node === '#start-clip' || f.node === '#start-control')
+  await info.attach('reachable control in a scrolled two-axis port', {
+    body: JSON.stringify({ scrolled, hits }), contentType: 'application/json'
+  })
+  expect(scrolled).toEqual({ offset: [80, 80], left: -60, top: -70 })
+  expect(hits.map(({ node, rule }) => [node, rule])).toEqual([['#start-clip', 'two-axis-scroll']])
 })
 
 for (const theme of variantThemes) for (const journey of variantJourneys) {

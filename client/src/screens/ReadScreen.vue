@@ -372,22 +372,29 @@ const connectionsPanel = ref<InstanceType<typeof ConnectionsPanel> | null>(null)
 const toolsToggleEl = ref<HTMLButtonElement | null>(null)
 const toolsCloseEl = ref<HTMLButtonElement | null>(null)
 
+let closeBlurredOnResize = false
+
+function rememberCloseOnResize(event: FocusEvent) {
+  // The desktop CSS can hide Close before the media-query callback runs.
+  closeBlurredOnResize = event.relatedTarget === null && mobileTools.value && !toolsMedia.matches
+}
+
 function updateToolsLayout() {
-  const active = document.activeElement
-  mobileTools.value = toolsMedia.matches
+  const current = document.activeElement
+  const active = current === document.body && closeBlurredOnResize ? toolsCloseEl.value : current
+  closeBlurredOnResize = false
+  const mobile = toolsMedia.matches
+  mobileTools.value = mobile
   if (!(active instanceof HTMLElement) || !toolsEl.value?.contains(active)) return
 
   requestAnimationFrame(() => {
-    // The closed Study partner also returns focus to its toolbar button at this breakpoint.
-    // Wait for that responsive update and preserve any other focus destination.
-    const current = document.activeElement
-    if (current !== document.body &&
-      !current?.matches('button[aria-controls="study-partner"][aria-expanded="false"]')) return
+    // Let the Teleport move the rail and respect any focus placed elsewhere meanwhile.
+    if (document.activeElement !== document.body || mobileTools.value !== mobile) return
 
     if (toolsEl.value?.contains(active) && active.getClientRects().length &&
       getComputedStyle(active).visibility === 'visible') {
       active.focus({ preventScroll: true })
-    } else if (!mobileTools.value && active === toolsCloseEl.value) {
+    } else if (!mobile && active === toolsCloseEl.value) {
       // The desktop rail can be empty. The current passage is still available in the reader toolbar.
       bookPicker.value?.querySelector('button')?.focus({ preventScroll: true })
     }
@@ -1427,6 +1434,7 @@ function menuNote() {
                 class="word-card-close hover-ink"
                 aria-label="Close passage tools"
                 @click="closeTools"
+                @focusout="rememberCloseOnResize"
               >
                 ✕
               </button>

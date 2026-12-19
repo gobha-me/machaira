@@ -2,6 +2,14 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { variantJourneys, variantThemes, visitVariant, zoomViewport } from './fixtures/variantScreens'
 import { auditFocus } from './manualChecks'
 
+interface FocusTraceEvent {
+  event: string
+  target?: string
+  related?: string | null
+  active?: string | null
+  held?: number
+}
+
 const desktopViewport = { width: 1024, height: 768 }
 const drawerStates = ['passage tools drawer', 'connections', 'word study card', 'compare card', 'commentary card']
 const drawerJourneys = variantJourneys.filter(journey =>
@@ -54,6 +62,75 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
         const backdrop = page.locator('.tools-backdrop')
         const close = drawer.getByRole('button', { name: 'Close passage tools', exact: true })
         const trigger = page.getByRole('button', { name: 'Tools', exact: true })
+
+        const focusEvents: string[] = []
+        if (journey.name === 'passage tools and connections') {
+          page.on('console', message => {
+            if (message.text().startsWith('tools focus ')) focusEvents.push(message.text())
+          })
+          await page.addInitScript(() => {
+            const label = (el: EventTarget | null) => el instanceof Element
+              ? el.getAttribute('aria-controls') ?? el.getAttribute('aria-label') ?? el.localName
+              : null
+            const breakpoint = window.matchMedia('(max-width: 768px)')
+            const nativeMatchMedia = window.matchMedia.bind(window)
+            let holdChange = false
+            let closeBlurred = false
+            let moveFocusOutside = false
+            let releaseScheduled = false
+            const held: (() => void)[] = []
+            function releaseAfterBlur() {
+              if (!closeBlurred || !held.length || releaseScheduled) return
+              releaseScheduled = true
+              requestAnimationFrame(() => {
+                holdChange = false
+                releaseScheduled = false
+                console.log('tools focus ' + JSON.stringify({
+                  event: 'deliver held media', active: label(document.activeElement), held: held.length
+                }))
+                for (const deliver of held.splice(0)) deliver()
+                if (moveFocusOutside) {
+                  document.querySelector<HTMLButtonElement>('button[aria-controls="study-partner"]')?.focus()
+                }
+              })
+            }
+            document.addEventListener('hold-tools-breakpoint', event => {
+              holdChange = true
+              closeBlurred = false
+              moveFocusOutside = event instanceof CustomEvent && event.detail === 'outside'
+            })
+            window.matchMedia = query => {
+              const media = nativeMatchMedia(query)
+              if (query === breakpoint.media) media.addEventListener('change', event => {
+                if (!holdChange) return
+                event.stopImmediatePropagation()
+                held.push(() => media.dispatchEvent(new MediaQueryListEvent('change', {
+                  matches: event.matches, media: event.media
+                })))
+                releaseAfterBlur()
+              }, { capture: true })
+              return media
+            }
+            document.addEventListener('focusout', event => {
+              if (!holdChange || label(event.target) !== 'Close passage tools' || event.relatedTarget) return
+              // Release only once the native CSS blur and notification have both happened.
+              closeBlurred = true
+              releaseAfterBlur()
+            })
+            breakpoint.addEventListener('change', event => {
+              console.log('tools focus ' + JSON.stringify({
+                event: 'media', mobile: event.matches, active: label(document.activeElement)
+              }))
+            })
+            for (const type of ['focusin', 'focusout']) document.addEventListener(type, event => {
+              const focus = event as FocusEvent
+              console.log('tools focus ' + JSON.stringify({
+                event: type, target: label(focus.target), related: label(focus.relatedTarget),
+                active: label(document.activeElement)
+              }))
+            }, { capture: true })
+          })
+        }
 
         await visitVariant(page, theme, journey, async state => {
           if (!drawerStates.includes(state)) return
@@ -113,13 +190,30 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
             await expect(drawer).toBeHidden()
             await expect(backdrop).toHaveCount(0)
             await expect(trigger).toBeFocused()
-            await page.keyboard.press('Enter')
-            await expect(close).toBeFocused()
 
+            // A closed Study partner must leave a visible reader control focused across the breakpoint.
+            const verse = page.getByRole('button', { name: 'Select verse 1', exact: true })
+            await verse.focus()
+            await expect(verse).toBeFocused()
+            await page.setViewportSize(desktopViewport)
+            await expect(desktopRail).toHaveCount(1)
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+            await expect.soft(verse, 'focus while Study partner is already closed').toBeFocused()
+            await page.setViewportSize(zoomViewport)
+            await expect(mobileDrawer).toHaveCount(1)
+            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+            await expect.soft(verse, 'focus on returning to compact width').toBeFocused()
+
+            await trigger.press('Enter')
+            await expect(close).toBeFocused()
+            const start = focusEvents.length
             await page.setViewportSize(desktopViewport)
             await expect(desktopRail).toBeVisible()
             await expect(close).toBeHidden()
             const passagePicker = page.locator('button[aria-controls="reader-book-picker"]')
+            await expect(passagePicker).toBeVisible()
+            await expect.soft(passagePicker).toBeFocused()
+            expect.soft(await passagePicker.evaluate(el => el.matches(':focus-visible'))).toBe(true)
             const active = await page.evaluate(() => {
               const element = document.activeElement
               return {
@@ -130,23 +224,59 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
               }
             })
             await info.attach('focus after Close hides', { body: JSON.stringify(active), contentType: 'application/json' })
-            await expect(passagePicker).toBeVisible()
-            await expect.soft(passagePicker).toBeFocused()
-            expect.soft(await passagePicker.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+            await info.attach('Close resize event order', {
+              body: focusEvents.slice(start).join('\n'), contentType: 'text/plain'
+            })
             await page.setViewportSize(zoomViewport)
             await expect(mobileDrawer).toBeVisible()
             await expect(close).toBeVisible()
             await expect(close).not.toBeFocused()
 
+            // Deliver the breakpoint to the app only after CSS has made Close lose focus.
+            // A deliberate focus move after delivery must also survive the resize.
+            for (const detail of ['restore', 'outside']) {
+              await close.press('Escape')
+              await expect(trigger).toBeFocused()
+              await page.keyboard.press('Enter')
+              await expect(close).toBeFocused()
+              await page.evaluate(choice => document.dispatchEvent(new CustomEvent('hold-tools-breakpoint', {
+                detail: choice
+              })), detail)
+              const earlyLossStart = focusEvents.length
+              await page.setViewportSize(desktopViewport)
+              await expect(desktopRail).toBeVisible()
+              await expect(close).toBeHidden()
+              await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
+              const destination = detail === 'outside'
+                ? page.getByRole('button', { name: 'Study partner', exact: true })
+                : passagePicker
+              await expect.soft(destination, 'focus after Close blurs early: ' + detail).toBeFocused()
+              expect.soft(await destination.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+              const earlyLoss = focusEvents.slice(earlyLossStart).map(event =>
+                JSON.parse(event.slice('tools focus '.length)) as FocusTraceEvent)
+              await info.attach('Close early blur event order / ' + detail, {
+                body: JSON.stringify(earlyLoss), contentType: 'application/json'
+              })
+              const blur = earlyLoss.findIndex(entry => entry.event === 'focusout' &&
+                entry.target === 'Close passage tools' && entry.related === null && entry.active === 'body')
+              const delivery = earlyLoss.findIndex(entry => entry.event === 'deliver held media' &&
+                entry.active === 'body' && (entry.held ?? 0) > 0)
+              expect(blur).toBeGreaterThanOrEqual(0)
+              expect(delivery).toBeGreaterThan(blur)
+              await page.setViewportSize(zoomViewport)
+              await expect(mobileDrawer).toBeVisible()
+              await expect(close).toBeVisible()
+            }
+
             // Start the resize with focus deliberately outside the open drawer.
-            const partner = page.getByRole('button', { name: 'Study partner', exact: true })
-            await partner.focus()
+            await verse.focus()
+            await expect(verse).toBeFocused()
             await page.setViewportSize(desktopViewport)
             await expect(desktopRail).toBeVisible()
-            await expect(partner).toBeFocused()
+            await expect.soft(verse).toBeFocused()
             await page.setViewportSize(zoomViewport)
             await expect(mobileDrawer).toBeVisible()
-            await expect(partner).toBeFocused()
+            await expect.soft(verse).toBeFocused()
           } else if (state === 'connections') {
             const note = drawer.getByRole('button', { name: 'Note', exact: true })
             await page.keyboard.press('Tab')
@@ -156,12 +286,14 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
             await expect(desktopRail).toBeVisible()
             await expect(drawer).toHaveCSS('position', 'sticky')
             await expect(backdrop).toBeHidden()
+            await expect(note).toBeFocused()
             expect.soft(await note.evaluate((el, original) =>
               el === original && el === document.activeElement && el.matches(':focus-visible'), originalNote),
               'Note has keyboard focus after moving to the desktop rail').toBe(true)
             await page.setViewportSize(zoomViewport)
             await expect(mobileDrawer).toBeVisible()
             await expect(backdrop).toBeVisible()
+            await expect(note).toBeFocused()
             expect.soft(await note.evaluate((el, original) =>
               el === original && el === document.activeElement && el.matches(':focus-visible'), originalNote),
               'Note has keyboard focus after moving back to the mobile drawer').toBe(true)

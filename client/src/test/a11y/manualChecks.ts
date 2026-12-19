@@ -399,7 +399,15 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
     const clips = (overflow: string) => overflow === 'hidden' || overflow === 'clip'
     const ports = new Map<Element, {
       overflowX: string; overflowY: string; reportedX: boolean; reportedY: boolean; canvas: Element | null
+      reverseX: boolean; reverseY: boolean
     }>()
+    function outsideScrollRange(start: number, end: number, size: number, extent: number, offset: number, reverse: boolean) {
+      // Translate back to offset zero, then include all edges exposed by scrolling.
+      const travel = Math.max(0, extent - size)
+      const min = reverse ? -travel : 0
+      const max = reverse ? size : size + travel
+      return start + offset < min - tolerance || end + offset > max + tolerance
+    }
     function clippingParent(element: Element) {
       const position = getComputedStyle(element).position
       // A positioned box can escape intervening clipping ancestors when
@@ -414,7 +422,7 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       for (let ancestor = clippingParent(element); ancestor && (checkX || checkY); ancestor = clippingParent(ancestor)) {
         const port = ports.get(ancestor)
         if (!port) continue
-        const { overflowX, overflowY, reportedX, reportedY, canvas } = port
+        const { overflowX, overflowY, reportedX, reportedY, canvas, reverseX, reverseY } = port
         const clipX = clips(overflowX), clipY = clips(overflowY)
         const scrollX = scrolls(overflowX), scrollY = scrolls(overflowY)
         if (element !== canvas) {
@@ -424,7 +432,12 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
           const { clientWidth, clientHeight } = ancestor
           const pastX = rect.left < x - tolerance || rect.right > x + clientWidth + tolerance
           const pastY = rect.top < y - tolerance || rect.bottom > y + clientHeight + tolerance
-          const clipped = (checkX && clipX && !reportedX && pastX) || (checkY && clipY && !reportedY && pastY)
+          const unreachableX = checkX && scrollX && pastX &&
+            outsideScrollRange(rect.left - x, rect.right - x, clientWidth, ancestor.scrollWidth, ancestor.scrollLeft, reverseX)
+          const unreachableY = checkY && scrollY && pastY &&
+            outsideScrollRange(rect.top - y, rect.bottom - y, clientHeight, ancestor.scrollHeight, ancestor.scrollTop, reverseY)
+          const clipped = (checkX && clipX && !reportedX && pastX) || (checkY && clipY && !reportedY && pastY) ||
+            unreachableX || unreachableY
           const horizontal = canvas && checkX && scrollX && pastX
           if (clipped || horizontal) {
             found.push({
@@ -457,7 +470,16 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       const clipped = reportedX || reportedY
       const horizontal = !canvas && x && scrolls(css.overflowX)
       if (clips(css.overflowX) || clips(css.overflowY) || scrolls(css.overflowX) || scrolls(css.overflowY)) {
-        ports.set(element, { overflowX: css.overflowX, overflowY: css.overflowY, reportedX, reportedY, canvas })
+        const horizontalWriting = css.writingMode === 'horizontal-tb'
+        const flex = css.display === 'flex' || css.display === 'inline-flex'
+        const inlineStartsAtEnd = (css.direction === 'rtl') !== (css.writingMode === 'sideways-lr')
+        const reverseInline = inlineStartsAtEnd !== (flex && css.flexDirection === 'row-reverse')
+        const reverseBlock = css.writingMode.endsWith('-rl') !== (flex && css.flexDirection === 'column-reverse')
+        ports.set(element, {
+          overflowX: css.overflowX, overflowY: css.overflowY, reportedX, reportedY, canvas,
+          reverseX: horizontalWriting ? reverseInline : reverseBlock,
+          reverseY: horizontalWriting ? reverseBlock : reverseInline
+        })
       }
       const rect = element.getBoundingClientRect()
       checkClipping(element, rect)
