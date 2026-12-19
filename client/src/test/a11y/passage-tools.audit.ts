@@ -119,6 +119,20 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
             await page.setViewportSize(desktopViewport)
             await expect(desktopRail).toBeVisible()
             await expect(close).toBeHidden()
+            const passagePicker = page.locator('button[aria-controls="reader-book-picker"]')
+            const active = await page.evaluate(() => {
+              const element = document.activeElement
+              return {
+                tag: element?.localName,
+                controls: element?.getAttribute('aria-controls'),
+                label: element?.getAttribute('aria-label') || element?.textContent?.trim(),
+                focusVisible: element?.matches(':focus-visible')
+              }
+            })
+            await info.attach('focus after Close hides', { body: JSON.stringify(active), contentType: 'application/json' })
+            await expect(passagePicker).toBeVisible()
+            await expect.soft(passagePicker).toBeFocused()
+            expect.soft(await passagePicker.evaluate(el => el.matches(':focus-visible'))).toBe(true)
             await page.setViewportSize(zoomViewport)
             await expect(mobileDrawer).toBeVisible()
             await expect(close).toBeVisible()
@@ -137,17 +151,21 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
             const note = drawer.getByRole('button', { name: 'Note', exact: true })
             await page.keyboard.press('Tab')
             await expect(note).toBeFocused()
+            const originalNote = await note.evaluateHandle(el => el)
             await page.setViewportSize(desktopViewport)
             await expect(desktopRail).toBeVisible()
             await expect(drawer).toHaveCSS('position', 'sticky')
             await expect(backdrop).toBeHidden()
-            expect.soft(await note.evaluate(el => el === document.activeElement),
+            expect.soft(await note.evaluate((el, original) =>
+              el === original && el === document.activeElement && el.matches(':focus-visible'), originalNote),
               'Note has keyboard focus after moving to the desktop rail').toBe(true)
             await page.setViewportSize(zoomViewport)
             await expect(mobileDrawer).toBeVisible()
             await expect(backdrop).toBeVisible()
-            expect.soft(await note.evaluate(el => el === document.activeElement),
+            expect.soft(await note.evaluate((el, original) =>
+              el === original && el === document.activeElement && el.matches(':focus-visible'), originalNote),
               'Note has keyboard focus after moving back to the mobile drawer').toBe(true)
+            await originalNote.dispose()
             await page.keyboard.press('Shift+Tab')
             await expect(close).toBeFocused()
             await page.keyboard.press('Shift+Tab')

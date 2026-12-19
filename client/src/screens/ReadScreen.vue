@@ -387,6 +387,9 @@ function updateToolsLayout() {
     if (toolsEl.value?.contains(active) && active.getClientRects().length &&
       getComputedStyle(active).visibility === 'visible') {
       active.focus({ preventScroll: true })
+    } else if (!mobileTools.value && active === toolsCloseEl.value) {
+      // The desktop rail can be empty. The current passage is still available in the reader toolbar.
+      bookPicker.value?.querySelector('button')?.focus({ preventScroll: true })
     }
   })
 }

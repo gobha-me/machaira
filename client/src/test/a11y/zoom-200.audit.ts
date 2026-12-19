@@ -6,17 +6,59 @@ import { variantJourneys, variantThemes, visitVariant, zoomViewport } from './fi
 
 test.use({ viewport: zoomViewport, deviceScaleFactor: 2, reducedMotion: 'reduce', serviceWorkers: 'block' })
 
-test('fixed-width and clipped content fail the reflow check', async ({ page }) => {
+test('fixed-width and clipped content fail the reflow check', async ({ page }, info) => {
   await page.setContent(readFileSync(new URL('./fixtures/zoom-negative.html', import.meta.url), 'utf8'))
   expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 360, 2])
   const findings = await auditReflow(page)
-  expect(findings.map(({ rule, node }) => [node, rule]).sort()).toEqual([
+  const geometry = await page.locator('#start-control, #map-control, #map-contained').evaluateAll(elements =>
+    elements.map(el => {
+      const parent = el.parentElement!
+      const clip = parent.getBoundingClientRect()
+      const box = el.getBoundingClientRect()
+      return {
+        selector: '#' + el.id,
+        box: [box.left - clip.left, box.top - clip.top, box.right - clip.left, box.bottom - clip.top],
+        client: [parent.clientWidth, parent.clientHeight],
+        scroll: [parent.scrollWidth, parent.scrollHeight]
+      }
+    }))
+  await info.attach('fixture geometry and findings', {
+    body: JSON.stringify({ geometry, findings }), contentType: 'application/json'
+  })
+  expect(geometry).toEqual([
+    { selector: '#map-contained', box: [10, 10, 90, 42], client: [240, 100], scroll: [300, 180] },
+    { selector: '#start-control', box: [-40, -12, 40, 20], client: [240, 100], scroll: [240, 100] },
+    { selector: '#map-control', box: [10, 10, 310, 42], client: [240, 100], scroll: [310, 180] }
+  ])
+  expect.soft(findings.find(f => f.node === '#start-control')).toEqual({
+    rule: 'content-clipped', node: '#start-control',
+    value: 'box (-40, -12)–(40, 20) in 240×100px #start-clip (hidden / hidden)'
+  })
+  expect.soft(findings.find(f => f.node === '#map-control')).toEqual({
+    rule: 'content-clipped', node: '#map-control',
+    value: 'box (10, 10)–(310, 42) in 240×100px #map-overflow (hidden / hidden)'
+  })
+  expect.soft(findings.map(({ rule, node }) => [node, rule]).sort()).toEqual([
     ['#clipped', 'content-clipped'],
     ['#cropped', 'content-clipped'],
+    ['#map-control', 'content-clipped'],
+    ['#start-control', 'content-clipped'],
     ['#two-axis', 'two-axis-scroll'],
     ['html', 'two-axis-scroll']
   ])
+  await page.locator('#start-control').evaluate(el => {
+    Object.assign((el as HTMLElement).style, { left: '20px', top: '20px' })
+  })
+  await page.locator('#map-control').evaluate(el => { (el as HTMLElement).style.width = '80px' })
+  await page.locator('#vertical').evaluate(el => { el.scrollTop = 50 })
   await page.locator('#two-axis, #clipped, #cropped').evaluateAll(elements => elements.forEach(el => el.remove()))
+  const wide = page.locator('#wide')
+  await wide.evaluate(el => { (el as HTMLElement).style.width = '100%' })
+  expect(await auditReflow(page)).toEqual([])
+
+  // Restore the original root-only overflow case, without the extra fixture rows.
+  await page.locator('#start-clip, #map-overflow').evaluateAll(elements => elements.forEach(el => el.remove()))
+  await wide.evaluate(el => { (el as HTMLElement).style.removeProperty('width') })
   expect(await auditReflow(page)).toEqual([
     { node: 'html', rule: 'horizontal-scroll', value: '720px content in 640px viewport' }
   ])
@@ -24,7 +66,6 @@ test('fixed-width and clipped content fail the reflow check', async ({ page }) =
   expect(await auditReflow(page)).toEqual([])
 
   await page.setViewportSize(zoomViewport)
-  const wide = page.locator('#wide')
   await wide.evaluate(el => { (el as HTMLElement).style.width = '641px' })
   expect(await auditReflow(page)).toEqual([])
   await wide.evaluate(el => { (el as HTMLElement).style.width = '642px' })

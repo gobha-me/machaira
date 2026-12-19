@@ -272,6 +272,30 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
     ])
     const metadata = ['offset', 'computedOffset', 'easing', 'composite']
     const inspected = new WeakMap<Element, Set<string>>()
+    const animatedProperties = (effect: KeyframeEffect) => [...new Set(effect.getKeyframes().flatMap(frame =>
+      Object.keys(frame).filter(key => !metadata.includes(key))
+        .map(key => key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))))]
+    const namedProperties = new Map<string, string[]>()
+    function resolveProperties(name: string) {
+      const cached = namedProperties.get(name)
+      if (cached) return cached
+
+      // Ask the browser to resolve the named keyframes against the active stylesheets.
+      // The paused probe leaves the hidden element or ungenerated pseudo-element alone.
+      const probe = document.createElement('div')
+      probe.style.cssText = 'all: initial !important; position: fixed !important; visibility: hidden !important; ' +
+        'animation-duration: 1ms !important; animation-play-state: paused !important; animation-fill-mode: both !important'
+      probe.style.setProperty('animation-name', name, 'important')
+      document.body.append(probe)
+      try {
+        const effect = probe.getAnimations().find(animation => animation instanceof CSSAnimation)?.effect
+        const properties = effect instanceof KeyframeEffect ? animatedProperties(effect) : []
+        namedProperties.set(name, properties)
+        return properties
+      } finally {
+        probe.remove()
+      }
+    }
     // Keep completed CSS animations available for inspecting their keyframes
     // even if the state took longer to become ready than the animation lasted.
     const retain = document.createElement('style')
@@ -292,9 +316,7 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
         const endDelay = timing.endDelay ?? 0
         const active = typeof timing.activeDuration === 'number' ? timing.activeDuration : Infinity
         if (!active && delay <= 0 && endDelay <= 0 && timing.iterations !== Infinity) continue
-        const properties = [...new Set(effect.getKeyframes().flatMap(frame =>
-          Object.keys(frame).filter(key => !metadata.includes(key))
-            .map(key => key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))))]
+        const properties = animatedProperties(effect)
         const elapsed = active + Math.max(0, delay) + Math.max(0, endDelay)
         if (elapsed > briefFadeMs || timing.iterations !== 1 || properties.some(key => !fadeProperties.has(key))) {
           const name = animation instanceof CSSAnimation ? animation.animationName : 'Web animation'
@@ -323,11 +345,13 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
               const delay = delays[index % delays.length]!
               const iterations = repeats[index % repeats.length]!
               const active = duration * Number(iterations)
+              if (!active && delay <= 0 && iterations !== 'infinite') continue
+              const properties = resolveProperties(name)
               if (iterations === 'infinite' || active + Math.max(delay, 0) > briefFadeMs ||
-                  (active > 0 && iterations !== '1')) {
+                  (active > 0 && iterations !== '1') || properties.some(key => !fadeProperties.has(key))) {
                 found.push({
                   rule: 'animation', node: nodePath(element) + pseudo,
-                  value: `${name}, duration ${duration}ms, delay ${delay}ms, iterations ${iterations}`
+                  value: `${name} [${properties.join(', ')}], duration ${duration}ms, delay ${delay}ms, iterations ${iterations}`
                 })
               }
             }
@@ -371,6 +395,51 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
           : `${scroller.scrollWidth}px content in ${root.clientWidth}px viewport`
       })
     }
+    const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll'
+    const clips = (overflow: string) => overflow === 'hidden' || overflow === 'clip'
+    const ports = new Map<Element, {
+      overflowX: string; overflowY: string; reportedX: boolean; reportedY: boolean; canvas: Element | null
+    }>()
+    function clippingParent(element: Element) {
+      const position = getComputedStyle(element).position
+      // A positioned box can escape intervening clipping ancestors when
+      // its containing block is further up the tree (or is the viewport).
+      if (element instanceof HTMLElement && (position === 'absolute' || position === 'fixed')) {
+        return element.offsetParent
+      }
+      return element.parentElement
+    }
+    function checkClipping(element: Element, rect: DOMRect) {
+      let checkX = true, checkY = true
+      for (let ancestor = clippingParent(element); ancestor && (checkX || checkY); ancestor = clippingParent(ancestor)) {
+        const port = ports.get(ancestor)
+        if (!port) continue
+        const { overflowX, overflowY, reportedX, reportedY, canvas } = port
+        const clipX = clips(overflowX), clipY = clips(overflowY)
+        const scrollX = scrolls(overflowX), scrollY = scrolls(overflowY)
+        if (element !== canvas) {
+          const box = ancestor.getBoundingClientRect()
+          const x = box.left + ancestor.clientLeft
+          const y = box.top + ancestor.clientTop
+          const { clientWidth, clientHeight } = ancestor
+          const pastX = rect.left < x - tolerance || rect.right > x + clientWidth + tolerance
+          const pastY = rect.top < y - tolerance || rect.bottom > y + clientHeight + tolerance
+          const clipped = (checkX && clipX && !reportedX && pastX) || (checkY && clipY && !reportedY && pastY)
+          const horizontal = canvas && checkX && scrollX && pastX
+          if (clipped || horizontal) {
+            found.push({
+              rule: clipped ? 'content-clipped' : checkY && scrollY && pastY ? 'two-axis-scroll' : 'horizontal-scroll',
+              node: nodePath(element),
+              value: `box (${rect.left - x}, ${rect.top - y})–(${rect.right - x}, ${rect.bottom - y}) in ${clientWidth}×${clientHeight}px ${nodePath(ancestor)} (${overflowX} / ${overflowY})`
+            })
+          }
+        }
+        // Outer ports see the inner scrollport's box. Its contents can scroll
+        // within that box or are already clipped by it.
+        checkX = checkX && !clipX && !scrollX
+        checkY = checkY && !clipY && !scrollY
+      }
+    }
     for (const element of document.querySelectorAll('body, body *')) {
       if (element === scroller || !visible(element)) continue
       const css = getComputedStyle(element)
@@ -380,13 +449,18 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
           (css.clipPath === 'inset(50%)' || css.clip === 'rect(0px, 0px, 0px, 0px)')) continue
       const x = element.clientWidth > 0 && element.scrollWidth > element.clientWidth + tolerance
       const y = element.clientHeight > 0 && element.scrollHeight > element.clientHeight + tolerance
-      const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll'
-      const clips = (overflow: string) => overflow === 'hidden' || overflow === 'clip'
-      // Panning may clip the canvas in its own viewport. The parent layout
-      // and any separately scrolling controls still need to fit.
-      const mapCanvas = element.matches('.map-viewport') && element.querySelector(':scope > canvas')
-      const clipped = !mapCanvas && ((x && clips(css.overflowX)) || (y && clips(css.overflowY)))
-      const horizontal = !mapCanvas && x && scrolls(css.overflowX)
+      const canvas = element.matches('.map-viewport') ? element.querySelector(':scope > canvas') : null
+      // The map's scroll dimensions include its pannable canvas. Check its
+      // other contents by geometry, without attributing canvas overflow to them.
+      const reportedX = !canvas && x && clips(css.overflowX)
+      const reportedY = !canvas && y && clips(css.overflowY)
+      const clipped = reportedX || reportedY
+      const horizontal = !canvas && x && scrolls(css.overflowX)
+      if (clips(css.overflowX) || clips(css.overflowY) || scrolls(css.overflowX) || scrolls(css.overflowY)) {
+        ports.set(element, { overflowX: css.overflowX, overflowY: css.overflowY, reportedX, reportedY, canvas })
+      }
+      const rect = element.getBoundingClientRect()
+      checkClipping(element, rect)
       if (clipped || horizontal) {
         found.push({
           rule: clipped ? 'content-clipped' : y && scrolls(css.overflowY) ? 'two-axis-scroll' : 'horizontal-scroll',
@@ -395,7 +469,6 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
         })
       }
       if (css.position === 'fixed') {
-        const rect = element.getBoundingClientRect()
         if (rect.left < -tolerance || rect.right > root.clientWidth + tolerance ||
             rect.top < -tolerance || rect.bottom > root.clientHeight + tolerance) {
           found.push({ rule: 'viewport-clipped', node: nodePath(element),

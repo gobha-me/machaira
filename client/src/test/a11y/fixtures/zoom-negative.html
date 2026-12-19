@@ -13,6 +13,13 @@
   #clipped > p { width: 300px; }
   #cropped { height: 40px; overflow: clip; }
   #cropped > p { height: 100px; }
+  #start-clip, #map-overflow { position: relative; width: 240px; height: 100px; overflow: hidden; }
+  #start-control { position: absolute; left: -40px; top: -12px; width: 80px; height: 32px; }
+  #map-control, #map-contained { position: absolute; left: 10px; top: 10px; height: 32px; }
+  #map-control { width: 300px; }
+  #map-viewport { position: relative; }
+  #map-contained { width: 80px; }
+  .map-viewport > canvas { display: block; width: 300px; height: 180px; }
 </style>
 <main>
   <h1>Reflow examples</h1>
@@ -21,6 +28,12 @@
   <section id="vertical"><p>A scroll region spanning only one axis.</p></section>
   <section id="clipped"><p>A wide passage inside a clipping container.</p></section>
   <section id="cropped"><p>A tall passage inside a clipping container.</p></section>
-  <section id="map-viewport" class="map-viewport" role="region" aria-label="Map viewport"><canvas></canvas></section>
+  <section id="map-viewport" class="map-viewport" role="region" aria-label="Map viewport">
+    <canvas></canvas><button id="map-contained">Zoom in</button>
+  </section>
+  <section id="start-clip"><button id="start-control">Clipped</button></section>
+  <section id="map-overflow" class="map-viewport" role="region" aria-label="Map with overflowing control">
+    <canvas></canvas><button id="map-control">Zoom in</button>
+  </section>
 </main>
 </html>

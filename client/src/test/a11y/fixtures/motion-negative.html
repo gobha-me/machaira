@@ -29,6 +29,13 @@
     #listed { transition-property: opacity, color, translate; transition-duration: 100ms, 200ms; }
     #long-transition { transition: opacity 201ms -1s; }
     #ungenerated::before { animation: fade 80ms infinite; }
+    @media (min-width: 1px) {
+      @keyframes short-shift { from { translate: -1rem; } }
+      #ungenerated::after { animation: slide 100ms; }
+      #hidden-shift { display: none; animation: short-shift 100ms; }
+      #hidden-fade { display: none; animation: fade 200ms; }
+      #ungenerated-fade::before { animation: colour 150ms 50ms; }
+    }
     #all { transition: all 80ms; }
     #boundary { transition: opacity 200ms, color 150ms 50ms; }
     #allowed::before { content: 'Colour fade'; animation: colour 200ms; }
@@ -48,6 +55,9 @@
   <p id="listed">Repeated transition durations</p>
   <p id="long-transition">Long transition</p>
   <p id="ungenerated">Named animation on an ungenerated pseudo-element</p>
+  <p id="hidden-shift">Hidden element with a non-fade animation</p>
+  <p id="hidden-fade">Hidden element with an opacity fade</p>
+  <p id="ungenerated-fade">Ungenerated pseudo-element with a color fade</p>
   <p id="all">Unrestricted transition</p>
   <p id="boundary">Fade at the limit</p>
   <p id="allowed"></p>
