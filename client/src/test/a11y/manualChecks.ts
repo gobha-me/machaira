@@ -447,16 +447,17 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       }
       return element.parentElement
     }
-    function checkClipping(element: Element, rect: DOMRect, position: string) {
+    function checkClipping(element: Element, rect: DOMRect, position: string, kind: 'box' | 'text' = 'box') {
       let checkX = true, checkY = true
-      const parent = clippingParent(element)
+      const isBox = kind === 'box'
+      const parent = isBox ? clippingParent(element) : element
       for (let ancestor = parent; ancestor && (checkX || checkY); ancestor = clippingParent(ancestor)) {
         const port = ports.get(ancestor)
         if (!port) continue
         const { overflowX, overflowY, reportedX, reportedY, canvas, reverseX, reverseY } = port
         const clipX = clips(overflowX), clipY = clips(overflowY)
         const scrollX = scrolls(overflowX), scrollY = scrolls(overflowY)
-        if (element !== canvas) {
+        if (element !== canvas && (isBox || scrollX || scrollY)) {
           const box = ancestor.getBoundingClientRect()
           const x = box.left + ancestor.clientLeft
           const y = box.top + ancestor.clientTop
@@ -467,15 +468,16 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
             outsideScrollRange(rect.left - x, rect.right - x, clientWidth, ancestor.scrollWidth, ancestor.scrollLeft, reverseX)
           const unreachableY = checkY && scrollY && pastY &&
             outsideScrollRange(rect.top - y, rect.bottom - y, clientHeight, ancestor.scrollHeight, ancestor.scrollTop, reverseY)
-          const clipped = (checkX && clipX && !reportedX && pastX) || (checkY && clipY && !reportedY && pastY) ||
-            unreachableX || unreachableY
-          const horizontal = canvas && checkX && scrollX && pastX
+          const clipped = unreachableX || unreachableY || (isBox &&
+            ((checkX && clipX && !reportedX && pastX) || (checkY && clipY && !reportedY && pastY)))
+          const horizontal = isBox && canvas && checkX && scrollX && pastX
           if (clipped || horizontal) {
             found.push({
               rule: clipped ? 'content-clipped' : checkY && scrollY && pastY ? 'two-axis-scroll' : 'horizontal-scroll',
               node: nodePath(element),
-              value: `box (${rect.left - x}, ${rect.top - y})–(${rect.right - x}, ${rect.bottom - y}) in ${clientWidth}×${clientHeight}px ${nodePath(ancestor)} (${overflowX} / ${overflowY})`
+              value: `${kind} (${rect.left - x}, ${rect.top - y})–(${rect.right - x}, ${rect.bottom - y}) in ${clientWidth}×${clientHeight}px ${nodePath(ancestor)} (${overflowX} / ${overflowY})`
             })
+            if (!isBox) return true
           }
         }
         // Outer ports see the inner scrollport's box. Its contents can scroll
@@ -485,7 +487,8 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       }
       // Document-positioned boxes can cross a viewport edge without adding
       // any root overflow. Account for all positions exposed by root scrolling.
-      if (position === 'absolute' && (parent === document.body || parent === root)) {
+      if (isBox && (position === 'absolute' || position === 'relative') &&
+          (parent === document.body || parent === root)) {
         const { clientWidth, clientHeight } = root
         const unreachableX = checkX && outsideScrollRange(
           rect.left, rect.right, clientWidth, scroller.scrollWidth, scroller.scrollLeft, rootDirections.reverseX)
@@ -497,6 +500,20 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
             value: 'box (' + rect.left + ', ' + rect.top + ')–(' + rect.right + ', ' + rect.bottom +
               ') outside reachable area of ' + clientWidth + '×' + clientHeight + 'px document viewport'
           })
+        }
+      }
+      return false
+    }
+    let textRange: Range | undefined
+    function checkIndentedText(element: HTMLElement, position: string) {
+      // An indent can move painted text outside its box without adding scroll
+      // travel. Use each line fragment so ordinary wrapping stays reachable.
+      for (const child of element.childNodes) {
+        if (child.nodeType !== Node.TEXT_NODE || !child.textContent?.trim()) continue
+        textRange ??= document.createRange()
+        textRange.selectNodeContents(child)
+        for (const fragment of textRange.getClientRects()) {
+          if (fragment.width > 0 && fragment.height > 0 && checkClipping(element, fragment, position, 'text')) return
         }
       }
     }
@@ -524,6 +541,9 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       }
       const rect = element.getBoundingClientRect()
       checkClipping(element, rect, css.position)
+      if (ports.size && element instanceof HTMLElement && css.textIndent !== '0px') {
+        checkIndentedText(element, css.position)
+      }
       if (clipped || horizontal) {
         found.push({
           rule: clipped ? 'content-clipped' : y && scrolls(css.overflowY) ? 'two-axis-scroll' : 'horizontal-scroll',

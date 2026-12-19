@@ -160,6 +160,86 @@ test('document viewport reports only unreachable edges', async ({ page }, info) 
   }
 })
 
+test('relative document control reports an unreachable start edge', async ({ page }, info) => {
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0; }
+    button { display: block; position: relative; width: 110px; height: 32px; }
+    </style><button id="relative-control">Save</button>`)
+  expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 360, 2])
+
+  for (const offset of [0, 20, -40]) {
+    const measured = await page.locator('#relative-control').evaluate((control, offset) => {
+      control.style.left = offset + 'px'
+      const root = document.scrollingElement!
+      root.scrollLeft = -1000
+      const min = root.scrollLeft
+      const { left, width } = control.getBoundingClientRect()
+      root.scrollLeft = 1000
+      return { left, width, min, max: root.scrollLeft }
+    }, offset)
+    const findings = await auditReflow(page)
+    await info.attach('relative control at ' + offset, {
+      body: JSON.stringify({ measured, findings }), contentType: 'application/json'
+    })
+    expect(measured).toEqual({ left: offset, width: 110, min: 0, max: 0 })
+    expect.soft(findings, 'relative control at ' + offset).toEqual(offset < 0 ? [{
+      rule: 'content-clipped', node: '#relative-control',
+      value: 'box (-40, 0)–(70, 32) outside reachable area of 640×360px document viewport'
+    }] : [])
+  }
+})
+
+test('indented text reports an unreachable scrollport start edge', async ({ page }, info) => {
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0; }
+    section { width: 240px; height: 40px; overflow: auto; }
+    p { margin: 0; font: 16px/20px monospace; }
+    </style><section id="text-port"><p id="indented">Unreachable text</p></section>`)
+  expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 360, 2])
+
+  for (const offset of [0, 20, -40]) {
+    const measured = await page.locator('#indented').evaluate((text, offset) => {
+      text.style.textIndent = offset + 'px'
+      const port = text.parentElement!
+      port.scrollLeft = -1000
+      const min = port.scrollLeft
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const left = range.getBoundingClientRect().left - port.getBoundingClientRect().left
+      port.scrollLeft = 1000
+      return { left, min, max: port.scrollLeft, width: port.clientWidth }
+    }, offset)
+    const findings = await auditReflow(page)
+    await info.attach('text indent at ' + offset, {
+      body: JSON.stringify({ measured, findings }), contentType: 'application/json'
+    })
+    expect(measured).toEqual({ left: offset, min: 0, max: 0, width: 240 })
+    expect.soft(findings.map(({ rule, node }) => ({ rule, node })), 'text indent at ' + offset)
+      .toEqual(offset < 0 ? [{ rule: 'content-clipped', node: '#indented' }] : [])
+    if (offset < 0) expect.soft(findings[0]?.value ?? '').toMatch(/^text \(-40, .* in 240×40px #text-port \(auto \/ auto\)$/)
+  }
+
+  const scrolled = await page.locator('#indented').evaluate(text => {
+    const port = text.parentElement!
+    text.style.textIndent = '20px'
+    text.textContent = 'Normally wrapped text '.repeat(12).trim()
+    const range = document.createRange()
+    range.selectNodeContents(text)
+    port.scrollTop = 1000
+    return { top: range.getBoundingClientRect().top - port.getBoundingClientRect().top,
+      lines: range.getClientRects().length, offset: port.scrollTop, horizontal: port.scrollLeft }
+  })
+  const findings = await auditReflow(page)
+  await info.attach('reachable wrapped text in a scrolled port', {
+    body: JSON.stringify({ scrolled, findings }), contentType: 'application/json'
+  })
+  expect(scrolled.lines).toBeGreaterThan(1)
+  expect(scrolled.top).toBeLessThan(-1)
+  expect(scrolled.offset).toBeGreaterThan(0)
+  expect(scrolled.horizontal).toBe(0)
+  expect(findings).toEqual([])
+})
+
 for (const theme of variantThemes) for (const journey of variantJourneys) {
   test(`200% zoom / ${theme} / ${journey.name}`, async ({ page }, info) => {
     await visitVariant(page, theme, journey, async state => {
