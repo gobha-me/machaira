@@ -7,6 +7,13 @@
   @keyframes spin { to { rotate: 1turn; } }
   @keyframes fade { from { opacity: 0; } }
   @keyframes colour { from { background-color: blue; } to { background-color: white; } }
+  @keyframes "short, shift" { from { translate: 20px; } to { translate: 0px; } }
+  @keyframes fill-paint { from { fill: url(#paint-a); } to { fill: url(#paint-b); } }
+  @keyframes stroke-paint { from { stroke: url(#paint-a); } to { stroke: url(#paint-b); } }
+  @keyframes svg-colour {
+    from { fill: red; stroke: red; }
+    to { fill: lime; stroke: lime; }
+  }
 
   @media (prefers-reduced-motion: reduce) {
     #transform { transition: transform 400ms; }
@@ -41,6 +48,11 @@
     #allowed::before { content: 'Colour fade'; animation: colour 200ms; }
     #allowed::after { content: 'Opacity fade'; animation: fade 200ms; }
     #disabled { animation: slide 0s; transition: transform 0s; }
+    #quoted-shift { display: none; animation: "short, shift" 100ms paused; }
+    #listed-shift { display: none; animation: fade 200ms, "short, shift" 100ms paused, colour 150ms 50ms; }
+    #fill-paint { animation: fill-paint 100ms linear paused; }
+    #stroke-paint { animation: stroke-paint 100ms linear paused; }
+    #svg-colour { animation: svg-colour 100ms linear paused; }
   }
 </style>
 <main>
@@ -63,4 +75,19 @@
   <p id="allowed"></p>
   <p id="disabled">Motion disabled</p>
 </main>
+<template id="named-motion">
+  <p id="quoted-shift">Hidden translation with a comma in the animation name</p>
+  <p id="listed-shift">Hidden translation among two brief fades</p>
+</template>
+<template id="svg-motion">
+  <svg width="160" height="40" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="paint-a"><stop stop-color="red" /><stop offset="1" stop-color="blue" /></linearGradient>
+      <linearGradient id="paint-b"><stop stop-color="black" /><stop offset="1" stop-color="white" /></linearGradient>
+    </defs>
+    <rect id="fill-paint" x="1" width="38" height="38" />
+    <rect id="stroke-paint" x="51" width="38" height="38" />
+    <rect id="svg-colour" x="101" width="38" height="38" />
+  </svg>
+</template>
 </html>

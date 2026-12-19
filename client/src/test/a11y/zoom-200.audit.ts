@@ -123,6 +123,43 @@ test('auto scrollports report only unreachable edges', async ({ page }, info) =>
   expect(hits.map(({ node, rule }) => [node, rule])).toEqual([['#start-clip', 'two-axis-scroll']])
 })
 
+test('document viewport reports only unreachable edges', async ({ page }, info) => {
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0; }
+    button { position: absolute; width: 80px; height: 32px; }
+    </style><button id="root-control">Read</button>`)
+  expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([640, 360, 2])
+  for (const [left, top] of [[-40, 10], [20, -12], [-40, -12], [20, 10], [20, 540]] as const) {
+    const measured = await page.locator('#root-control').evaluate((control, [x, y]) => {
+      Object.assign((control as HTMLButtonElement).style, { left: x + 'px', top: y + 'px' })
+      const root = document.scrollingElement!
+      root.scrollLeft = -1000
+      root.scrollTop = -1000
+      const min = [root.scrollLeft, root.scrollTop]
+      const start = control.getBoundingClientRect()
+      root.scrollLeft = 1000
+      root.scrollTop = 1000
+      const max = [root.scrollLeft, root.scrollTop]
+      const end = control.getBoundingClientRect()
+      return { min, max, start: [start.left, start.top], end: [end.right, end.bottom] }
+    }, [left, top] as const)
+    const findings = await auditReflow(page)
+    await info.attach('document control at ' + left + ', ' + top, {
+      body: JSON.stringify({ measured, findings }), contentType: 'application/json'
+    })
+    const travel = top === 540 ? 212 : 0
+    expect(measured).toEqual({
+      min: [0, 0], max: [0, travel], start: [left, top], end: [left + 80, top + 32 - travel]
+    })
+    expect.soft(findings.map(({ rule, node }) => ({ rule, node })), 'document edges at ' + left + ', ' + top)
+      .toEqual(left < 0 || top < 0 ? [{ rule: 'content-clipped', node: '#root-control' }] : [])
+    if (travel) {
+      await page.evaluate(() => { document.scrollingElement!.scrollTop = 0 })
+      expect(await auditReflow(page)).toEqual([])
+    }
+  }
+})
+
 for (const theme of variantThemes) for (const journey of variantJourneys) {
   test(`200% zoom / ${theme} / ${journey.name}`, async ({ page }, info) => {
     await visitVariant(page, theme, journey, async state => {

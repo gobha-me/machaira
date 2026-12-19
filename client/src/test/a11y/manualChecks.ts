@@ -272,12 +272,20 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
     ])
     const metadata = ['offset', 'computedOffset', 'easing', 'composite']
     const inspected = new WeakMap<Element, Set<string>>()
-    const animatedProperties = (effect: KeyframeEffect) => [...new Set(effect.getKeyframes().flatMap(frame =>
-      Object.keys(frame).filter(key => !metadata.includes(key))
-        .map(key => key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))))]
-    const namedProperties = new Map<string, string[]>()
-    function resolveProperties(name: string) {
-      const cached = namedProperties.get(name)
+    function describeKeyframes(effect: KeyframeEffect) {
+      const frames = effect.getKeyframes()
+      const properties = [...new Set(frames.flatMap(frame =>
+        Object.keys(frame).filter(key => !metadata.includes(key))
+          .map(key => key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))))]
+      // SVG paint properties also accept non-colour values such as paint servers.
+      const isFade = properties.every(key => fadeProperties.has(key)) && frames.every(frame =>
+        [frame.fill, frame.stroke].every(paint => paint === undefined ||
+          (typeof paint === 'string' && CSS.supports('color', paint))))
+      return { properties, isFade }
+    }
+    const namedKeyframes = new Map<string, { name: string; properties: string[]; isFade: boolean }>()
+    function resolveKeyframes(name: string) {
+      const cached = namedKeyframes.get(name)
       if (cached) return cached
 
       // Ask the browser to resolve the named keyframes against the active stylesheets.
@@ -288,10 +296,15 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       probe.style.setProperty('animation-name', name, 'important')
       document.body.append(probe)
       try {
-        const effect = probe.getAnimations().find(animation => animation instanceof CSSAnimation)?.effect
-        const properties = effect instanceof KeyframeEffect ? animatedProperties(effect) : []
-        namedProperties.set(name, properties)
-        return properties
+        const animation = probe.getAnimations().find(animation => animation instanceof CSSAnimation)
+        const result = {
+          name: animation?.animationName ?? name,
+          ...(animation?.effect instanceof KeyframeEffect
+            ? describeKeyframes(animation.effect)
+            : { properties: [], isFade: true })
+        }
+        namedKeyframes.set(name, result)
+        return result
       } finally {
         probe.remove()
       }
@@ -308,7 +321,7 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
         const pseudo = effect.pseudoElement ?? ''
         if (animation instanceof CSSAnimation) {
           const names = inspected.get(effect.target) ?? new Set<string>()
-          names.add(pseudo + ':' + animation.animationName)
+          names.add(pseudo + ':' + CSS.escape(animation.animationName))
           inspected.set(effect.target, names)
         }
         const timing = effect.getComputedTiming()
@@ -316,9 +329,9 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
         const endDelay = timing.endDelay ?? 0
         const active = typeof timing.activeDuration === 'number' ? timing.activeDuration : Infinity
         if (!active && delay <= 0 && endDelay <= 0 && timing.iterations !== Infinity) continue
-        const properties = animatedProperties(effect)
+        const { properties, isFade } = describeKeyframes(effect)
         const elapsed = active + Math.max(0, delay) + Math.max(0, endDelay)
-        if (elapsed > briefFadeMs || timing.iterations !== 1 || properties.some(key => !fadeProperties.has(key))) {
+        if (elapsed > briefFadeMs || timing.iterations !== 1 || !isFade) {
           const name = animation instanceof CSSAnimation ? animation.animationName : 'Web animation'
           const repeats = timing.iterations === Infinity ? 'infinite' : timing.iterations
           found.push({
@@ -339,16 +352,21 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
             const durations = times(css.animationDuration)
             const delays = times(css.animationDelay)
             const repeats = css.animationIterationCount.split(',').map(value => value.trim())
-            for (const [index, name] of css.animationName.split(',').map(value => value.trim()).entries()) {
-              if (name === 'none' || inspected.get(element)?.has(pseudo + ':' + name)) continue
+            // A computed name may contain an escaped comma or whitespace.
+            // Keep each CSS token intact so the probe can parse it as written.
+            const names = css.animationName.match(/"(?:\\.|[^"\\])*"|(?:\\(?:[0-9a-f]{1,6}[ \t\n\f\r]?|.)|[^, \t\n\f\r\\"])+/gi) ?? []
+            const liveNames = inspected.get(element)
+            for (const [index, token] of names.entries()) {
+              if (token === 'none' || liveNames?.has(pseudo + ':' + token)) continue
               const duration = durations[index % durations.length]!
               const delay = delays[index % delays.length]!
               const iterations = repeats[index % repeats.length]!
               const active = duration * Number(iterations)
               if (!active && delay <= 0 && iterations !== 'infinite') continue
-              const properties = resolveProperties(name)
+              const { name, properties, isFade } = resolveKeyframes(token)
+              if (liveNames?.has(pseudo + ':' + CSS.escape(name))) continue
               if (iterations === 'infinite' || active + Math.max(delay, 0) > briefFadeMs ||
-                  (active > 0 && iterations !== '1') || properties.some(key => !fadeProperties.has(key))) {
+                  (active > 0 && iterations !== '1') || !isFade) {
                 found.push({
                   rule: 'animation', node: nodePath(element) + pseudo,
                   value: `${name} [${properties.join(', ')}], duration ${duration}ms, delay ${delay}ms, iterations ${iterations}`
@@ -408,6 +426,18 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       const max = reverse ? size : size + travel
       return start + offset < min - tolerance || end + offset > max + tolerance
     }
+    function scrollDirections(css: CSSStyleDeclaration) {
+      const horizontalWriting = css.writingMode === 'horizontal-tb'
+      const flex = css.display === 'flex' || css.display === 'inline-flex'
+      const inlineStartsAtEnd = (css.direction === 'rtl') !== (css.writingMode === 'sideways-lr')
+      const reverseInline = inlineStartsAtEnd !== (flex && css.flexDirection === 'row-reverse')
+      const reverseBlock = css.writingMode.endsWith('-rl') !== (flex && css.flexDirection === 'column-reverse')
+      return {
+        reverseX: horizontalWriting ? reverseInline : reverseBlock,
+        reverseY: horizontalWriting ? reverseBlock : reverseInline
+      }
+    }
+    const rootDirections = scrollDirections(getComputedStyle(scroller))
     function clippingParent(element: Element) {
       const position = getComputedStyle(element).position
       // A positioned box can escape intervening clipping ancestors when
@@ -417,9 +447,10 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       }
       return element.parentElement
     }
-    function checkClipping(element: Element, rect: DOMRect) {
+    function checkClipping(element: Element, rect: DOMRect, position: string) {
       let checkX = true, checkY = true
-      for (let ancestor = clippingParent(element); ancestor && (checkX || checkY); ancestor = clippingParent(ancestor)) {
+      const parent = clippingParent(element)
+      for (let ancestor = parent; ancestor && (checkX || checkY); ancestor = clippingParent(ancestor)) {
         const port = ports.get(ancestor)
         if (!port) continue
         const { overflowX, overflowY, reportedX, reportedY, canvas, reverseX, reverseY } = port
@@ -452,6 +483,22 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
         checkX = checkX && !clipX && !scrollX
         checkY = checkY && !clipY && !scrollY
       }
+      // Document-positioned boxes can cross a viewport edge without adding
+      // any root overflow. Account for all positions exposed by root scrolling.
+      if (position === 'absolute' && (parent === document.body || parent === root)) {
+        const { clientWidth, clientHeight } = root
+        const unreachableX = checkX && outsideScrollRange(
+          rect.left, rect.right, clientWidth, scroller.scrollWidth, scroller.scrollLeft, rootDirections.reverseX)
+        const unreachableY = checkY && outsideScrollRange(
+          rect.top, rect.bottom, clientHeight, scroller.scrollHeight, scroller.scrollTop, rootDirections.reverseY)
+        if (unreachableX || unreachableY) {
+          found.push({
+            rule: 'content-clipped', node: nodePath(element),
+            value: 'box (' + rect.left + ', ' + rect.top + ')–(' + rect.right + ', ' + rect.bottom +
+              ') outside reachable area of ' + clientWidth + '×' + clientHeight + 'px document viewport'
+          })
+        }
+      }
     }
     for (const element of document.querySelectorAll('body, body *')) {
       if (element === scroller || !visible(element)) continue
@@ -470,19 +517,13 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
       const clipped = reportedX || reportedY
       const horizontal = !canvas && x && scrolls(css.overflowX)
       if (clips(css.overflowX) || clips(css.overflowY) || scrolls(css.overflowX) || scrolls(css.overflowY)) {
-        const horizontalWriting = css.writingMode === 'horizontal-tb'
-        const flex = css.display === 'flex' || css.display === 'inline-flex'
-        const inlineStartsAtEnd = (css.direction === 'rtl') !== (css.writingMode === 'sideways-lr')
-        const reverseInline = inlineStartsAtEnd !== (flex && css.flexDirection === 'row-reverse')
-        const reverseBlock = css.writingMode.endsWith('-rl') !== (flex && css.flexDirection === 'column-reverse')
         ports.set(element, {
           overflowX: css.overflowX, overflowY: css.overflowY, reportedX, reportedY, canvas,
-          reverseX: horizontalWriting ? reverseInline : reverseBlock,
-          reverseY: horizontalWriting ? reverseBlock : reverseInline
+          ...scrollDirections(css)
         })
       }
       const rect = element.getBoundingClientRect()
-      checkClipping(element, rect)
+      checkClipping(element, rect, css.position)
       if (clipped || horizontal) {
         found.push({
           rule: clipped ? 'content-clipped' : y && scrolls(css.overflowY) ? 'two-axis-scroll' : 'horizontal-scroll',
