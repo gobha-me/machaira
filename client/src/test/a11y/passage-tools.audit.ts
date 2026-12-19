@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { variantJourneys, variantThemes, visitVariant, zoomViewport } from './fixtures/variantScreens'
 import { auditFocus } from './manualChecks'
 
+const desktopViewport = { width: 1024, height: 768 }
 const drawerStates = ['passage tools drawer', 'connections', 'word study card', 'compare card', 'commentary card']
 const drawerJourneys = variantJourneys.filter(journey =>
   journey.name === 'passage tools and connections' || drawerStates.includes(journey.name)
@@ -48,6 +49,8 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
     for (const theme of variantThemes) for (const journey of drawerJourneys) {
       test(theme + ' / ' + journey.name, async ({ page }, info) => {
         const drawer = page.locator('#passage-tools')
+        const mobileDrawer = page.locator('.read > #passage-tools')
+        const desktopRail = page.locator('.read > .body .cols > #passage-tools')
         const backdrop = page.locator('.tools-backdrop')
         const close = drawer.getByRole('button', { name: 'Close passage tools', exact: true })
         const trigger = page.getByRole('button', { name: 'Tools', exact: true })
@@ -112,19 +115,39 @@ for (const reducedMotion of ['reduce', 'no-preference'] as const) {
             await expect(trigger).toBeFocused()
             await page.keyboard.press('Enter')
             await expect(close).toBeFocused()
+
+            await page.setViewportSize(desktopViewport)
+            await expect(desktopRail).toBeVisible()
+            await expect(close).toBeHidden()
+            await page.setViewportSize(zoomViewport)
+            await expect(mobileDrawer).toBeVisible()
+            await expect(close).toBeVisible()
+            await expect(close).not.toBeFocused()
+
+            // Start the resize with focus deliberately outside the open drawer.
+            const partner = page.getByRole('button', { name: 'Study partner', exact: true })
+            await partner.focus()
+            await page.setViewportSize(desktopViewport)
+            await expect(desktopRail).toBeVisible()
+            await expect(partner).toBeFocused()
+            await page.setViewportSize(zoomViewport)
+            await expect(mobileDrawer).toBeVisible()
+            await expect(partner).toBeFocused()
           } else if (state === 'connections') {
             const note = drawer.getByRole('button', { name: 'Note', exact: true })
             await page.keyboard.press('Tab')
             await expect(note).toBeFocused()
-            await page.setViewportSize({ width: 1024, height: 768 })
-            await expect(page.locator('.read > .body .cols > #passage-tools')).toBeVisible()
+            await page.setViewportSize(desktopViewport)
+            await expect(desktopRail).toBeVisible()
             await expect(drawer).toHaveCSS('position', 'sticky')
             await expect(backdrop).toBeHidden()
+            expect.soft(await note.evaluate(el => el === document.activeElement),
+              'Note has keyboard focus after moving to the desktop rail').toBe(true)
             await page.setViewportSize(zoomViewport)
-            await expect(page.locator('.read > #passage-tools')).toBeVisible()
+            await expect(mobileDrawer).toBeVisible()
             await expect(backdrop).toBeVisible()
-            await close.press('Tab')
-            await expect(note).toBeFocused()
+            expect.soft(await note.evaluate(el => el === document.activeElement),
+              'Note has keyboard focus after moving back to the mobile drawer').toBe(true)
             await page.keyboard.press('Shift+Tab')
             await expect(close).toBeFocused()
             await page.keyboard.press('Shift+Tab')

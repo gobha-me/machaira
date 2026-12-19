@@ -373,7 +373,22 @@ const toolsToggleEl = ref<HTMLButtonElement | null>(null)
 const toolsCloseEl = ref<HTMLButtonElement | null>(null)
 
 function updateToolsLayout() {
+  const active = document.activeElement
   mobileTools.value = toolsMedia.matches
+  if (!(active instanceof HTMLElement) || !toolsEl.value?.contains(active)) return
+
+  requestAnimationFrame(() => {
+    // The closed Study partner also returns focus to its toolbar button at this breakpoint.
+    // Wait for that responsive update and preserve any other focus destination.
+    const current = document.activeElement
+    if (current !== document.body &&
+      !current?.matches('button[aria-controls="study-partner"][aria-expanded="false"]')) return
+
+    if (toolsEl.value?.contains(active) && active.getClientRects().length &&
+      getComputedStyle(active).visibility === 'visible') {
+      active.focus({ preventScroll: true })
+    }
+  })
 }
 
 onMounted(() => toolsMedia.addEventListener('change', updateToolsLayout))
