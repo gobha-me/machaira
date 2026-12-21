@@ -362,12 +362,65 @@ const chapterNotes = computed(() => {
 // reveal tappable words even when the global Strong's-display setting is off.
 const wordStudyOn = ref(false)
 const toolsOpen = ref(false)
+const toolsMedia = window.matchMedia('(max-width: 768px)')
+const mobileTools = ref(toolsMedia.matches)
+const readEl = ref<HTMLElement | null>(null)
 const connectionsOpen = ref(false)
 const toolsEl = ref<HTMLElement | null>(null)
 const railCardsEl = ref<HTMLElement | null>(null)
 const connectionsPanel = ref<InstanceType<typeof ConnectionsPanel> | null>(null)
 const toolsToggleEl = ref<HTMLButtonElement | null>(null)
 const toolsCloseEl = ref<HTMLButtonElement | null>(null)
+
+let closeBlurredOnResize = false
+let desktopVerse: { target: EventTarget | null, number: number } | null = null
+
+function rememberDesktopVerse(event: FocusEvent, number: number) {
+  desktopVerse = !toolsMedia.matches && toolsOpen.value ? { target: event.currentTarget, number } : null
+}
+
+function rememberCloseOnResize(event: FocusEvent) {
+  // The desktop CSS can hide Close before the media-query callback runs.
+  closeBlurredOnResize = event.relatedTarget === null && mobileTools.value && !toolsMedia.matches
+}
+
+function updateToolsLayout() {
+  const current = document.activeElement
+  const active = current === document.body && closeBlurredOnResize ? toolsCloseEl.value : current
+  closeBlurredOnResize = false
+  const mobile = toolsMedia.matches
+  mobileTools.value = mobile
+  const verse = desktopVerse
+  desktopVerse = null
+  // A verse reached on desktop takes precedence over reopening the phone drawer.
+  if (mobile && toolsOpen.value && verse && active instanceof HTMLElement && active === verse.target) {
+    toolsOpen.value = false
+    requestAnimationFrame(() => {
+      if (!toolsMedia.matches || toolsOpen.value || document.activeElement !== active ||
+        !readingEl.value?.contains(active)) return
+      if (paged.value) showPagedVerse(verse.number)
+      else active.scrollIntoView?.({ behavior: 'instant', block: 'center', inline: 'nearest' })
+    })
+    return
+  }
+  if (!(active instanceof HTMLElement) || !toolsEl.value?.contains(active)) return
+
+  requestAnimationFrame(() => {
+    // Let the Teleport move the rail and respect any focus placed elsewhere meanwhile.
+    if (document.activeElement !== document.body || mobileTools.value !== mobile) return
+
+    if (toolsEl.value?.contains(active) && active.getClientRects().length &&
+      getComputedStyle(active).visibility === 'visible') {
+      active.focus({ preventScroll: true })
+    } else if (!mobile && active === toolsCloseEl.value) {
+      // The desktop rail can be empty. The current passage is still available in the reader toolbar.
+      bookPicker.value?.querySelector('button')?.focus({ preventScroll: true })
+    }
+  })
+}
+
+onMounted(() => toolsMedia.addEventListener('change', updateToolsLayout))
+onBeforeUnmount(() => toolsMedia.removeEventListener('change', updateToolsLayout))
 
 async function openTools() {
   toolsOpen.value = true
@@ -747,7 +800,7 @@ function pageGesturePaused() {
   if (composerOpen.value || menuOpen.value || bookOpen.value || transOpen.value || textSizeOpen.value ||
       textActions.value?.isOpen || inlineNotes.value.some(note => note.editing)) return true
   // The phone drawer can be closed while its cards stay mounted.
-  return window.matchMedia('(max-width: 768px)').matches
+  return mobileTools.value
     ? toolsOpen.value
     : connectionsOpen.value || wordStudyCardOpen.value
 }
@@ -811,7 +864,7 @@ function wrapPanelTab(event: KeyboardEvent, panel: Element) {
 function onReaderKey(event: KeyboardEvent) {
   if (event.target === document.body) onPageKey(event)
   if (event.defaultPrevented || (event.key !== 'Tab' && event.key !== 'Escape')) return
-  const drawer = toolsOpen.value && window.matchMedia('(max-width: 768px)').matches
+  const drawer = toolsOpen.value && mobileTools.value
   // Escape from the teleported toolbar restores the verse via usePassageMenu.
   if (event.key === 'Escape') {
     if (menuOpen.value && drawer) toolsOpen.value = false
@@ -876,6 +929,7 @@ function menuNote() {
   <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Handle Escape bubbling from reader controls without making the container a focus target. -->
   <div
     v-else
+    ref="readEl"
     class="read"
     :class="{ 'ink-theme': settings.theme === 'ink', 'simple-read': settings.simpleMode }"
     @keydown.esc="onReadEscape"
@@ -1240,6 +1294,7 @@ function menuNote() {
                     :aria-pressed="reader.selectedVerses.includes(v.n)"
                     aria-keyshortcuts="Shift+F10"
                     title="Select verse; Shift+F10 opens passage actions"
+                    @focus="rememberDesktopVerse($event, v.n)"
                     @click.stop="onVerseClick(v.n, $event)"
                     @keydown="onVerseKeydown(v.n, $event)"
                   >{{ v.n }}</button><span
@@ -1369,227 +1424,234 @@ function menuNote() {
           </nav>
         </div>
 
-        <div
-          v-if="toolsOpen && !settings.simpleMode"
-          class="tools-backdrop"
-          aria-hidden="true"
-          @click="closeTools"
-        />
-
-        <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Handle Escape bubbling from passage-tool controls. -->
-        <aside
-          v-if="!settings.simpleMode"
-          id="passage-tools"
-          ref="toolsEl"
-          class="rail-side"
-          :class="{ open: toolsOpen }"
-          aria-label="Passage tools"
-          @keydown.esc.stop="closeTools"
+        <!-- Keep the fixed overlay outside the reader's clipping scroller on mobile. -->
+        <Teleport
+          :to="readEl"
+          :disabled="!mobileTools || !readEl"
         >
-          <div class="tools-drawer-head">
-            <span>Passage tools</span>
-            <button
-              ref="toolsCloseEl"
-              class="word-card-close hover-ink"
-              aria-label="Close passage tools"
-              @click="closeTools"
-            >
-              ✕
-            </button>
-          </div>
           <div
-            v-if="reader.selectedVerses.length"
-            class="word-card selection-card"
-            role="group"
-            :aria-label="`Actions for ${selectionLabel}`"
-          >
-            <div class="word-card-head">
-              <span class="word-card-label">Selected · {{ selectionLabel }}</span>
-            </div>
-            <div class="selection-actions">
-              <button
-                class="selection-act hover-soft"
-                @click="menuNote"
-              >
-                Note
-              </button>
-              <button
-                class="selection-act hover-soft"
-                :disabled="!highlightActionAvailable"
-                @click="menuHighlight"
-              >
-                {{ highlightActionLabel }}
-              </button>
-              <button
-                class="selection-act hover-soft"
-                @click="menuCompare"
-              >
-                Compare
-              </button>
-            </div>
-          </div>
+            v-if="toolsOpen && !settings.simpleMode"
+            class="tools-backdrop"
+            aria-hidden="true"
+            @click="closeTools"
+          />
 
-          <div
-            ref="railCardsEl"
-            class="rail-cards"
+          <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -- Handle Escape bubbling from passage-tool controls. -->
+          <aside
+            v-if="!settings.simpleMode"
+            id="passage-tools"
+            ref="toolsEl"
+            class="rail-side"
+            :class="{ open: toolsOpen }"
+            aria-label="Passage tools"
+            @keydown.esc.stop="closeTools"
           >
+            <div class="tools-drawer-head">
+              <span>Passage tools</span>
+              <button
+                ref="toolsCloseEl"
+                class="word-card-close hover-ink"
+                aria-label="Close passage tools"
+                @click="closeTools"
+                @focusout="rememberCloseOnResize"
+              >
+                ✕
+              </button>
+            </div>
             <div
-              v-if="compareOpen"
-              class="word-card"
+              v-if="reader.selectedVerses.length"
+              class="word-card selection-card"
+              role="group"
+              :aria-label="`Actions for ${selectionLabel}`"
             >
               <div class="word-card-head">
-                <span class="word-card-label">Compare · {{ reader.bookName }} {{ reader.chapter }}{{ compareFocusLabel ? `:${compareFocusLabel}` : '' }}</span>
+                <span class="word-card-label">Selected · {{ selectionLabel }}</span>
+              </div>
+              <div class="selection-actions">
                 <button
-                  class="word-card-close hover-ink"
-                  @click="closeCompare"
+                  class="selection-act hover-soft"
+                  @click="menuNote"
                 >
-                  ✕
+                  Note
                 </button>
-              </div>
-              <ComparePanel
-                variant="rail"
-                :rows="compareRows"
-                :comparing="comparing"
-                :error="compareError"
-              />
-            </div>
-
-            <CommentaryPanel
-              v-if="commentaryOpen"
-              closable
-              @close="closeCommentary"
-            />
-
-            <ConnectionsPanel
-              v-if="connectionsOpen"
-              ref="connectionsPanel"
-              @navigated="scrollToConnection"
-              @close="closeConnections"
-            />
-
-            <div
-              v-if="wordStudyCardOpen"
-              class="word-card"
-            >
-              <div class="word-card-head">
-                <span class="word-card-label">Word study<template v-if="strongsKey"> · {{ strongsKey }}</template></span>
                 <button
-                  class="word-card-close hover-ink"
-                  @click="closeWordStudy"
+                  class="selection-act hover-soft"
+                  :disabled="!highlightActionAvailable"
+                  @click="menuHighlight"
                 >
-                  ✕
+                  {{ highlightActionLabel }}
                 </button>
-              </div>
-              <div
-                v-if="strongsLoading"
-                class="word-card-state"
-              >
-                Looking up…
-              </div>
-              <p
-                v-else-if="strongsError"
-                class="word-card-error"
-                role="alert"
-              >
-                {{ strongsError }}
-              </p>
-              <StrongsCard
-                v-else-if="strongsEntry"
-                :entry="strongsEntry"
-              />
-              <p
-                v-else-if="!chapterHasStrongs"
-                class="word-card-state"
-              >
-                No Strong’s tags were returned for this chapter in {{ reader.moduleName }}. Try another passage or a tagged translation.
-              </p>
-              <p
-                v-else
-                class="word-card-state"
-              >
-                Tap a highlighted word in the passage to open its Greek or Hebrew entry.
-              </p>
-            </div>
-
-            <div class="hint-card">
-              <div class="hint-label">
-                Reading
-              </div>
-              <div
-                class="hint-body"
-                :title="activeTranslationLabel"
-              >
-                {{ reader.moduleName }} · {{ reader.bookName }} {{ reader.chapter }}
+                <button
+                  class="selection-act hover-soft"
+                  @click="menuCompare"
+                >
+                  Compare
+                </button>
               </div>
             </div>
 
             <div
-              v-if="plan.enabled"
-              class="plan-card"
+              ref="railCardsEl"
+              class="rail-cards"
             >
-              <div class="plan-label">
-                Reading plan · Day {{ plan.currentDay }}/{{ PLAN_DAYS }}
-              </div>
-              <div class="plan-today">
-                {{ plan.todayLabel }}
-              </div>
-              <div class="plan-track">
-                <div
-                  class="plan-fill"
-                  :style="{ width: plan.percent + '%' }"
+              <div
+                v-if="compareOpen"
+                class="word-card"
+              >
+                <div class="word-card-head">
+                  <span class="word-card-label">Compare · {{ reader.bookName }} {{ reader.chapter }}{{ compareFocusLabel ? `:${compareFocusLabel}` : '' }}</span>
+                  <button
+                    class="word-card-close hover-ink"
+                    @click="closeCompare"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <ComparePanel
+                  variant="rail"
+                  :rows="compareRows"
+                  :comparing="comparing"
+                  :error="compareError"
                 />
               </div>
-              <div class="plan-meta">
-                {{ plan.chaptersRead }}/{{ plan.totalChapters }} chapters
-                <span :class="{ ok: plan.onTrack }">· {{ plan.onTrack ? 'on track' : `${plan.behindBy} behind` }}</span>
-              </div>
-              <div class="plan-actions">
-                <button
-                  class="plan-open"
-                  :disabled="!!scheduledReading || reader.loadingChapter"
-                  @click="openTodayReading"
-                >
-                  Open today
-                </button>
-                <button
-                  class="plan-mark"
-                  :class="{ done: plan.todayComplete }"
-                  @click="plan.markDayRead(plan.currentDayIndex)"
-                >
-                  {{ plan.todayComplete ? 'Read ✓' : 'Mark read' }}
-                </button>
-              </div>
-              <div
-                v-if="scheduledError"
-                class="scheduled-error"
-              >
-                <p role="alert">
-                  {{ scheduledError }}
-                </p>
-                <button
-                  class="plan-open"
-                  @click="chooseScheduledTranslation"
-                >
-                  Choose translation
-                </button>
-              </div>
-            </div>
 
-            <div
-              v-if="reader.highlightError"
-              class="error"
-              role="alert"
-            >
-              {{ reader.highlightError }}
+              <CommentaryPanel
+                v-if="commentaryOpen"
+                closable
+                @close="closeCommentary"
+              />
+
+              <ConnectionsPanel
+                v-if="connectionsOpen"
+                ref="connectionsPanel"
+                @navigated="scrollToConnection"
+                @close="closeConnections"
+              />
+
+              <div
+                v-if="wordStudyCardOpen"
+                class="word-card"
+              >
+                <div class="word-card-head">
+                  <span class="word-card-label">Word study<template v-if="strongsKey"> · {{ strongsKey }}</template></span>
+                  <button
+                    class="word-card-close hover-ink"
+                    @click="closeWordStudy"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div
+                  v-if="strongsLoading"
+                  class="word-card-state"
+                >
+                  Looking up…
+                </div>
+                <p
+                  v-else-if="strongsError"
+                  class="word-card-error"
+                  role="alert"
+                >
+                  {{ strongsError }}
+                </p>
+                <StrongsCard
+                  v-else-if="strongsEntry"
+                  :entry="strongsEntry"
+                />
+                <p
+                  v-else-if="!chapterHasStrongs"
+                  class="word-card-state"
+                >
+                  No Strong’s tags were returned for this chapter in {{ reader.moduleName }}. Try another passage or a tagged translation.
+                </p>
+                <p
+                  v-else
+                  class="word-card-state"
+                >
+                  Tap a highlighted word in the passage to open its Greek or Hebrew entry.
+                </p>
+              </div>
+
+              <div class="hint-card">
+                <div class="hint-label">
+                  Reading
+                </div>
+                <div
+                  class="hint-body"
+                  :title="activeTranslationLabel"
+                >
+                  {{ reader.moduleName }} · {{ reader.bookName }} {{ reader.chapter }}
+                </div>
+              </div>
+
+              <div
+                v-if="plan.enabled"
+                class="plan-card"
+              >
+                <div class="plan-label">
+                  Reading plan · Day {{ plan.currentDay }}/{{ PLAN_DAYS }}
+                </div>
+                <div class="plan-today">
+                  {{ plan.todayLabel }}
+                </div>
+                <div class="plan-track">
+                  <div
+                    class="plan-fill"
+                    :style="{ width: plan.percent + '%' }"
+                  />
+                </div>
+                <div class="plan-meta">
+                  {{ plan.chaptersRead }}/{{ plan.totalChapters }} chapters
+                  <span :class="{ ok: plan.onTrack }">· {{ plan.onTrack ? 'on track' : `${plan.behindBy} behind` }}</span>
+                </div>
+                <div class="plan-actions">
+                  <button
+                    class="plan-open"
+                    :disabled="!!scheduledReading || reader.loadingChapter"
+                    @click="openTodayReading"
+                  >
+                    Open today
+                  </button>
+                  <button
+                    class="plan-mark"
+                    :class="{ done: plan.todayComplete }"
+                    @click="plan.markDayRead(plan.currentDayIndex)"
+                  >
+                    {{ plan.todayComplete ? 'Read ✓' : 'Mark read' }}
+                  </button>
+                </div>
+                <div
+                  v-if="scheduledError"
+                  class="scheduled-error"
+                >
+                  <p role="alert">
+                    {{ scheduledError }}
+                  </p>
+                  <button
+                    class="plan-open"
+                    @click="chooseScheduledTranslation"
+                  >
+                    Choose translation
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="reader.highlightError"
+                class="error"
+                role="alert"
+              >
+                {{ reader.highlightError }}
+              </div>
+              <div class="hint-text desktop-hint">
+                Select any verse to compare, highlight, or start a note.
+              </div>
+              <div class="hint-text mobile-hint">
+                Tap a verse number to select it; long-press another number to extend. Long-press text for word and phrase actions.
+              </div>
             </div>
-            <div class="hint-text desktop-hint">
-              Select any verse to compare, highlight, or start a note.
-            </div>
-            <div class="hint-text mobile-hint">
-              Tap a verse number to select it; long-press another number to extend. Long-press text for word and phrase actions.
-            </div>
-          </div>
-        </aside>
+          </aside>
+        </Teleport>
       </div>
     </div>
 
@@ -2293,7 +2355,8 @@ h1 {
   padding: 0 2px;
 }
 .word-card-state {
-  font-size: 13px;
+  font-size: 1rem;
+  line-height: 1.5;
   color: var(--muted);
 }
 .word-card-error {
@@ -2804,7 +2867,14 @@ h1 {
   }
 }
 
-@media (min-width: 600px) and (max-width: 768px) {
+/* Keep two rows and give the expanded translation label room to fit. */
+@media (600px <= width < 700px) {
+  .trans-pick {
+    max-width: 45vw;
+  }
+}
+
+@media (min-width: 700px) and (max-width: 768px) {
   .topbar {
     min-height: 58px;
     grid-template-columns: minmax(110px, auto) minmax(0, max-content) minmax(0, 1fr) auto 44px auto auto;

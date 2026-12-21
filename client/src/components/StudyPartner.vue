@@ -566,4 +566,22 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
   .composer { padding: 12px 14px; }
   .composer input { font-size: 16px; }
 }
+@media (max-width: 768px) and (max-height: 430px) {
+  .partner-topbar:has(.history-menu) {
+    height: auto;
+    display: grid;
+    grid-template-columns: 8px auto 1fr auto 44px;
+    padding-block: 7px;
+  }
+  .history-wrap:has(.history-menu) { display: contents; }
+  .history-menu {
+    position: static;
+    grid-area: 2 / 1 / 3 / -1;
+    justify-self: end;
+    width: min(310px, 100%);
+    box-sizing: border-box;
+    max-height: 34dvh;
+  }
+  .partner-body { align-items: safe center; }
+}
 </style>

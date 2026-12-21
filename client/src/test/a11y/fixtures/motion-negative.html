@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Reduced motion audit fixture</title>
+<style>
+  @keyframes slide { from { transform: translateX(-1rem); } }
+  @keyframes spin { to { rotate: 1turn; } }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes colour { from { background-color: blue; } to { background-color: white; } }
+  @keyframes "short, shift" { from { translate: 20px; } to { translate: 0px; } }
+  @keyframes fill-paint { from { fill: url(#paint-a); } to { fill: url(#paint-b); } }
+  @keyframes stroke-paint { from { stroke: url(#paint-a); } to { stroke: url(#paint-b); } }
+  @keyframes svg-colour {
+    from { fill: red; stroke: red; }
+    to { fill: lime; stroke: lime; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    #transform { transition: transform 400ms; }
+    #slide { animation: slide 100ms -1s; }
+    #spinner::before {
+      content: '';
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      border: 2px solid;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: spin 800ms linear infinite;
+    }
+    #smooth { height: 2em; overflow: auto; scroll-behavior: smooth; }
+    #smooth > span { display: block; height: 4em; }
+    #long-fade { animation: fade 201ms -1s; }
+    #repeat { animation: fade 99ms 2; }
+    #delayed::after { content: ' delayed'; transition: opacity 200ms 1ms; }
+    #listed { transition-property: opacity, color, translate; transition-duration: 100ms, 200ms; }
+    #long-transition { transition: opacity 201ms -1s; }
+    #ungenerated::before { animation: fade 80ms infinite; }
+    @media (min-width: 1px) {
+      @keyframes short-shift { from { translate: -1rem; } }
+      #ungenerated::after { animation: slide 100ms; }
+      #hidden-shift { display: none; animation: short-shift 100ms; }
+      #hidden-fade { display: none; animation: fade 200ms; }
+      #ungenerated-fade::before { animation: colour 150ms 50ms; }
+    }
+    #all { transition: all 80ms; }
+    #boundary { transition: opacity 200ms, color 150ms 50ms; }
+    #allowed::before { content: 'Colour fade'; animation: colour 200ms; }
+    #allowed::after { content: 'Opacity fade'; animation: fade 200ms; }
+    #disabled { animation: slide 0s; transition: transform 0s; }
+    #quoted-shift { display: none; animation: "short, shift" 100ms paused; }
+    #listed-shift { display: none; animation: fade 200ms, "short, shift" 100ms paused, colour 150ms 50ms; }
+    #fill-paint { animation: fill-paint 100ms linear paused; }
+    #stroke-paint { animation: stroke-paint 100ms linear paused; }
+    #svg-colour { animation: svg-colour 100ms linear paused; }
+  }
+</style>
+<main>
+  <h1>Reduced motion examples</h1>
+  <p id="transform">Transform transition</p>
+  <p id="slide">Slide in</p>
+  <p id="spinner">Loading</p>
+  <div id="smooth"><span>Scroll area</span></div>
+  <p id="long-fade">Long fade</p>
+  <p id="repeat">Repeating fade</p>
+  <p id="delayed">Fade with a delay</p>
+  <p id="listed">Repeated transition durations</p>
+  <p id="long-transition">Long transition</p>
+  <p id="ungenerated">Named animation on an ungenerated pseudo-element</p>
+  <p id="hidden-shift">Hidden element with a non-fade animation</p>
+  <p id="hidden-fade">Hidden element with an opacity fade</p>
+  <p id="ungenerated-fade">Ungenerated pseudo-element with a color fade</p>
+  <p id="all">Unrestricted transition</p>
+  <p id="boundary">Fade at the limit</p>
+  <p id="allowed"></p>
+  <p id="disabled">Motion disabled</p>
+</main>
+<template id="named-motion">
+  <p id="quoted-shift">Hidden translation with a comma in the animation name</p>
+  <p id="listed-shift">Hidden translation among two brief fades</p>
+</template>
+<template id="svg-motion">
+  <svg width="160" height="40" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="paint-a"><stop stop-color="red" /><stop offset="1" stop-color="blue" /></linearGradient>
+      <linearGradient id="paint-b"><stop stop-color="black" /><stop offset="1" stop-color="white" /></linearGradient>
+    </defs>
+    <rect id="fill-paint" x="1" width="38" height="38" />
+    <rect id="stroke-paint" x="51" width="38" height="38" />
+    <rect id="svg-colour" x="101" width="38" height="38" />
+  </svg>
+</template>
+</html>
