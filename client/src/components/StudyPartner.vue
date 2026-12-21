@@ -11,6 +11,7 @@ import MarkdownContent from './MarkdownContent.vue'
 import VoiceInputButton from './VoiceInputButton.vue'
 import { useReducedMotion } from '../composables/useReducedMotion'
 import { useCitationVerification } from '../composables/useCitationVerification'
+import { fitCitationTargets } from './studyPartnerCitationTargets'
 
 const props = defineProps<{
   passage: { reference: string; module: string; content: string }
@@ -31,6 +32,7 @@ function openProviderSettings() {
   ui.openStudyPartnerSettings()
 }
 const bodyEl = ref<HTMLElement | null>(null)
+const messagesEl = ref<HTMLElement | null>(null)
 const historyOpen = ref(false)
 const renamingId = ref<string | null>(null)
 const renameDraft = ref('')
@@ -61,6 +63,33 @@ onMounted(() => {
   if (bodyEl.value) bodyResizeObserver.observe(bodyEl.value)
 })
 onBeforeUnmount(() => bodyResizeObserver?.disconnect())
+
+watch(messagesEl, (list, _, onCleanup) => {
+  if (!list) return
+  const mobile = window.matchMedia('(max-width: 768px)')
+  let frame = 0
+  const schedule = () => {
+    if (!mobile.matches || frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      if (mobile.matches) fitCitationTargets(list)
+    })
+  }
+  const resize = new ResizeObserver(schedule)
+  resize.observe(list)
+  const content = new MutationObserver(schedule)
+  content.observe(list, { childList: true, subtree: true, characterData: true })
+  mobile.addEventListener('change', schedule)
+  document.fonts?.addEventListener('loadingdone', schedule)
+  schedule()
+  onCleanup(() => {
+    cancelAnimationFrame(frame)
+    resize.disconnect()
+    content.disconnect()
+    mobile.removeEventListener('change', schedule)
+    document.fonts?.removeEventListener('loadingdone', schedule)
+  })
+})
 
 watch(
   [() => chats.activeId, () => messages.value.map((item) => `${item.id}:${item.content.length}:${item.status}`).join('|')],
@@ -352,6 +381,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
       </div>
       <div
         v-else
+        ref="messagesEl"
         class="messages"
         aria-live="polite"
       >
@@ -538,7 +568,26 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .reference-error { margin-top: 6px; font-size: 11.5px; }
 .message-content { color: var(--ink); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .plain-message { white-space: pre-wrap; }
-.assistant-message { min-width: 0; }
+.assistant-message { min-width: 0; line-height: max(24px, 1.6em); }
+.assistant-message :deep(:is(h1, h2, h3, h4, h5, h6)) { line-height: max(24px, 1.2em); }
+.assistant-message :deep(:is(.scripture-reference, .citation-status)) {
+  position: relative;
+  display: inline-block;
+  min-width: 24px;
+  max-width: 100%;
+  pointer-events: none;
+}
+.assistant-message :deep(:is(.scripture-reference, .citation-status)::before) {
+  position: absolute;
+  inset: 0;
+  content: '';
+  pointer-events: auto;
+}
+.assistant-message :deep(.scripture-reference:focus-visible) { outline: none; }
+.assistant-message :deep(.scripture-reference:focus-visible .citation-label) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .stream-cursor { display: inline-block; width: 6px; height: 12px; margin-left: 2px; background: var(--accent); animation: pulse .8s ease-in-out infinite alternate; }
 .message-status { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: #a23b32; font-size: 11.5px; }
 .message-status button { border: 1px solid currentColor; border-radius: 6px; padding: 3px 7px; background: none; color: inherit; cursor: pointer; }
@@ -552,18 +601,18 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .stream-status { margin-left: 4px; color: var(--muted); font-size: 12px; font-style: italic; }
 @media (max-width: 768px) {
   .partner { width: 100%; flex: 1; }
-  .assistant-message :deep(.scripture-reference),
-  .assistant-message :deep(.citation-status) {
-    display: inline-flex;
-    align-items: center;
+  .assistant-message :deep(:is(.scripture-reference, .citation-status)) {
     min-width: 44px;
-    min-height: 44px;
-    vertical-align: middle;
+    padding-block: var(--citation-top, 0px) var(--citation-bottom, 0px);
+    margin-block: calc(-1 * var(--citation-top, 0px)) calc(-1 * var(--citation-bottom, 0px));
   }
   .model { display: none; }
   .history-wrap { position: static; }
   .history-menu { right: 14px; top: calc(100% - 4px); width: min(340px, calc(100vw - 28px)); }
   .composer { padding: 12px 14px; }
   .composer input { font-size: 16px; }
+}
+@media (max-width: 360px) {
+  .message.assistant { max-width: calc(100% + 16px); margin-inline: -8px; }
 }
 </style>
