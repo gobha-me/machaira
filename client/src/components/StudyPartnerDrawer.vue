@@ -30,7 +30,7 @@ watch([() => settings.studyPartnerOpen, mobile], async ([open], [wasOpen]) => {
   if (open && !wasOpen) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   await nextTick()
   if (open && !mobile.value) document.querySelector<HTMLButtonElement>('#study-partner .close-partner')?.focus({ preventScroll: true })
-  if (!open) (opener?.isConnected ? opener : props.returnFocus)?.focus({ preventScroll: true })
+  if (!open && wasOpen) (opener?.isConnected ? opener : props.returnFocus)?.focus({ preventScroll: true })
 })
 
 onMounted(() => {

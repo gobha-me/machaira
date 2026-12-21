@@ -169,7 +169,7 @@ function passageLabel(r: CompareRow): string | null {
   text-transform: uppercase;
 }
 .rail .cp-verse {
-  font-size: 13px;
+  font-size: 1rem;
   line-height: 1.5;
 }
 

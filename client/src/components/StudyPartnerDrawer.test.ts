@@ -69,6 +69,28 @@ it('releases the desktop study partner slot when closed', async () => {
 })
 
 describe('Study partner drawer accessibility', () => {
+  it('preserves reading focus on a breakpoint change when already closed and restores it on close', async () => {
+    const opener = start()
+    const reading = wrapper.get('main input').element as HTMLElement
+    reading.focus()
+    for (const compact of [true, false]) {
+      mobile = compact
+      mediaEvents.dispatchEvent(new Event('change'))
+      await flushPromises()
+      expect.soft(useSettings().studyPartnerOpen).toBe(false)
+      expect.soft(document.activeElement).toBe(reading)
+    }
+
+    opener.focus()
+    opener.click()
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Close study partner')
+    await wrapper.get('.close-partner').trigger('click')
+    await flushPromises()
+    expect(useSettings().studyPartnerOpen).toBe(false)
+    expect(document.activeElement).toBe(opener)
+  })
+
   it('opens by shortcut inside an editor, allows desktop focus to leave, and restores focus on Escape', async () => {
     const user = userEvent.setup()
     const opener = start()
