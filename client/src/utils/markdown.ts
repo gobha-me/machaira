@@ -90,12 +90,17 @@ markdown.core.ruler.after('inline', 'scripture_references', (state) => {
           label.content = match.label
           rewritten.push(open)
           if (citations) {
+            const labelOpen = new state.Token('span_open', 'span', 1)
+            labelOpen.attrSet('class', 'citation-label')
             const icon = new state.Token('span_open', 'span', 1)
             icon.attrSet('class', 'citation-book')
             icon.attrSet('aria-hidden', 'true')
-            rewritten.push(icon, new state.Token('span_close', 'span', -1))
+            rewritten.push(labelOpen, icon, new state.Token('span_close', 'span', -1),
+              label, new state.Token('span_close', 'span', -1))
+          } else {
+            rewritten.push(label)
           }
-          rewritten.push(label, new state.Token('link_close', 'a', -1))
+          rewritten.push(new state.Token('link_close', 'a', -1))
           if (unsourced.has(match.label)) {
             const tag = new state.Token('text', '', 0)
             tag.content = ' (not from sources)'
