@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.24.1
+
+### Fixed
+- #517 — Sign-in and owner setup now use 16px subtitles
+- #519 — Body text is easier to read, and the accessibility audit checks the text size and spacing readers actually see
+- #530 — Terracotta wraps cleanly in the accent picker. Keyboard focus has a distinct ring and the selection badge has a 3:1 contrast edge
+- #531 — Filtering the similarity map preserves differences in line opacity so readers can still see connection density
+- #532 — Schedule times no longer trigger warnings about unverified citations
+- #533 — Passage tools keep keyboard focus as the view changes. Reader checks now cover 200% zoom and reduced motion
+- #536 — The password hint in Settings stays readable on narrow and wide screens
+- #538 — Study Partner citations have separate tap targets and even line spacing (closes #520)
+
+### Maintenance
+- #516 — The Helm chart supports configurable speech probes and pins the live image by digest
+- #524 — The root test command runs all workspace suites
+- #525, #526, #527 — Added tests for recorded audio validation, yearly reading schedules and translation visibility
+- #528 — Reading plans use the shared Bible book names
+- #529 — Root and workspace type checks leave build output untouched (closes #475)
+
 ## 0.24.0
 
 ### New

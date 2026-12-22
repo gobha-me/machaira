@@ -1,6 +1,6 @@
 {
   "name": "@machaira/server",
-  "version": "0.24.0",
+  "version": "0.24.1",
   "private": true,
   "license": "GPL-2.0-or-later",
   "type": "module",
@@ -19,7 +19,7 @@
     "@fastify/multipart": "^10.1.9",
     "@fastify/rate-limit": "^10.3.0",
     "@fastify/static": "^10.1.12",
-    "@machaira/scripture": "0.24.0",
+    "@machaira/scripture": "0.24.1",
     "argon2": "^0.44.0",
     "better-sqlite3": "^12.2.0",
     "fastify": "^5.12.8",
