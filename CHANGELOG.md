@@ -5,8 +5,8 @@
 ### Fixed
 - #517 — Sign-in and owner setup now use 16px subtitles
 - #519 — Body text is easier to read, and the accessibility audit checks the text size and spacing readers actually see
-- #530 — Terracotta wraps cleanly in the accent picker. Keyboard focus has a distinct ring and the selection badge has a 3:1 contrast edge
-- #531 — Filtering the similarity map preserves differences in line opacity so readers can still see connection density
+- #530 — The accent picker wraps buttons to keep Terracotta on one line. Keyboard focus has a distinct ring and the selection badge has at least 3:1 edge contrast
+- #531 — Filtering the map by similarity preserves connection density cues. Color themes use line opacity and E-ink uses line width
 - #532 — Schedule times no longer trigger warnings about unverified citations
 - #533 — Passage tools keep keyboard focus as the view changes. Reader checks now cover 200% zoom and reduced motion
 - #536 — The password hint in Settings stays readable on narrow and wide screens
