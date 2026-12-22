@@ -13,7 +13,7 @@
 - #538 — Study Partner citations have separate tap targets and even line spacing (closes #520)
 
 ### Maintenance
-- #516 — The Helm chart supports configurable speech probes and pins the live image by digest
+- #516 — Helm keeps the TTS and STT liveness probe defaults when reusing older values. Render tests cover the existing live image digest pin.
 - #524 — The root test command runs all workspace suites
 - #525, #526, #527 — Added tests for recorded audio validation, yearly reading schedules and translation visibility
 - #528 — Reading plans use the shared Bible book names
