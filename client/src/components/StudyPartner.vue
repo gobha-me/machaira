@@ -523,13 +523,13 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 </template>
 
 <style scoped>
-.partner { width: clamp(320px, 40vw, 430px); min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; background: var(--card); color: var(--ink); }
+.partner { --partner-body-font-size: 1rem; width: clamp(320px, 40vw, 430px); min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; background: var(--card); color: var(--ink); }
 .partner button, .partner input { min-width: 44px; min-height: 44px; }
 .partner-topbar { height: 58px; flex-shrink: 0; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 16px; position: relative; }
 .mark { width: 8px; height: 8px; background: var(--accent); transform: rotate(45deg); flex-shrink: 0; }
 .ptitle { margin: 0; font-size: 14px; font-weight: 700; }
 .close-partner { flex-shrink: 0; border: 0; background: none; color: var(--ink); font-size: 22px; cursor: pointer; }
-.current-context { flex-shrink: 0; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 16px; color: var(--muted); overflow-wrap: anywhere; }
+.current-context { flex-shrink: 0; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: var(--partner-body-font-size); color: var(--muted); overflow-wrap: anywhere; }
 .spacer { flex: 1; }
 .model { color: var(--muted); font-size: 10.5px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-wrap { position: relative; }
@@ -537,7 +537,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .history-toggle:disabled { opacity: .45; cursor: default; }
 .history-menu { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: min(310px, 82vw); max-height: min(420px, 55dvh); overflow-y: auto; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-shadow: 0 16px 45px #0003; }
 .new-chat { width: 100%; margin-bottom: 6px; padding: 9px 10px; border: 1px dashed var(--line); border-radius: 7px; background: none; color: var(--accent); font-weight: 600; cursor: pointer; text-align: left; }
-.history-empty { padding: 12px 8px; color: var(--muted); font-size: 11.5px; }
+.history-empty { padding: 12px 8px; color: var(--muted); font-size: var(--partner-body-font-size); }
 .history-item { display: flex; align-items: center; border-radius: 7px; }
 .history-item.active { background: var(--soft); }
 .history-select { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 8px; border: 0; background: none; color: var(--ink); cursor: pointer; text-align: left; }
@@ -552,7 +552,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .partner-body.chatting { display: block; padding: 18px 16px 28px; }
 .disabled-note { text-align: center; max-width: 300px; }
 .dn-title { font-size: 18px; margin-bottom: 8px; }
-.disabled-note p { font-size: 16px; line-height: 1.6; color: var(--muted); margin: 0 0 16px; overflow-wrap: anywhere; }
+.disabled-note p { font-size: var(--partner-body-font-size); line-height: 1.6; color: var(--muted); margin: 0 0 16px; overflow-wrap: anywhere; }
 .dn-btn { background: none; border: 1px solid var(--accent); color: var(--accent); border-radius: 8px; padding: 9px 16px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .messages { display: flex; flex-direction: column; gap: 16px; }
 .context-chip { align-self: center; max-width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

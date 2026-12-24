@@ -319,7 +319,7 @@ onBeforeUnmount(() => { releaseGesture(); observer?.disconnect(); cancelAnimatio
 
 <style scoped>
 .map-tools { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 11px; color: var(--muted); }
-.map-tools span { margin-right: auto; }
+.map-tools span { margin-right: auto; font-size: 1rem; }
 .map-tools button { border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); padding: 5px 8px; min-width: 44px; min-height: 44px; cursor: pointer; white-space: nowrap; }
 .map-tools button:disabled { opacity: .5; cursor: default; }
 .map-viewport { position: relative; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }

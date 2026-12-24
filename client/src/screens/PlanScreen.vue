@@ -323,7 +323,7 @@ h1 {
   font-size: 15px;
 }
 .sub {
-  font-size: 12.5px;
+  font-size: 1rem;
   color: var(--muted);
   margin-top: 4px;
 }

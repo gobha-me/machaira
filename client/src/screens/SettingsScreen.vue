@@ -936,7 +936,7 @@ async function cancelSemanticIndex(): Promise<void> {
             </button>
           </div>
         </div>
-        <div class="row bordered">
+        <div class="row bordered motion-row">
           <div class="row-text">
             <div
               id="reduce-motion-label"
@@ -1083,7 +1083,7 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Extra letter &amp; word spacing
             </div>
             <div class="row-sub">
@@ -1269,7 +1269,7 @@ async function cancelSemanticIndex(): Promise<void> {
       <div class="card">
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Translations to compare
             </div>
             <div class="row-sub">
@@ -2303,7 +2303,7 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Draw on the apocrypha
             </div>
             <div class="row-sub">
@@ -2615,6 +2615,7 @@ h1 {
   white-space: nowrap;
 }
 #semantic-search { overflow-wrap: anywhere; }
+#semantic-search .soon { font-size: 1rem; }
 .font-choice-row .row-text { width: 100%; }
 .font-choice-row .row-sub { margin-bottom: 12px; }
 .provider-group-heading {
@@ -2663,11 +2664,12 @@ h1 {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.row-title.long-title { font-size: 1rem; }
 .row-sub {
-  font-size: 12px;
+  font-size: 1rem;
   color: var(--muted);
   margin-top: 2px;
-  line-height: 1.4;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .row-text {
@@ -2683,13 +2685,28 @@ h1 {
   border-radius: 8px;
   overflow: hidden;
 }
-/* Theme names must be able to reflow with user text-spacing
-   overrides, rather than overflowing the card or clipping the end choice. */
-.theme-row { flex-wrap: wrap; }
-.theme-row .row-text { flex: 1 1 160px; }
-.theme-row .spacer { display: none; }
-.theme-row .segmented { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; overflow: visible; }
-.theme-row .seg { flex: 1 1 auto; min-width: 0; border-radius: 6px; overflow-wrap: anywhere; }
+.theme-row,
+.motion-row { flex-wrap: wrap; }
+.theme-row .row-text,
+.motion-row .row-text { flex: 1 1 160px; }
+.theme-row .spacer,
+.motion-row .spacer { display: none; }
+.theme-row .segmented,
+.motion-row .segmented {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.theme-row .seg,
+.motion-row .seg {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .seg {
   border: none;
   cursor: pointer;
@@ -2886,7 +2903,7 @@ h1 {
   flex-direction: column;
   gap: 5px;
 }
-.voice-discovery-note { color: var(--muted); font-size: 11px; line-height: 1.35; }
+.voice-discovery-note { color: var(--muted); font-size: 1rem; line-height: 1.5; }
 .provider-url-field { flex-basis: 260px; }
 .provider-key-field { flex-basis: 220px; }
 .compact-provider-row .provider-input,

@@ -509,7 +509,7 @@ h1 {
   margin: 0 0 6px;
 }
 .subtitle {
-  font-size: 13px;
+  font-size: 1rem;
   color: var(--muted);
   margin-bottom: 26px;
 }
@@ -583,9 +583,8 @@ h1 {
   cursor: pointer;
 }
 .count {
-  font-size: 11px;
+  font-size: 1rem;
   letter-spacing: 0.14em;
-  text-transform: uppercase;
   color: var(--muted);
   margin-bottom: 12px;
 }
@@ -643,7 +642,7 @@ h1 {
   color: inherit;
 }
 .status {
-  font-size: 13px;
+  font-size: 1rem;
   color: var(--muted);
   padding: 8px 0;
 }

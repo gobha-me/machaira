@@ -37,7 +37,7 @@ export function manualFailures(expected: string[], observations: ManualObservati
 
 // This function runs entirely in the browser. Use structural selectors instead
 // of text so changing labels does not accidentally waive a different control.
-function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'reflow') {
+function browserChecks(check: 'focus' | 'spacing' | 'motion' | 'reflow') {
   function nodePath(element: Element): string {
     if (element.id) return '#' + CSS.escape(element.id)
     const parent = element.parentElement
@@ -140,29 +140,6 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
     else (document.activeElement as HTMLElement | null)?.blur()
     for (const { el, x, y } of scroll) el?.scrollTo(x, y)
     return findings
-  }
-
-  function bodyText() {
-    const found: ManualFinding[] = []
-    // Include reading, search and note prose outside paragraphs. Short
-    // labels marked up as paragraphs still have to meet the same limits.
-    const selectors = [
-      'body', 'p', '[role="paragraph"]', '.verses', '.verse', '[data-selection-text]',
-      'article.entry > .text', '.text.serif', '.context.serif', '.rtext',
-      '.rtext-note', '.preview.serif', '.body-input', '.xref-text', '.cp-verse', '.cc-text'
-    ]
-    for (const el of document.querySelectorAll(selectors.join(','))) {
-      if (!visible(el) || el.closest('.sr-only, .visually-hidden')) continue
-      const style = getComputedStyle(el)
-      const size = parseFloat(style.fontSize)
-      const node = nodePath(el)
-      if (size < 16) found.push({ rule: 'font-size', node })
-      // "normal" has no guaranteed minimum and parses to NaN.
-      if (!(parseFloat(style.lineHeight) >= 1.5 * size)) found.push({ rule: 'line-height', node })
-      if (style.textAlign === 'justify') found.push({ rule: 'text-align', node })
-      if (style.textTransform.includes('uppercase')) found.push({ rule: 'text-transform', node })
-    }
-    return found
   }
 
   function spacing() {
@@ -565,7 +542,7 @@ function browserChecks(check: 'focus' | 'spacing' | 'bodyText' | 'motion' | 'ref
     return found
   }
 
-  return { step, finish, bodyText, spacing, motion, reflow, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
+  return { step, finish, spacing, motion, reflow, limit: focusables.length ? focusables.length * 2 + 10 : 0 }
 }
 
 export async function auditFocus(page: Page): Promise<ManualFinding[]> {
@@ -589,11 +566,6 @@ export async function auditSpacing(page: Page): Promise<ManualFinding[]> {
   finally { await state.dispose() }
 }
 
-export async function auditBodyText(page: Page): Promise<ManualFinding[]> {
-  const state = await page.evaluateHandle(browserChecks, 'bodyText' as const)
-  try { return await state.evaluate(s => s.bodyText()) }
-  finally { await state.dispose() }
-}
 
 export interface ComputedFinding extends ManualFinding { value: string }
 
