@@ -426,6 +426,12 @@ export function inspectBodyText(page: Page, measure: string[] = []): Promise<Bod
       const sourceLength = directText.reduce((sum, node) => sum + node.length, 0)
       const needsCasing = style.textTransform !== 'none' || pseudo.length > 0
       if (!needsCasing && !pseudoReads && sourceLength < 20) continue
+      if (!pseudoReads && style.textTransform !== 'none' && !el.childElementCount) {
+        // A proved short leaf cannot produce a body-text finding, even when its
+        // ordinary native text read disagrees with its original Range.
+        const runs = caseInvariantOwnRuns(el, style, pseudo)
+        if (runs && countGraphemes(runs, 20) < 20) continue
+      }
 
       const node = nodePath(el)
       let source = !needsCasing ? sourceOwnRuns(el, style) : undefined

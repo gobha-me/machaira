@@ -936,7 +936,7 @@ async function cancelSemanticIndex(): Promise<void> {
             </button>
           </div>
         </div>
-        <div class="row bordered">
+        <div class="row bordered motion-row">
           <div class="row-text">
             <div
               id="reduce-motion-label"
@@ -2685,13 +2685,28 @@ h1 {
   border-radius: 8px;
   overflow: hidden;
 }
-/* Theme names must be able to reflow with user text-spacing
-   overrides, rather than overflowing the card or clipping the end choice. */
-.theme-row { flex-wrap: wrap; }
-.theme-row .row-text { flex: 1 1 160px; }
-.theme-row .spacer { display: none; }
-.theme-row .segmented { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; overflow: visible; }
-.theme-row .seg { flex: 1 1 auto; min-width: 0; border-radius: 6px; overflow-wrap: anywhere; }
+.theme-row,
+.motion-row { flex-wrap: wrap; }
+.theme-row .row-text,
+.motion-row .row-text { flex: 1 1 160px; }
+.theme-row .spacer,
+.motion-row .spacer { display: none; }
+.theme-row .segmented,
+.motion-row .segmented {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.theme-row .seg,
+.motion-row .seg {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .seg {
   border: none;
   cursor: pointer;

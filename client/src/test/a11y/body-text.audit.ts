@@ -37,7 +37,8 @@ function modeledCutoffPage(dom: Window, pseudoSelector: string, transformedPseud
           visibility: 'visible', contentVisibility: 'visible', opacity: '1', whiteSpaceCollapse: 'collapse',
           fontSize: el.localName === 'body' ? '16px' : '12px',
           lineHeight: el.localName === 'body' ? '24px' : '18px', textAlign: 'start',
-          textTransform: pseudo === transformedPseudo && el.matches(pseudoSelector) ? 'uppercase' : 'none'
+          textTransform: pseudo === transformedPseudo && el.matches(pseudoSelector)
+            ? 'uppercase' : el.style.textTransform || 'none'
         })
       }
     )
@@ -570,6 +571,32 @@ test('fractional font sizes pass at the minimum but a ratio of 1.4 fails', async
   ])
 })
 
+test('a proved short uppercase leaf does not require native ownership for the body-text cutoff', async () => {
+  const dom = new Window()
+  try {
+    dom.document.body.innerHTML = '<p id="label" style="text-transform: uppercase">On this passage</p>'
+    const label = dom.document.getElementById('label')!
+    Object.defineProperty(label, 'innerText', { value: '', configurable: true })
+    const page = modeledCutoffPage(dom, '#label', '::first-letter')
+    expect(await auditBodyText(page)).toEqual([])
+    const measured = await inspectBodyText(page, ['#label'])
+    expect(measured.indeterminate).toEqual([{ node: '#label', reason: 'native own text disagrees with original range geometry' }])
+
+    label.textContent = 'On this passage now!'
+    await expect(auditBodyText(page)).rejects.toThrow('native own text disagrees with original range geometry')
+    Object.defineProperty(label, 'innerText', { value: 'ON THIS PASSAGE NOW!', configurable: true })
+    expect(await findingRulesAndNodes(page)).toEqual([
+      { node: '#label', rule: 'font-size' },
+      { node: '#label', rule: 'text-transform' }
+    ])
+    label.textContent = 'ß123456789012345678'
+    Object.defineProperty(label, 'innerText', { value: '', configurable: true })
+    await expect(auditBodyText(page)).rejects.toThrow('native own text disagrees with original range geometry')
+  } finally {
+    await dom.happyDOM.close()
+  }
+})
+
 test('library AI indexing guidance meets the body text minimums', async ({ page, context }) => {
   const mock = await mockApp(context, 'paper', false)
   await page.goto('/#/library')
@@ -587,7 +614,15 @@ test('library AI indexing guidance meets the body text minimums', async ({ page,
   const toggle = drawer.getByRole('checkbox', { name: 'Allow AI and semantic indexing', exact: true })
   await expect(toggle).toHaveAccessibleDescription('Automatically eligible: repository marks this public domain.')
   await expect(toggle).toBeDisabled()
-  await guidance.click()
+  await guidance.scrollIntoViewIfNeeded()
+  const helpPoint = await guidance.evaluate(el => {
+    const bounds = el.getBoundingClientRect()
+    const x = bounds.left + bounds.width / 2
+    const y = bounds.top + bounds.height / 2
+    return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null
+  })
+  if (!helpPoint) throw new Error('The disabled indexing guidance has no visible pointer target')
+  await page.mouse.click(helpPoint.x, helpPoint.y)
   await expect(toggle).toBeDisabled()
   await expect(toggle).toBeChecked()
   await page.addStyleTag({ content: '.ai-toggle small { font-size: 10px !important; line-height: 1.4 !important; }' })
@@ -642,10 +677,21 @@ for (const width of widths) {
   test(`Library AI indexing help and row padding activate the enabled checkbox at ${width}px`, async ({ page, context }) => {
     await page.setViewportSize({ width, height: 900 })
     const mock = await mockApp(context, 'paper')
-    await page.route('**/api/catalog', route => route.fulfill({ json: {
-      ...incompleteCatalog,
-      modules: [{ ...incompleteCatalog.modules[0]!, installed: true }]
-    } }))
+    await page.route('http://127.0.0.1:4178/api/catalog', route => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      const translation = incompleteCatalog.modules[0]!
+      // Account initialization loads books for the installed default WEB.
+      const defaultTranslation: typeof translation = {
+        ...translation, id: 'WEB', name: 'WEB', abbreviation: 'WEB',
+        description: 'World English Bible', aiEligibility: 'public-domain',
+        coverage: ['Gen'], coverageSource: 'live', coverageSummary: 'Genesis',
+        installed: true, visible: true
+      }
+      return route.fulfill({ json: {
+        ...incompleteCatalog,
+        modules: [defaultTranslation, { ...translation, installed: true, visible: true }]
+      } })
+    })
     const requests: unknown[] = []
     await page.route('**/api/corpus/preferences', async route => {
       if (route.request().method() !== 'PUT') {
