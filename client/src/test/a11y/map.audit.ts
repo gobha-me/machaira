@@ -84,8 +84,52 @@ for (const [width, dashed] of [[320, true], [320, false], [1280, false], [1280, 
   const mode = dashed ? 'dashed' : 'solid'
   test(`E-ink Map large count and caption at ${width}px / ${mode}`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, locale: 'en-US', reducedMotion: 'reduce' })
+    const checkDashedPaint = width === 320 && dashed
     try {
       const mock = await mockApp(context, 'eink')
+      if (checkDashedPaint) {
+        await context.addInitScript(() => {
+          const painted = new WeakMap<HTMLCanvasElement, { pixel: number; alpha: number }>()
+          const similarityChecked = (canvas: HTMLCanvasElement) => canvas.closest('.map-screen')
+            ?.querySelector<HTMLInputElement>('.similarity-controls input[type="checkbox"]')?.checked === true
+          for (const dimension of ['width', 'height'] as const) {
+            const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, dimension)
+            const resize = descriptor?.set
+            if (!resize) throw new Error('Missing native canvas dimension setter')
+            Object.defineProperty(HTMLCanvasElement.prototype, dimension, {
+              ...descriptor,
+              set(this: HTMLCanvasElement, value: number) {
+                painted.delete(this)
+                resize.call(this, value)
+              }
+            })
+          }
+          Object.assign(window, { hasDashedMapPaint: (canvas: HTMLCanvasElement) => {
+            const sample = painted.get(canvas)
+            if (!sample || !similarityChecked(canvas)) return false
+            const x = sample.pixel % canvas.width
+            const y = Math.floor(sample.pixel / canvas.width)
+            const alpha = canvas.getContext('2d')?.getImageData(x, y, 1, 1).data[3] ?? 0
+            return alpha >= sample.alpha
+          } })
+          const stroke = CanvasRenderingContext2D.prototype.stroke
+          CanvasRenderingContext2D.prototype.stroke = function (...args: [path?: Path2D]) {
+            const canvas = this.canvas
+            const dash = this.getLineDash()
+            if (!canvas.matches('.map-viewport canvas') || !similarityChecked(canvas) || painted.has(canvas) ||
+                !dash.length || !dash.every(length => length > 0) || !canvas.width || !canvas.height) {
+              Reflect.apply(stroke, this, args)
+              return
+            }
+            // Read the actual backing store before and after the native dashed stroke.
+            const before = this.getImageData(0, 0, canvas.width, canvas.height).data
+            Reflect.apply(stroke, this, args)
+            const after = this.getImageData(0, 0, canvas.width, canvas.height).data
+            const index = after.findIndex((value, i) => i % 4 === 3 && value > before[i]!)
+            if (index !== -1) painted.set(canvas, { pixel: Math.floor(index / 4), alpha: after[index]! })
+          }
+        })
+      }
       await context.route('**/api/cross-reference-map', async route => {
         expect(route.request().postDataJSON()).toEqual({})
         await route.fulfill({ json: largeMap })
@@ -134,6 +178,12 @@ for (const [width, dashed] of [[320, true], [320, false], [1280, false], [1280, 
       }
       await expect(axes.first()).toHaveAccessibleName('Gen — Explore Genesis')
       await expect(axes.last()).toHaveAccessibleName('Rev — Explore Revelation')
+      if (checkDashedPaint) {
+        await expect.poll(() => viewport.locator('canvas').evaluate(canvas =>
+          (window as unknown as { hasDashedMapPaint: (canvas: HTMLCanvasElement) => boolean })
+            .hasDashedMapPaint(canvas as HTMLCanvasElement)
+        ), { message: '320px dashed E-ink Map strokes paint the current canvas frame' }).toBe(true)
+      }
       if (dashed) {
         await tabTo(page, similarity)
         await page.keyboard.press('Space')
