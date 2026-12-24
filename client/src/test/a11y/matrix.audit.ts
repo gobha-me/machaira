@@ -4,7 +4,8 @@ import { Window } from 'happy-dom'
 import { applyVars, type ThemeId } from '../../theme'
 import { applyReaderFont } from '../../readerFonts'
 import { renderReportOnly } from './reportOnly'
-import { auditBodyText, auditFocus, auditSpacing, manualFailures, type ManualObservation, type ManualBaseline } from './manualChecks'
+import { auditBodyText } from './bodyTextChecks'
+import { auditFocus, auditSpacing, manualFailures, type ManualFinding, type ManualObservation, type ManualBaseline } from './manualChecks'
 import { audit, baselineCoverage, matrixFailures, scopeKey, staleEntries, validateBaseline, type Observation, type BaselineEntry } from './audit'
 import { themes, widths, mockApp } from './fixtures/app'
 import { FAILING_TAGS, BEST_PRACTICE_TAG, FAILING_BEST_PRACTICE_RULES, AAA_TAG } from './rules'
@@ -292,7 +293,7 @@ test('screen matrix: new violations and stale baseline entries fail', async ({ b
               .filter(face => face.status === 'error').map(face => ({ family: face.family, style: face.style, unicodeRange: face.unicodeRange }))),
             `FontFace errors in ${theme}/${viewport}/${screen}`).toEqual([])
             observations.push(await audit(page, { screen, theme, viewport, readerFont }, readerFont ? [] : baseline))
-            const findings = await auditBodyText(page)
+            const findings: ManualFinding[] = await auditBodyText(page)
             // Focus and spacing stay on the default reader font (#312).
             if (!readerFont) {
               const spacing = await auditSpacing(page)

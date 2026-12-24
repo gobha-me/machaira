@@ -132,7 +132,7 @@ onBeforeUnmount(stopSample)
   min-width: 0;
 }
 .sample-intro, .sample-status {
-  font-size: 14px;
+  font-size: 1rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -201,7 +201,7 @@ onBeforeUnmount(stopSample)
   align-items: baseline;
   gap: 4px 8px;
 }
-.font-name { font-weight: 600; }
+.font-name { font-size: 1rem; font-weight: 600; }
 .selected-badge { font-weight: 700; }
 .font-sample {
   display: block;

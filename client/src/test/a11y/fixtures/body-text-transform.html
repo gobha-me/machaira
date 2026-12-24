@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en" data-a11y-fixture="body-text-transform">
+<style>
+  body { font: 16px/1.5 monospace; }
+  p { font-size: 12px; }
+  .upper { text-transform: uppercase; }
+  .lower { text-transform: lowercase; }
+  .capitalize { text-transform: capitalize; }
+  .selector-sensitive:has(> span) { text-transform: none; }
+  .layout-sensitive:has(> span) > em, .layout-block > em { display: block; }
+  .zero-flow-root { display: flow-root; width: 0; height: 0; }
+  svg { font: 12px/1.5 monospace; }
+</style>
+<body>
+  <p id="source-under">123456789ß123456789</p>
+  <p id="upper-under" class="upper">12345678ß123456789</p>
+  <p id="upper-at" class="upper">123456789ß123456789</p>
+  <p id="upper-over" class="upper">1234567890ß123456789</p>
+  <p id="collapsed-under" class="upper">12345678ß  12345678</p>
+  <p id="collapsed-at" class="upper">12345678ß  123456789</p>
+  <p id="preserved-at" class="upper" style="white-space: pre-wrap">12345678ß  12345678</p>
+  <p id="preserved-break-under" class="upper" style="white-space: pre">123456789ß
+12345678</p>
+  <p id="split-at" class="upper">123456789<!-- first fragment -->ß<!-- second fragment -->123456789</p>
+  <p id="mixed-under" class="upper">12345678ß<span>!</span>123456789</p>
+  <p id="mixed-at" class="upper">123456789ß<span>!</span>123456789</p>
+  <p id="mixed-context" class="upper">123456789ﬃ<span>!</span>12345678</p>
+  <p id="mixed-accent-short" class="upper">élan<span>! Child text has its own typography.</span></p>
+  <p id="mixed-han-under" class="upper">123456789漢<span>!</span>123456789</p>
+  <p id="mixed-han-at" class="upper">1234567890漢<span>!</span>123456789</p>
+  <p id="mixed-collapse-under" class="upper">12345678漢  <span>!</span> 12345678</p>
+  <p id="mixed-collapse-at" class="upper">123456789漢  <span>!</span>  12345678</p>
+  <p id="mixed-preserve-at" class="upper" style="white-space: pre-wrap">12345678漢  <span>!</span> 12345678</p>
+  <p id="mixed-joined-under" class="upper">123456789ᄀ<!-- one composed grapheme --><span hidden>!</span>ᅡ123456789</p>
+  <p id="mixed-separated-at" class="upper">123456789ᄀ<span>!</span>ᅡ123456789</p>
+  <p id="mixed-greek-under" class="lower" lang="el">12345678ΟΣ<span>!</span>123456789</p>
+  <p id="mixed-greek-at" class="lower" lang="el">123456789ΟΣ<span>!</span>123456789</p>
+  <section lang="tr">
+    <p id="turkish-upper-under" class="upper">123456789i123456789</p>
+    <p id="turkish-upper-at" class="upper">1234567890i123456789</p>
+    <p id="turkish-lower-under" class="lower">123456789I123456789</p>
+    <p id="turkish-lower-at" class="lower">1234567890I123456789</p>
+  </section>
+  <p id="capitalize-under" class="capitalize">123456789 a12345678</p>
+  <p id="capitalize-at" class="capitalize">123456789 a123456789</p>
+  <p id="selector-at" class="upper selector-sensitive">123456789ß<em>!</em>123456789</p>
+  <p id="selector-under" class="upper selector-sensitive">12345678ß<em>!</em>123456789</p>
+  <p id="selector-original-span" class="upper selector-sensitive">123456789ß<span>!</span>123456789</p>
+  <p id="layout-at" class="upper layout-sensitive">1234567890123456789 <em>!</em></p>
+  <p id="layout-block-under" class="upper layout-sensitive layout-block">1234567890123456789 <em>!</em></p>
+  <p id="layout-child-space-under" class="upper layout-sensitive">1234567890123456789<em> !</em></p>
+  <p id="layout-end-under" class="upper layout-sensitive">1234567890123456789<em>!</em> </p>
+  <p id="layout-hidden-at" class="upper layout-sensitive">1234567890123456789 <em hidden>?</em><em>!</em></p>
+  <p id="layout-transparent-at" class="upper layout-sensitive">1234567890123456789 <em style="opacity: 0">!</em></p>
+  <p id="source-joined-under">123456789ᄀ<!-- one grapheme --><span hidden>!</span>ᅡ123456789</p>
+  <p id="source-separated-at">123456789ᄀ<span>!</span>ᅡ123456789</p>
+  <p id="source-zero-flow-root-at">123456789ᄀ<span class="zero-flow-root"></span>ᅡ123456789</p>
+  <p id="source-zero-hidden-under">123456789ᄀ<span class="zero-flow-root" style="display: none"></span>ᅡ123456789</p>
+  <p id="source-zero-inline-under">123456789ᄀ<span></span>ᅡ123456789</p>
+  <p id="source-tab-preserved-at" style="white-space: pre">123456789&#9;&#769;123456789</p>
+  <p id="source-tab-collapsed-under">123456789&#9;&#769;123456789</p>
+  <svg width="400" height="48" aria-hidden="true">
+    <text id="foreign-under" x="0" y="14">1234567890123456789</text>
+    <text id="foreign-at" x="0" y="34">12345678901234567890</text>
+  </svg>
+  <template id="sharp-s-ownership-fixture">
+    <style>.first-letter-cutoff::first-letter { text-transform: uppercase; }</style>
+    <p id="first-letter-plain-under">ß123456789012345678</p>
+    <p id="first-letter-raw-short" class="first-letter-cutoff">ß123456789012345678</p>
+    <p id="first-letter-source-short" class="first-letter-cutoff">ße&#769;12345678901234567</p>
+    <p class="first-letter-cutoff"><span id="first-letter-descendant">ß123456789012345678</span></p>
+  </template>
+  <template id="modeled-cutoff-rejection-fixture">
+    <p id="first-letter-over">ﬃ123456789012345678</p>
+    <p id="first-line-over">aßß1234567890123456</p>
+  </template>
+  <template id="owned-count-invariant-fixture">
+    <style>
+      body { font: 16px/24px monospace; }
+      p { font: 12px/18px monospace; }
+      .case-letter::first-letter, .case-line::first-line { text-transform: uppercase; }
+      .ordinary-uppercase { text-transform: uppercase; }
+    </style>
+    <p id="accent-under" class="case-letter">ö123456789012345678<b><i>A</i></b></p>
+    <p id="accent-at" class="case-letter">é1234567890123456789<b><i>A</i></b></p>
+    <p id="punctuation-over" class="case-letter">x!1234567890123456789<b><i>A</i></b></p>
+    <p id="decomposed-under" class="case-letter">e<!-- same grapheme -->&#769;123456789012345678<b><i>A</i></b></p>
+    <p id="accent-space-under" class="case-letter">é x1234567890123456<b><i>A</i></b></p>
+    <p id="tab-collapse-under" class="case-line">123456789&#9;&#769;123456789<b><i>A</i></b></p>
+    <p id="tab-preserve-at" class="case-line" style="white-space: pre">123456789&#9;&#769;123456789<b><i>A</i></b></p>
+    <p id="after-accented-child" class="case-letter"><b><i>É</i></b>ß123456789012345678</p>
+    <p id="split-around-child" class="case-line">é123456789<b><i>A</i></b>x123456789</p>
+    <p id="ordinary-under" class="ordinary-uppercase">ê123456789012345678<b><i>A</i></b></p>
+    <p id="ordinary-at" class="ordinary-uppercase" style="line-height: 15px; text-align: justify">ñ1234567890123456789<b><i>A</i></b></p>
+    <p id="anchored-expansion-under" class="ordinary-uppercase">aﬃ123456789012345<em>!</em></p>
+    <p id="anchored-expansion" class="ordinary-uppercase">aﬃ12345678901234567<em>!</em></p>
+    <p id="expansion-needs-native" class="case-letter">ß123456789012345678<b><i>A</i></b></p>
+    <p id="outside-inline-flow" class="case-letter">č1234567890123456789<b style="display: inline-block"><i>A</i></b></p>
+    <div class="case-line" lang="ga"><p id="locale-needs-native" lang="en">t-uisce12345678901234<b><i>A</i></b></p></div>
+  </template>
+  <template id="repeated-anchor-fixture">
+    <style>
+      p { font: 12px/18px monospace; }
+      p::first-letter { text-transform: uppercase; }
+    </style>
+    <p id="repeated-under">aaaaaaaaaaaaaaaaaaa<em>a</em></p>
+    <p id="repeated-at">aaaaaaaaaaaaaaaaaaaa<em>a</em></p>
+    <p id="repeated-over">aaaaaaaaaaaaaaaaaaaaa<em>a</em></p>
+    <p id="unique-at">aaaaaaaaaaaaaaaaaaaa<em>!</em></p>
+  </template>
+  <template id="native-cutoff-fixture">
+    <style>
+      body { font: 12px/18px monospace; }
+      .owner { text-transform: uppercase; }
+      #explicit::first-letter { text-transform: lowercase; }
+      #line-only::first-line { text-transform: uppercase; }
+      #later-line::first-line, #later-block::first-line { text-transform: uppercase; }
+      #neutral-letter::first-letter, #neutral-short-digits::first-letter,
+      #child-first::first-letter, #later-line::first-letter, #later-block::first-letter {
+        text-transform: uppercase;
+      }
+      #neutral-digits::first-letter { text-transform: lowercase; }
+    </style>
+    <p id="ordinary"><span id="ordinary-owner" class="owner">ß123456789012345678</span></p>
+    <p id="explicit"><span id="explicit-owner" class="owner">ß123456789012345678</span></p>
+    <p id="line-only">aß12345678901234567</p>
+    <p id="neutral-letter">x</p>
+    <p id="neutral-short-digits">1234567890123456789</p>
+    <p id="neutral-digits" style="text-align: justify">12345678901234567890</p>
+    <p id="child-first"><span>A</span>ßA12345678901234567</p>
+    <div id="later-line">A<br><span id="later-line-owner">ß123456789012345678</span></div>
+    <div id="later-block"><p>A</p><p id="later-block-owner">ß123456789012345678</p></div>
+  </template>
+</body>
+</html>

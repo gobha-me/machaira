@@ -2310,6 +2310,7 @@ h1 {
   margin-left: 1px;
 }
 .note-text {
+  font-size: 1rem;
   color: var(--muted);
 }
 .rail-side {
@@ -2341,9 +2342,8 @@ h1 {
   margin-bottom: 8px;
 }
 .word-card-label {
-  font-size: 10.5px;
+  font-size: 1rem;
   letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 .word-card-close {
@@ -2492,7 +2492,7 @@ h1 {
 .scheduled-error p { margin: 0 0 8px; }
 .plan-open:disabled { opacity: 0.5; cursor: not-allowed; }
 .hint-text {
-  font-size: 11.5px;
+  font-size: 1rem;
   color: var(--muted);
   line-height: 1.6;
   padding: 0 4px;

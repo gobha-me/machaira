@@ -1083,7 +1083,7 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Extra letter &amp; word spacing
             </div>
             <div class="row-sub">
@@ -1269,7 +1269,7 @@ async function cancelSemanticIndex(): Promise<void> {
       <div class="card">
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Translations to compare
             </div>
             <div class="row-sub">
@@ -2303,7 +2303,7 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Draw on the apocrypha
             </div>
             <div class="row-sub">
@@ -2615,6 +2615,7 @@ h1 {
   white-space: nowrap;
 }
 #semantic-search { overflow-wrap: anywhere; }
+#semantic-search .soon { font-size: 1rem; }
 .font-choice-row .row-text { width: 100%; }
 .font-choice-row .row-sub { margin-bottom: 12px; }
 .provider-group-heading {
@@ -2663,11 +2664,12 @@ h1 {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.row-title.long-title { font-size: 1rem; }
 .row-sub {
-  font-size: 12px;
+  font-size: 1rem;
   color: var(--muted);
   margin-top: 2px;
-  line-height: 1.4;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .row-text {
@@ -2886,7 +2888,7 @@ h1 {
   flex-direction: column;
   gap: 5px;
 }
-.voice-discovery-note { color: var(--muted); font-size: 11px; line-height: 1.35; }
+.voice-discovery-note { color: var(--muted); font-size: 1rem; line-height: 1.5; }
 .provider-url-field { flex-basis: 260px; }
 .provider-key-field { flex-basis: 220px; }
 .compact-provider-row .provider-input,
