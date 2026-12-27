@@ -16,6 +16,7 @@ import { useSttProvider } from '../stores/sttProvider'
 import { useUi } from '../stores/ui'
 import { useLibrary } from '../stores/library'
 import { useSettings } from '../stores/settings'
+import { useAuth } from '../stores/auth'
 import { useReadingPlan } from '../stores/readingPlan'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 
@@ -121,8 +122,16 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-async function mountSettings(ttsConfig?: TtsConfig): Promise<VueWrapper> {
+function authenticatedPinia(role: 'admin' | 'member') {
   const pinia = createPinia()
+  useAuth(pinia).$patch({ state: 'authenticated', user: {
+    id: role, username: 'Reader', role, mustChangePassword: false, setupCompleted: true
+  } })
+  return pinia
+}
+
+async function mountSettings(ttsConfig?: TtsConfig, role: 'admin' | 'member' = 'member'): Promise<VueWrapper> {
+  const pinia = role === 'admin' ? authenticatedPinia(role) : createPinia()
   if (ttsConfig) useTtsProvider(pinia).config = ttsConfig
   const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
   await flushPromises()
@@ -140,7 +149,7 @@ async function selectOpenOption(wrapper: VueWrapper, inputId: string, query: str
 
 it('places translation, reading plan and library controls before the advanced provider group without restricting preferences', async () => {
   vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
-  const pinia = createPinia()
+  const pinia = authenticatedPinia('admin')
   const settings = useSettings(pinia)
   const plan = useReadingPlan(pinia)
   plan.loaded = true
@@ -417,7 +426,7 @@ it('names all Settings switches, including the disabled primary comparison trans
   try {
     await flushPromises()
     const names = ['Simple mode', 'Dyslexia-friendly', 'Extra letter and word spacing', 'Footnotes', 'Strong’s numbers',
-      'Compare WEB', 'Compare Geneva 1599', 'Follow along', 'Bible in a year', 'Draw on the apocrypha', 'Always cite']
+      'Tap a word for word tools', 'Compare WEB', 'Compare Geneva 1599', 'Follow along', 'Bible in a year', 'Draw on the apocrypha', 'Always cite']
     expect(getAllByRole(document.body, 'switch')).toHaveLength(names.length)
     for (const name of names) expect(getByRole(document.body, 'switch', { name })).toBeDefined()
     const primary = getByRole(document.body, 'switch', { name: 'Compare WEB' }) as HTMLButtonElement
@@ -479,6 +488,45 @@ it.each([
 })
 
 describe('Settings provider controls', () => {
+  it('shows members one Preferences tab and saves only personal read-aloud fields', async () => {
+    const pinia = authenticatedPinia('member')
+    const tts = useTtsProvider(pinia)
+    tts.ready = true
+    tts.config = {
+      order: ['local', 'browser'], local: null, cloud: null, remoteAudioCacheSize: 4,
+      enabledProviders: ['browser', 'local'], voices: { approved: ['af_heart', 'af_sky'], default: 'af_heart', selected: null }
+    }
+    const save = vi.spyOn(tts, 'save').mockResolvedValue()
+    vi.spyOn(api, 'semanticIndexStatus').mockRejectedValue(new Error('Offline'))
+    const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    try {
+      const tabs = getAllByRole(wrapper.element, 'tab')
+      expect(tabs).toHaveLength(1)
+      expect(getByRole(wrapper.element, 'tab', { name: 'Preferences', selected: true })).toBe(tabs[0])
+      expect(getByRole(wrapper.element, 'tabpanel', { name: 'Preferences' }).textContent).toContain('Just for you')
+      for (const id of providerControlIds.filter(id => id.startsWith('stt-') || /^tts-(cloud|local-(?!priority))/.test(id))) {
+        expect(wrapper.find(`#${id}`).exists()).toBe(false)
+      }
+      expect(wrapper.text()).not.toContain('Provision an account')
+      expect(api.deploymentProviders).not.toHaveBeenCalled()
+      const voice = wrapper.get<HTMLSelectElement>('#tts-preferred-voice')
+      expect(voice.findAll('option').map(option => option.text())).toEqual(['Server default (af_heart)', 'af_heart', 'af_sky'])
+      await voice.setValue('af_sky')
+      await wrapper.get('#tts-local-priority').setValue('2')
+      await wrapper.get('#tts-browser-priority').setValue('1')
+      getByRole(wrapper.element, 'button', { name: 'Save read-aloud' }).click()
+      await flushPromises()
+      expect(save).toHaveBeenCalledExactlyOnceWith({ order: ['browser', 'local'], voice: 'af_sky', remoteAudioCacheSize: 4 })
+      const tap = getByRole(wrapper.element, 'switch', { name: 'Tap a word for word tools' })
+      expect(tap.getAttribute('aria-checked')).toBe('true')
+      tap.click()
+      await flushPromises()
+      expect(tap.getAttribute('aria-checked')).toBe('false')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('labels translation choices with friendly names while keeping IDs as option values', async () => {
     const pinia = createPinia()
     useLibrary(pinia).modules = [{ ...pathologicalModule, name: 'enggnv1599eb', installed: true, abbreviation: '', description: '' }]
@@ -493,7 +541,7 @@ describe('Settings provider controls', () => {
   })
 
   it('labels active deployment defaults, scrolls to Semantic search, and permits account overrides and opt-out', async () => {
-    const pinia = createPinia()
+    const pinia = authenticatedPinia('admin')
     const semantic = useSemanticIndex(pinia)
     const tts = useTtsProvider(pinia)
     const stt = useSttProvider(pinia)
@@ -547,7 +595,7 @@ describe('Settings provider controls', () => {
 
   it('associates every provider field with a visible label', async () => {
     const app = createSSRApp({ render: () => h(SettingsScreen) })
-    app.use(createPinia())
+    app.use(authenticatedPinia('admin'))
 
     const html = await renderToString(app)
 
@@ -559,7 +607,7 @@ describe('Settings provider controls', () => {
 
   it('marks provider identifiers and secrets as non-login credentials', async () => {
     const app = createSSRApp({ render: () => h(SettingsScreen) })
-    app.use(createPinia())
+    app.use(authenticatedPinia('admin'))
 
     const html = await renderToString(app)
 
@@ -600,7 +648,7 @@ describe('Settings provider controls', () => {
         { id: 'am_adam', name: 'Adam' }
       ]
     ))
-    const wrapper = await mountSettings()
+    const wrapper = await mountSettings(undefined, 'admin')
 
     const localVoice = wrapper.get('#tts-local-voice')
     expect(localVoice.element.closest('.provider-field')?.textContent).toContain('Enter a voice ID manually')
@@ -635,7 +683,7 @@ describe('Settings provider controls', () => {
         if (input.model === 'model-b') return modelB.promise
         throw new Error(`Unexpected model ${input.model}`)
       })
-    const wrapper = await mountSettings()
+    const wrapper = await mountSettings(undefined, 'admin')
 
     await wrapper.get('#tts-cloud-discovery').trigger('click')
     await flushPromises()
@@ -668,7 +716,7 @@ describe('Settings provider controls', () => {
     vi.spyOn(api, 'discoverProvider').mockResolvedValue(discoveryResult(
       [discoveredModel('tts-kokoro', 'Kokoro')], []
     ))
-    const wrapper = await mountSettings()
+    const wrapper = await mountSettings(undefined, 'admin')
 
     await wrapper.get('#tts-cloud-discovery').trigger('click')
     await flushPromises()

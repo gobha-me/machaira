@@ -147,8 +147,11 @@ describe('STT configuration API', () => {
         { order: ['cloud'], local: null, cloud: { ...cloud, clearApiKey: true } }
       ]) {
         assert.equal((await app.inject({
-          method: 'PUT', url: '/api/stt/config', headers: { cookie: member }, payload
+          method: 'PUT', url: '/api/stt/config', headers: { cookie: owner }, payload
         })).statusCode, 400)
+        assert.equal((await app.inject({
+          method: 'PUT', url: '/api/stt/config', headers: { cookie: member }, payload
+        })).statusCode, 403)
       }
     } finally {
       await app.close()

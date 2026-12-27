@@ -2,8 +2,7 @@ import { defineStore } from 'pinia'
 import {
   api,
   type TtsConfig,
-  type TtsEndpointInput,
-  type TtsTier
+  type TtsSettingsInput
 } from '../services/api'
 
 const DEFAULT_CONFIG: TtsConfig = {
@@ -36,12 +35,7 @@ export const useTtsProvider = defineStore('ttsProvider', {
         if (generation === this.generation) this.loading = false
       }
     },
-    async save(input: {
-      order: TtsTier[]
-      local: TtsEndpointInput | null
-      cloud: TtsEndpointInput | null
-      remoteAudioCacheSize: number
-    }): Promise<void> {
+    async save(input: TtsSettingsInput): Promise<void> {
       const generation = this.generation
       this.loading = true
       this.error = null

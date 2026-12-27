@@ -9,11 +9,22 @@ function knownError(reply: FastifyReply, error: unknown): FastifyReply | null {
 }
 
 export async function registerTts(app: FastifyInstance, tts: TtsService): Promise<void> {
-  app.get('/api/tts/config', async (request) => ({ config: tts.get(request.authUser!.id) }))
+  const personalFields = new Set(['order', 'remoteAudioCacheSize', 'voice'])
+  app.get('/api/tts/config', async (request) => ({
+    config: tts.getForUser(request.authUser!.id, request.authUser?.role === 'admin')
+  }))
 
   app.put<{ Body: unknown }>('/api/tts/config', async (request, reply) => {
+    const user = request.authUser!
+    const body = request.body
+    if (user.role !== 'admin' && body && typeof body === 'object' && !Array.isArray(body)
+      && Object.keys(body).some(key => !personalFields.has(key))) {
+      return reply.code(403).send({ error: 'Administrator access required' })
+    }
     try {
-      return { config: tts.save(request.authUser!.id, request.body) }
+      if (user.role !== 'admin') return { config: tts.savePreferences(user.id, body) }
+      tts.save(user.id, body)
+      return { config: tts.getForUser(user.id, true) }
     } catch (error) {
       const response = knownError(reply, error)
       if (response) return response
@@ -40,7 +51,7 @@ export async function registerTts(app: FastifyInstance, tts: TtsService): Promis
     // The request body is already read; a later disconnect closes the response.
     reply.raw.once('close', onClose)
     try {
-      const result = await tts.speech(request.authUser!.id, request.body, abort.signal)
+      const result = await tts.speech(request.authUser!.id, request.body, abort.signal, request.authUser?.role === 'admin')
       return reply
         .header('cache-control', 'no-store')
         .type(result.contentType)

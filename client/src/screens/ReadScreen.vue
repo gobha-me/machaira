@@ -743,7 +743,7 @@ const {
   onVersePointerEnd,
   onWordClick,
   dismiss
-} = usePassageMenu({ onWordTap: tapReaderWord })
+} = usePassageMenu({ onWordTap: tapReaderWord, wordTapEnabled: () => settings.tapWordForTools })
 
 let lastPageChapter: { module: string; book: string; chapter: number } | null = null
 

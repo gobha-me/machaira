@@ -126,7 +126,8 @@ export function createSpeechRecognitionController(
   const active = computed(() => phase.value !== 'idle')
   const viableTiers = computed(() => options.config().order.filter((tier) => {
     if (tier === 'browser') return !!environment.recognition
-    return !!options.config()[tier] && !!environment.capture && !!environment.createRecorder
+    const config = options.config()
+    return (config.enabledProviders?.includes(tier) ?? !!config[tier]) && !!environment.capture && !!environment.createRecorder
   }))
   const supported = computed(() => viableTiers.value.length > 0)
 
@@ -302,7 +303,7 @@ export function createSpeechRecognitionController(
           return
         }
         failures.push(browserFailure ?? 'Browser recognition returned no speech')
-      } else if (!options.config()[tier] || !audio || recorderFailure) {
+      } else if (!viableTiers.value.includes(tier) || !audio || recorderFailure) {
         failures.push(recorderFailure ?? `${tierLabel(tier)} is unavailable`)
       } else {
         try {

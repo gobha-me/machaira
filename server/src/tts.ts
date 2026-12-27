@@ -27,6 +27,15 @@ export interface TtsConfig {
   local: TtsEndpointConfig | null
   cloud: TtsEndpointConfig | null
   remoteAudioCacheSize: number
+  enabledProviders?: TtsTier[]
+  personalOrder?: boolean
+  voices?: { approved: string[]; default: string; selected: string | null }
+}
+
+interface TtsPreferences {
+  order?: TtsTier[]
+  remoteAudioCacheSize?: number
+  voice?: string | null
 }
 
 interface StoredTtsConfig {
@@ -151,6 +160,22 @@ function storedEndpoint(
   return { provider, baseUrl, model, voice, hasApiKey }
 }
 
+function parseRemoteAudioCacheSize(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)
+    || value < MIN_REMOTE_AUDIO_CACHE_SIZE || value > MAX_REMOTE_AUDIO_CACHE_SIZE) {
+    throw new TtsInputError('Remote audio cache size must be an integer from 3 to 8')
+  }
+  return value
+}
+
+function parseVoicePreference(value: unknown, voices: TtsConfig['voices']): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string' || !voices?.approved.includes(value)) {
+    throw new TtsInputError('Voice is not approved for this provider')
+  }
+  return value
+}
+
 async function limitedAudio(response: Response): Promise<Buffer> {
   if (!response.body) throw new TtsProviderError('TTS provider returned empty audio')
   const reader = response.body.getReader()
@@ -185,6 +210,75 @@ export class TtsService {
       ? undefined : parseDeploymentProvider('tts', deploymentDefault)
   }
 
+  private getPreferences(userId: string): TtsPreferences {
+    const row = this.db.prepare(`SELECT json_extract(preferences_json, '$.ttsPreferences') AS tts
+      FROM user_preferences WHERE user_id = ?`).get(userId) as { tts: string | null } | undefined
+    return row?.tts ? JSON.parse(row.tts) as TtsPreferences : {}
+  }
+
+  private storePreferences(userId: string, preferences: TtsPreferences): void {
+    this.db.prepare(`INSERT INTO user_preferences (user_id, preferences_json, updated_at)
+      VALUES (?, json_object('ttsPreferences', json(?)), 0)
+      ON CONFLICT(user_id) DO UPDATE SET preferences_json = json_set(
+        user_preferences.preferences_json, '$.ttsPreferences', json_extract(excluded.preferences_json, '$.ttsPreferences')
+      )`).run(userId, JSON.stringify(preferences))
+  }
+
+  private availableVoices(
+    endpoint: Pick<TtsEndpointConfig, 'baseUrl' | 'model' | 'voice'> | null, preference?: string | null
+  ): TtsConfig['voices'] {
+    const defaults = this.deploymentDefault
+    if (!defaults || !endpoint || defaults.baseUrl !== endpoint.baseUrl || defaults.model !== endpoint.model) return undefined
+    const seeded = defaults.source === 'bundled' ? ['af_heart', 'af_sky'] : []
+    const approved = [...new Set([endpoint.voice, ...(defaults.approvedVoices ?? seeded)])]
+    return { approved, default: endpoint.voice, selected: preference && approved.includes(preference) ? preference : null }
+  }
+
+  private deploymentEndpoint(): TtsEndpointConfig | null {
+    const defaults = this.deploymentDefault
+    return defaults ? {
+      provider: 'openai-compatible', baseUrl: defaults.baseUrl,
+      model: defaults.model, voice: defaults.voice!, hasApiKey: false
+    } : null
+  }
+
+  getForUser(userId: string, isAdmin: boolean): TtsConfig {
+    const saved = this.get(userId)
+    const preferences = this.getPreferences(userId)
+    if (isAdmin) {
+      const voices = this.availableVoices(saved.local, preferences.voice)
+      return { ...saved, ...(voices ? { voices } : {}) }
+    }
+    const local = this.deploymentEndpoint()
+    const enabledProviders: TtsTier[] = local ? ['browser', 'local'] : ['browser']
+    const preferredOrder = preferences.order ?? saved.order
+    const order = preferredOrder.filter(tier => enabledProviders.includes(tier))
+    const voices = this.availableVoices(local, preferences.voice)
+    return {
+      order: order.length || !preferredOrder.length ? order : ['browser'],
+      local: null, cloud: null,
+      remoteAudioCacheSize: preferences.remoteAudioCacheSize ?? saved.remoteAudioCacheSize,
+      ...(local ? { enabledProviders, voices } : {}),
+      ...(preferences.order ? { personalOrder: true } : {})
+    }
+  }
+
+  savePreferences(userId: string, value: unknown): TtsConfig {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new TtsInputError('TTS preferences are required')
+    }
+    const input = value as Record<string, unknown>
+    const existing = this.getForUser(userId, false)
+    const order = parseVoiceOrder(input.order)
+    const enabled = existing.enabledProviders ?? ['browser']
+    if (order.some(tier => !enabled.includes(tier))) throw new TtsInputError('Provider is not enabled by the server')
+    const remoteAudioCacheSize = parseRemoteAudioCacheSize(input.remoteAudioCacheSize === undefined
+      ? existing.remoteAudioCacheSize : input.remoteAudioCacheSize)
+    const voice = input.voice === undefined ? this.getPreferences(userId).voice : parseVoicePreference(input.voice, existing.voices)
+    this.storePreferences(userId, { order, remoteAudioCacheSize, voice })
+    return this.getForUser(userId, false)
+  }
+
   get(userId: string): TtsConfig {
     const row = this.db.prepare(`
       SELECT provider_order_json,
@@ -194,13 +288,10 @@ export class TtsService {
       FROM tts_configs WHERE user_id = ?
     `).get(userId) as StoredTtsConfig | undefined
     if (!row) {
-      if (this.deploymentDefault) return {
+      const local = this.deploymentEndpoint()
+      if (local) return {
         deploymentDefault: true, order: ['local', 'browser'], cloud: null,
-        remoteAudioCacheSize: DEFAULT_REMOTE_AUDIO_CACHE_SIZE,
-        local: {
-          provider: 'openai-compatible', baseUrl: this.deploymentDefault.baseUrl,
-          model: this.deploymentDefault.model, voice: this.deploymentDefault.voice!, hasApiKey: false
-        }
+        remoteAudioCacheSize: DEFAULT_REMOTE_AUDIO_CACHE_SIZE, local
       }
       return { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: DEFAULT_REMOTE_AUDIO_CACHE_SIZE }
     }
@@ -227,14 +318,10 @@ export class TtsService {
     const local = parseEndpoint(input.local, 'local')
     const cloud = parseEndpoint(input.cloud, 'cloud')
     const existing = this.get(userId)
-    const remoteAudioCacheSize = input.remoteAudioCacheSize === undefined
+    const remoteAudioCacheSize = parseRemoteAudioCacheSize(input.remoteAudioCacheSize === undefined
       ? existing.remoteAudioCacheSize
-      : input.remoteAudioCacheSize
-    if (!Number.isSafeInteger(remoteAudioCacheSize)
-      || (remoteAudioCacheSize as number) < MIN_REMOTE_AUDIO_CACHE_SIZE
-      || (remoteAudioCacheSize as number) > MAX_REMOTE_AUDIO_CACHE_SIZE) {
-      throw new TtsInputError('Remote audio cache size must be an integer from 3 to 8')
-    }
+      : input.remoteAudioCacheSize)
+    const voice = input.voice === undefined ? undefined : parseVoicePreference(input.voice, this.availableVoices(local))
     if (order.includes('local') && !local) {
       throw new TtsInputError('Configure the local provider before enabling it')
     }
@@ -284,6 +371,7 @@ export class TtsService {
       )
       this.updateSecret(userId, LOCAL_KEY, local, localIdentityUnchanged)
       this.updateSecret(userId, CLOUD_KEY, cloud, cloudIdentityUnchanged)
+      if (voice !== undefined) this.storePreferences(userId, { ...this.getPreferences(userId), voice })
     })()
     return this.get(userId)
   }
@@ -301,7 +389,8 @@ export class TtsService {
   async speech(
     userId: string,
     input: unknown,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    isAdmin = true
   ): Promise<{ audio: Buffer; contentType: string }> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw new TtsInputError('Speech request is required')
@@ -312,11 +401,11 @@ export class TtsService {
     }
     const tier = body.provider
     const text = voiceString(body.text, 'Speech text', 4096)
-    const config = this.get(userId)
+    const config = this.getForUser(userId, isAdmin)
     if (!config.order.includes(tier)) throw new TtsInputError(`${tier} TTS is not enabled`)
-    const selected = config[tier]
+    const selected = isAdmin ? config[tier] : this.deploymentEndpoint()
     if (!selected) throw new TtsInputError(`${tier} TTS is not configured`)
-    const apiKey = config.deploymentDefault ? null : this.secrets.get(userId, tier === 'local' ? LOCAL_KEY : CLOUD_KEY)
+    const apiKey = !isAdmin || config.deploymentDefault ? null : this.secrets.get(userId, tier === 'local' ? LOCAL_KEY : CLOUD_KEY)
     if (tier === 'cloud' && !apiKey) throw new TtsInputError('The cloud TTS provider needs an API key')
 
     // Match the endpoint, not deploymentDefault: saving account preferences for the
@@ -326,7 +415,8 @@ export class TtsService {
       && voiceEndpoint(selected.baseUrl, 'audio/speech') === voiceEndpoint(this.deploymentDefault.baseUrl, 'audio/speech')
     const release = bundled ? await this.bundledQueue.acquire(signal) : undefined
     try {
-      return await this.requestSpeech(selected, apiKey, text, signal)
+      const voice = tier === 'local' ? config.voices?.selected ?? selected.voice : selected.voice
+      return await this.requestSpeech({ ...selected, voice }, apiKey, text, signal)
     } finally {
       release?.()
     }

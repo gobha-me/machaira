@@ -20,7 +20,7 @@ async function expectVisibleActive(input: Locator, listbox: Locator, id: string)
 test('provider discovery keeps long-list navigation visible and Tabs directly between fields', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' })
   try {
-    const mock = await mockApp(context, 'paper')
+    const mock = await mockApp(context, 'paper', false, { role: 'admin' })
     const page = await context.newPage()
     const models = Array.from({ length: 24 }, (_, i) => ({
       id: `model-${String(i).padStart(2, '0')}`,

@@ -367,11 +367,15 @@ function tierLabel(tier: TtsTier): string {
 
 function copyConfig(config: TtsConfig): TtsConfig {
   return {
+    ...config,
     order: [...config.order],
     local: config.local ? { ...config.local } : null,
-    cloud: config.cloud ? { ...config.cloud } : null,
-    remoteAudioCacheSize: config.remoteAudioCacheSize
+    cloud: config.cloud ? { ...config.cloud } : null
   }
+}
+
+function remoteAvailable(config: TtsConfig, tier: RemoteTier): boolean {
+  return config.enabledProviders?.includes(tier) ?? !!config[tier]
 }
 
 function failureDetail(tier: TtsTier, failure: unknown): string {
@@ -448,7 +452,7 @@ export function createReadAloudController(
   const remoteSupported = !!environment.createAudio
   const supported = computed(() => options.config().order.some((tier) => {
     if (tier === 'browser') return browserSupported
-    return remoteSupported && !!options.config()[tier]
+    return remoteSupported && remoteAvailable(options.config(), tier)
   }))
   function adjacentVerseIndex(offset: -1 | 1): number | null {
     const current = currentIndex.value
@@ -780,7 +784,7 @@ export function createReadAloudController(
     let lastFailure = 'No read-aloud provider is available'
     for (const tier of order) {
       if (tier === 'browser' && !browserSupported) continue
-      if (tier !== 'browser' && (!remoteSupported || !selected[tier])) continue
+      if (tier !== 'browser' && (!remoteSupported || !remoteAvailable(selected, tier))) continue
       try {
         currentProvider.value = tier
         currentVerse.value = verse.n
@@ -815,7 +819,7 @@ export function createReadAloudController(
         const next = order.find((candidate) => {
           if (unavailable.has(candidate)) return false
           if (candidate === 'browser') return browserSupported
-          return remoteSupported && !!selected[candidate]
+          return remoteSupported && remoteAvailable(selected, candidate)
         })
         notice.value = next
           ? `${tierLabel(tier)} failed at verse ${verse.n}; continuing with ${tierLabel(next)}`
@@ -899,7 +903,7 @@ export function createReadAloudController(
     chunkOffsets = offsets
     resetPreparation()
     config = copyConfig(options.config())
-    if (config.order.some((tier) => tier !== 'browser' && config![tier]) && environment.createAudio) {
+    if (config.order.some((tier) => tier !== 'browser' && remoteAvailable(config!, tier)) && environment.createAudio) {
       // start() is called synchronously by Listen (also when browser speech is first).
       try {
         sessionAudio = environment.createAudio()
@@ -1048,7 +1052,7 @@ export function createReadAloudController(
 }
 
 export function readAloudConfig(config: TtsConfig, voiceURI?: string | null): TtsConfig {
-  if (!voiceURI || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return config
+  if (config.personalOrder || !voiceURI || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return config
   return { ...config, order: ['browser', ...config.order.filter((tier) => tier !== 'browser')] }
 }
 
