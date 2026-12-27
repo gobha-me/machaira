@@ -89,13 +89,13 @@ describe('TTS configuration API', () => {
 
       const resized = await app.inject({
         method: 'PUT', url: '/api/tts/config', headers: { cookie: member },
-        payload: { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 6 }
+        payload: { order: ['browser'], remoteAudioCacheSize: 6 }
       })
       assert.equal(resized.statusCode, 200)
       assert.equal(resized.json().config.remoteAudioCacheSize, 6)
       const legacySave = await app.inject({
         method: 'PUT', url: '/api/tts/config', headers: { cookie: member },
-        payload: { order: ['browser'], local: null, cloud: null }
+        payload: { order: ['browser'] }
       })
       assert.equal(legacySave.statusCode, 200)
       assert.equal(legacySave.json().config.remoteAudioCacheSize, 6)
@@ -127,8 +127,11 @@ describe('TTS configuration API', () => {
         { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4.5 }
       ]) {
         assert.equal((await app.inject({
-          method: 'PUT', url: '/api/tts/config', headers: { cookie: member }, payload
+          method: 'PUT', url: '/api/tts/config', headers: { cookie: owner }, payload
         })).statusCode, 400)
+        assert.equal((await app.inject({
+          method: 'PUT', url: '/api/tts/config', headers: { cookie: member }, payload
+        })).statusCode, 403)
       }
     } finally {
       await app.close()
@@ -141,6 +144,78 @@ describe('TTS configuration API', () => {
 })
 
 describe('TTS speech proxy', () => {
+  it('uses the deployment default and keeps approved voice, priority and word tap preferences per account', async () => {
+    const voices: unknown[] = []
+    const upstream = await listen(async (request, response) => {
+      voices.push((await requestBody(request)).voice)
+      response.writeHead(200, { 'content-type': 'audio/mpeg' }).end('fake-mp3')
+    })
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false,
+      deploymentProviders: { tts: {
+        source: 'external', engine: 'kokoro', baseUrl: upstream.baseUrl,
+        model: 'kokoro', voice: 'af_heart', approvedVoices: ['af_sky']
+      } }
+    })
+    try {
+      const owner = cookie(await app.inject({
+        method: 'POST', url: '/api/auth/bootstrap',
+        payload: { username: 'Owner', password: 'correct horse battery staple' }
+      }))
+      const reader = await provisionMemberSession(app, owner)
+      const other = await provisionMemberSession(app, owner, 'OtherReader')
+      const configUrl = '/api/tts/config'
+      const preferencesUrl = '/api/me/preferences'
+      const get = (url: string, session: string) => app.inject({ url, headers: { cookie: session } })
+      const put = (url: string, session: string, payload: object) =>
+        app.inject({ method: 'PUT', url, headers: { cookie: session }, payload })
+      const speak = () => app.inject({
+        method: 'POST', url: '/api/tts/speech', headers: { cookie: reader },
+        payload: { provider: 'local', text: 'In the beginning' }
+      })
+      const initial = await get(configUrl, reader)
+      const { localProviderVersion, ...initialConfig } = initial.json().config
+      assert.match(localProviderVersion, /^[A-Za-z0-9_-]{43}$/)
+      assert.deepEqual(initialConfig, {
+        order: ['local', 'browser'], enabledProviders: ['browser', 'local'],
+        local: null, cloud: null, remoteAudioCacheSize: 4,
+        voices: { approved: ['af_heart', 'af_sky'], default: 'af_heart', selected: null }
+      })
+      assert.doesNotMatch(initial.body, /baseUrl|model|hasApiKey/)
+      assert.equal((await speak()).statusCode, 200)
+      assert.equal((await put(configUrl, reader, { order: ['cloud'] })).statusCode, 400)
+      assert.equal((await put(configUrl, reader, { order: ['local'], voice: 'am_adam', localProviderVersion })).statusCode, 400)
+      assert.equal((await get('/api/providers/deployment', reader)).statusCode, 403)
+      assert.equal((await app.inject({
+        method: 'POST', url: '/api/providers/discover', headers: { cookie: reader },
+        payload: { target: 'tts-local', provider: 'openai-compatible', baseUrl: upstream.baseUrl }
+      })).statusCode, 403)
+
+      const order = ['browser', 'local']
+      assert.equal((await put(configUrl, reader, { order, voice: 'af_sky', remoteAudioCacheSize: 6, localProviderVersion })).statusCode, 200)
+      assert.equal((await put(preferencesUrl, reader, { preferences: { tapWordForTools: false }, updated_at: 10 })).statusCode, 200)
+      assert.equal((await put(preferencesUrl, reader, { preferences: { theme: 'ink' }, updated_at: 11 })).statusCode, 200)
+      assert.deepEqual((await get(preferencesUrl, reader)).json(), {
+        preferences: { theme: 'ink', tapWordForTools: false }, updated_at: 11
+      })
+      assert.equal((await get(preferencesUrl, other)).body, 'null')
+      const { localProviderVersion: otherVersion, ...otherConfig } = (await get(configUrl, other)).json().config
+      assert.notEqual(otherVersion, localProviderVersion)
+      assert.deepEqual(otherConfig, initialConfig)
+      const personal = (await get(configUrl, reader)).json().config
+      assert.deepEqual(personal.order, order)
+      assert.equal(personal.remoteAudioCacheSize, 6)
+      assert.equal(personal.voices.selected, 'af_sky')
+      assert.equal((await speak()).statusCode, 200)
+      assert.equal((await put(configUrl, reader, { order, voice: null, localProviderVersion })).statusCode, 200)
+      assert.equal((await speak()).statusCode, 200)
+      assert.deepEqual(voices, ['af_heart', 'af_sky', 'af_heart'])
+    } finally {
+      await app.close()
+      await upstream.close()
+    }
+  })
+
   it('normalizes local and cloud requests without exposing credentials', async () => {
     const requests: { headers: IncomingMessage['headers']; body: Record<string, unknown> }[] = []
     const upstream = await listen(async (request, response) => {

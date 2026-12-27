@@ -45,6 +45,7 @@ export interface ReaderPreferences {
   alwaysCite: boolean
   showFootnotes: boolean
   showStrongs: boolean
+  tapWordForTools: boolean
   studyPartnerOpen: boolean
   simpleMode: boolean
   defaultModuleName: string | null
@@ -122,6 +123,7 @@ export function parsePreferences(value: unknown, includeTypography = true): Part
     alwaysCite: (input) => typeof input === 'boolean',
     showFootnotes: (input) => typeof input === 'boolean',
     showStrongs: (input) => typeof input === 'boolean',
+    tapWordForTools: (input) => typeof input === 'boolean',
     studyPartnerOpen: (input) => typeof input === 'boolean',
     simpleMode: (input) => typeof input === 'boolean',
     defaultModuleName: (input) => input === null || validModuleName(input),

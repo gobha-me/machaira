@@ -9,6 +9,12 @@ const preload = '/fonts/newsreader-v26-latin-normal.woff2'
 const prose = '.verse[data-verse="3"] > [data-selection-text]'
 const uiLabel = '.global-toolbar button[aria-controls="study-partner"]'
 
+const readerFonts = [
+  ['atkinson', 'Atkinson Hyperlegible'],
+  ['opendyslexic', 'OpenDyslexic'],
+  ['lexend', 'Lexend'],
+] as const
+
 async function platformFonts(page: Page, selector: string) {
   const element = page.locator(selector)
   await expect(element).toBeVisible()
@@ -167,7 +173,7 @@ test('member font choice loads real faces in Reader, Settings and teleported con
     await page.goto(`${origin}/#/read/WEB/Gen/1`)
     await signIn('font-a')
     await renderedFamily(prose, 'Newsreader')
-    for (const [id, label] of [['atkinson', 'Atkinson Hyperlegible'], ['opendyslexic', 'OpenDyslexic'], ['lexend', 'Lexend']] as const) {
+    for (const [id, label] of readerFonts) {
       await settings()
       const option = page.getByRole('group', { name: 'Reader font' }).getByRole('button', { name: label, exact: true })
       await option.click()
@@ -175,7 +181,10 @@ test('member font choice loads real faces in Reader, Settings and teleported con
       await expect(page.locator('html')).toHaveAttribute('data-reader-font', id)
       await expect.poll(() => saved.get('font-a')?.preferences.readerFont).toBe(id)
       await renderedFamily('[aria-pressed="true"] ~ .font-sample', label)
-      expect(await page.locator('#tts-local-model').evaluate(element => getComputedStyle(element).fontFamily)).toContain(label)
+      await expect(page.locator('#tts-local-model')).toHaveCount(0)
+      const voicePriority = page.locator('#tts-browser-priority')
+      await expect(voicePriority).toBeVisible()
+      await expect(voicePriority).toHaveCSS('font-family', new RegExp(label))
       await info.attach(`settings-${id}`, { body: await page.screenshot(), contentType: 'image/png' })
       await loadReader(page)
       await renderedFamily(prose, label)
@@ -210,3 +219,17 @@ test('member font choice loads real faces in Reader, Settings and teleported con
     mock.assertMocked()
   } finally { await context.close() }
 })
+
+for (const [id, label] of readerFonts) {
+  test(`admin Local TTS model control inherits ${label}`, async ({ context, page }) => {
+    const mock = await mockApp(context, 'paper', false, { role: 'admin', readerFont: id })
+    await page.goto(`${origin}/#/settings`)
+    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute('data-reader-font', id)
+    const localModel = page.locator('#tts-local-model')
+    await expect(localModel).toBeVisible()
+    await expect(localModel).toHaveCSS('font-family', new RegExp(label))
+    expect([...mock.blocked]).toEqual([])
+    mock.assertMocked()
+  })
+}

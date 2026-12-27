@@ -37,9 +37,18 @@ function requestAbort(applyTo: { raw: NodeJS.EventEmitter }, reply: FastifyReply
 }
 
 export async function registerStt(app: FastifyInstance, stt: SttService): Promise<void> {
-  app.get('/api/stt/config', async (request) => ({ config: stt.get(request.authUser!.id) }))
+  app.get('/api/stt/config', async (request) => {
+    const config = stt.get(request.authUser!.id)
+    if (request.authUser?.role === 'admin') return { config }
+    const remote = config.order.filter(tier => tier !== 'browser' && config[tier])
+    return { config: {
+      order: config.order, local: null, cloud: null,
+      ...(remote.length ? { enabledProviders: remote } : {})
+    } }
+  })
 
   app.put<{ Body: unknown }>('/api/stt/config', async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     try {
       return { config: stt.save(request.authUser!.id, request.body) }
     } catch (error) {
@@ -59,6 +68,7 @@ export async function registerStt(app: FastifyInstance, stt: SttService): Promis
       }
     }
   }, async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     const abort = requestAbort(request, reply)
     try {
       return await stt.check(request.authUser!.id, request.body, abort.signal)

@@ -9,6 +9,7 @@ export interface DeploymentProviderConfig {
   model: string
   batchSize?: number
   voice?: string
+  approvedVoices?: string[]
 }
 
 export type DeploymentProviderConfigMap = Partial<Record<DeploymentProviderCapability, DeploymentProviderConfig>>
@@ -92,6 +93,12 @@ export function parseDeploymentProvider(capability: DeploymentProviderCapability
   }
   if (capability === 'tts') {
     provider.voice = requiredString(input.voice, 'tts provider voice', 200)
+    if (input.approvedVoices !== undefined) {
+      if (!Array.isArray(input.approvedVoices) || input.approvedVoices.length > 100) {
+        throw new DeploymentProviderConfigError('tts approvedVoices must be an array of at most 100 voice IDs')
+      }
+      provider.approvedVoices = [...new Set(input.approvedVoices.map(voice => requiredString(voice, 'tts approved voice', 200)))]
+    }
   }
   return provider
 }

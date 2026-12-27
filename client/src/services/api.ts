@@ -314,6 +314,10 @@ export interface TtsConfig {
   local: TtsEndpointConfig | null
   cloud: TtsEndpointConfig | null
   remoteAudioCacheSize: number
+  enabledProviders?: TtsTier[]
+  localProviderVersion?: string
+  personalOrder?: boolean
+  voices?: { approved: string[]; default: string; selected: string | null }
 }
 
 export interface TtsEndpointInput {
@@ -323,6 +327,15 @@ export interface TtsEndpointInput {
   voice: string
   apiKey?: string
   clearApiKey?: boolean
+}
+
+export interface TtsSettingsInput {
+  order: TtsTier[]
+  remoteAudioCacheSize: number
+  voice?: string | null
+  localProviderVersion?: string
+  local?: TtsEndpointInput | null
+  cloud?: TtsEndpointInput | null
 }
 
 export type SttTier = 'browser' | 'local' | 'cloud'
@@ -340,6 +353,7 @@ export interface SttConfig {
   order: SttTier[]
   local: SttEndpointConfig | null
   cloud: SttEndpointConfig | null
+  enabledProviders?: SttTier[]
 }
 
 export interface SttEndpointInput {
@@ -610,6 +624,7 @@ export interface ApiErrorBody {
   message?: string
   code?: string
   nextAllowedAt?: number
+  config?: TtsConfig
 }
 
 export class ApiError extends Error {
@@ -863,12 +878,7 @@ export const api = {
     return (await getJson<{ config: TtsConfig }>('/api/tts/config')).config
   },
 
-  async saveTtsConfig(input: {
-    order: TtsTier[]
-    local: TtsEndpointInput | null
-    cloud: TtsEndpointInput | null
-    remoteAudioCacheSize: number
-  }): Promise<TtsConfig> {
+  async saveTtsConfig(input: TtsSettingsInput): Promise<TtsConfig> {
     return (await requestJson<{ config: TtsConfig }>(
       '/api/tts/config', json('PUT', input)
     )).config

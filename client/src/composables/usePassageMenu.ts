@@ -53,6 +53,7 @@ interface UsePassageMenuOptions {
   visibleVerses?: () => readonly { n: number }[]
   // A tagged-word lookup never changes the verse selection.
   onWordTap?: (verse: number, strongs: string[], target: HTMLElement) => void | Promise<void>
+  wordTapEnabled?: () => boolean
 }
 
 // Read and Study share verse-selection gestures, visual markers, and the floating action menu.
@@ -253,11 +254,12 @@ export function usePassageMenu(opts: UsePassageMenuOptions = {}) {
     const target = e.currentTarget
     if (!(target instanceof HTMLElement)) return
     if (e.detail === 0) { void opts.onWordTap?.(n, strongs, target); return }
+    if (opts.wordTapEnabled?.() === false) return
     // Let a native double-click finish before a mouse lookup opens its anchored card.
     // Keyboard activation remains immediate; native ranges win over this timer.
     wordTapTimer = setTimeout(() => {
       wordTapTimer = null
-      if (!hasNativeTextSelection(target)) void opts.onWordTap?.(n, strongs, target)
+      if (opts.wordTapEnabled?.() !== false && !hasNativeTextSelection(target)) void opts.onWordTap?.(n, strongs, target)
     }, 500)
   }
   watch(() => [reader.moduleName, reader.book, reader.chapter, reader.data, reader.loadingChapter, reader.error], cancelWordTap, { flush: 'sync' })
