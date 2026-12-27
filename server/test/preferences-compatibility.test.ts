@@ -23,7 +23,8 @@ const speechText = 'Synthetic playback text'
 
 function fixture(t: TestContext) {
   const db = openDatabase(':memory:')
-  const secrets = new SecretStore(db, Buffer.alloc(32))
+  const secretKey = Buffer.alloc(32)
+  const secrets = new SecretStore(db, secretKey)
   const apps: ReturnType<typeof Fastify>[] = []
   t.after(async () => {
     for (const app of apps) await app.close()
@@ -47,7 +48,7 @@ function fixture(t: TestContext) {
       app.addHook('onRequest', async request => {
         request.authUser = { id: role, username: role, role, mustChangePassword: false, setupCompleted: true }
       })
-      await registerTts(app, new TtsService(db, secrets, provider))
+      await registerTts(app, new TtsService(db, new SecretStore(db, secretKey), provider))
       await registerReaderState(app, db)
       return {
         get: (url = '/api/tts/config') => app.inject({ url }),
@@ -70,7 +71,10 @@ describe('Preferences compatibility', () => {
     })
     const response = await member.get()
     assert.equal(response.statusCode, 200)
-    assert.deepEqual(response.json().config, {
+    const { localProviderVersion, ...config } = response.json().config
+    assert.match(localProviderVersion, /^[A-Za-z0-9_-]{43}$/)
+    assert.doesNotMatch(response.body, /baseUrl|fixture-model|example\.invalid|fixture-\w+-key/)
+    assert.deepEqual(config, {
       order: ['local', 'browser'], local: null, cloud: null, remoteAudioCacheSize: 4,
       enabledProviders: ['browser', 'local'], personalOrder: true,
       voices: { approved: ['default-voice', 'alternate-voice'], default: 'default-voice', selected: 'alternate-voice' }
@@ -100,6 +104,9 @@ describe('Preferences compatibility', () => {
       const original = await f.start()
       const replacement = { ...deployment, ...change }
       const changed = await f.start(replacement)
+      const sameDeployment = await f.start()
+      const localProviderVersion = (await original.get()).json().config.localProviderVersion
+      assert.equal((await sameDeployment.get()).json().config.localProviderVersion, localProviderVersion)
 
       const rejectsOldProvider = async () => {
         const config = (await changed.get()).json().config
@@ -116,10 +123,27 @@ describe('Preferences compatibility', () => {
       }))
       await rejectsOldProvider()
       assert.equal((await original.speak()).statusCode, 400)
-      assert.equal((await original.put({ order: ['local'], voice: 'alternate-voice' })).statusCode, 200)
+      assert.equal((await sameDeployment.put({ order: ['local'], voice: 'alternate-voice', localProviderVersion })).statusCode, 200)
       await rejectsOldProvider()
 
-      const selected = await changed.put({ order: ['local'] })
+      const freshView = (await changed.get()).json().config
+      assert.notEqual(freshView.localProviderVersion, localProviderVersion)
+      for (const payload of [
+        { order: ['local'], remoteAudioCacheSize: 7, localProviderVersion },
+        { order: ['local'], voice: 'alternate-voice', localProviderVersion },
+        { order: ['browser'], voice: 'alternate-voice', localProviderVersion },
+        { order: ['local'] },
+        { order: ['local'], localProviderVersion: `${'a'.repeat(42)}\n` }
+      ]) {
+        const rejected = await changed.put(payload)
+        assert.equal(rejected.statusCode, 409)
+        assert.equal(rejected.json().code, 'TTS_PROVIDER_CHANGED')
+        assert.deepEqual(rejected.json().config, freshView)
+        await rejectsOldProvider()
+      }
+      assert.equal((await original.get()).json().config.remoteAudioCacheSize, 4)
+      assert.equal((await original.get()).json().config.voices.selected, 'alternate-voice')
+      const selected = await changed.put({ order: ['local'], localProviderVersion: freshView.localProviderVersion })
       assert.equal(selected.statusCode, 200)
       assert.deepEqual(selected.json().config.order, ['local'])
       assert.equal(selected.json().config.voices.selected, null)
@@ -169,12 +193,39 @@ describe('Preferences compatibility', () => {
     assert.ok(f.secrets.get('admin', 'tts-cloud-api-key') === cloudKey)
   })
 
+  it('inherits a changed deployment after saving only admin preferences', async t => {
+    const f = fixture(t)
+    const admin = await f.start(deployment, 'admin')
+    const saved = await admin.put({ order: ['browser', 'local'], remoteAudioCacheSize: 6, voice: 'alternate-voice' })
+    assert.equal(saved.statusCode, 200)
+    assert.equal(saved.json().config.deploymentDefault, true)
+    assert.equal(f.db.prepare('SELECT 1 FROM tts_configs WHERE user_id = ?').get('admin'), undefined)
+
+    const replacement = { ...deployment, baseUrl: 'https://replacement.example.invalid/v1', model: 'new-model' }
+    const changed = await f.start(replacement, 'admin')
+    const config = (await changed.get()).json().config
+    assert.equal(config.deploymentDefault, true)
+    assert.deepEqual(config.order, ['browser', 'local'])
+    assert.equal(config.remoteAudioCacheSize, 6)
+    assert.equal(config.voices.selected, 'alternate-voice')
+    assert.equal((await changed.speak()).statusCode, 200)
+    assert.deepEqual(f.requests.map(({ url, body, authorization }) => [url, body.model, body.voice, authorization]), [
+      [`${replacement.baseUrl}/audio/speech`, replacement.model, 'alternate-voice', null]
+    ])
+
+    assert.equal((await changed.put({ order: ['browser'], local: null })).statusCode, 200)
+    assert.equal((await admin.get()).json().config.local, null)
+  })
+
   it('lets a zero-revision reader migration sync after a TTS-only save', async t => {
     const f = fixture(t)
     const member = await f.start()
-    assert.deepEqual((await member.get()).json().config.order, ['local', 'browser'])
+    const config = (await member.get()).json().config
+    assert.deepEqual(config.order, ['local', 'browser'])
     assert.equal((await member.get(preferencesUrl)).body, 'null')
-    assert.equal((await member.put({ order: ['browser', 'local'], voice: 'alternate-voice' })).statusCode, 200)
+    assert.equal((await member.put({
+      order: ['browser', 'local'], voice: 'alternate-voice', localProviderVersion: config.localProviderVersion
+    })).statusCode, 200)
     assert.equal((await member.get('/api/me/preferences')).body, 'null')
     assert.equal((await member.get(preferencesUrl)).body, 'null')
 

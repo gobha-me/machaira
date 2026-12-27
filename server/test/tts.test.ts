@@ -174,7 +174,9 @@ describe('TTS speech proxy', () => {
         payload: { provider: 'local', text: 'In the beginning' }
       })
       const initial = await get(configUrl, reader)
-      assert.deepEqual(initial.json().config, {
+      const { localProviderVersion, ...initialConfig } = initial.json().config
+      assert.match(localProviderVersion, /^[A-Za-z0-9_-]{43}$/)
+      assert.deepEqual(initialConfig, {
         order: ['local', 'browser'], enabledProviders: ['browser', 'local'],
         local: null, cloud: null, remoteAudioCacheSize: 4,
         voices: { approved: ['af_heart', 'af_sky'], default: 'af_heart', selected: null }
@@ -182,7 +184,7 @@ describe('TTS speech proxy', () => {
       assert.doesNotMatch(initial.body, /baseUrl|model|hasApiKey/)
       assert.equal((await speak()).statusCode, 200)
       assert.equal((await put(configUrl, reader, { order: ['cloud'] })).statusCode, 400)
-      assert.equal((await put(configUrl, reader, { order: ['local'], voice: 'am_adam' })).statusCode, 400)
+      assert.equal((await put(configUrl, reader, { order: ['local'], voice: 'am_adam', localProviderVersion })).statusCode, 400)
       assert.equal((await get('/api/providers/deployment', reader)).statusCode, 403)
       assert.equal((await app.inject({
         method: 'POST', url: '/api/providers/discover', headers: { cookie: reader },
@@ -190,20 +192,22 @@ describe('TTS speech proxy', () => {
       })).statusCode, 403)
 
       const order = ['browser', 'local']
-      assert.equal((await put(configUrl, reader, { order, voice: 'af_sky', remoteAudioCacheSize: 6 })).statusCode, 200)
+      assert.equal((await put(configUrl, reader, { order, voice: 'af_sky', remoteAudioCacheSize: 6, localProviderVersion })).statusCode, 200)
       assert.equal((await put(preferencesUrl, reader, { preferences: { tapWordForTools: false }, updated_at: 10 })).statusCode, 200)
       assert.equal((await put(preferencesUrl, reader, { preferences: { theme: 'ink' }, updated_at: 11 })).statusCode, 200)
       assert.deepEqual((await get(preferencesUrl, reader)).json(), {
         preferences: { theme: 'ink', tapWordForTools: false }, updated_at: 11
       })
       assert.equal((await get(preferencesUrl, other)).body, 'null')
-      assert.deepEqual((await get(configUrl, other)).json(), initial.json())
+      const { localProviderVersion: otherVersion, ...otherConfig } = (await get(configUrl, other)).json().config
+      assert.notEqual(otherVersion, localProviderVersion)
+      assert.deepEqual(otherConfig, initialConfig)
       const personal = (await get(configUrl, reader)).json().config
       assert.deepEqual(personal.order, order)
       assert.equal(personal.remoteAudioCacheSize, 6)
       assert.equal(personal.voices.selected, 'af_sky')
       assert.equal((await speak()).statusCode, 200)
-      assert.equal((await put(configUrl, reader, { order, voice: null })).statusCode, 200)
+      assert.equal((await put(configUrl, reader, { order, voice: null, localProviderVersion })).statusCode, 200)
       assert.equal((await speak()).statusCode, 200)
       assert.deepEqual(voices, ['af_heart', 'af_sky', 'af_heart'])
     } finally {

@@ -83,6 +83,7 @@ const {
   startVerse: () => null,
   browserVoice: () => settings.browserVoiceURI ?? null
 })
+watch(() => ttsProvider.ready, ready => { if (!ready) stopVoiceTest() })
 const exporting = ref(false)
 const importing = ref(false)
 const importDone = ref(false)
@@ -116,6 +117,7 @@ const cloudTtsApiKey = ref('')
 const cloudTtsRemoved = ref(false)
 const remoteAudioCacheSize = ref(ttsProvider.config.remoteAudioCacheSize)
 const preferredTtsVoice = ref(ttsProvider.config.voices?.selected ?? '')
+const localTtsProviderVersion = ref(ttsProvider.config.localProviderVersion)
 const ttsMessage = ref('')
 const browserSttPriority = ref(sttPriorityOf('browser'))
 const localSttPriority = ref(sttPriorityOf('local'))
@@ -200,11 +202,23 @@ const ttsVoiceOptions = computed(() => {
 })
 watch(() => ttsProvider.config, () => {
   preferredTtsVoice.value = ttsProvider.config.voices?.selected ?? ''
-  if (auth.isAdmin) return
+  localTtsProviderVersion.value = ttsProvider.config.localProviderVersion
   browserTtsPriority.value = priorityOf('browser')
   localTtsPriority.value = priorityOf('local')
   cloudTtsPriority.value = priorityOf('cloud')
   remoteAudioCacheSize.value = ttsProvider.config.remoteAudioCacheSize
+  const { local, cloud } = ttsProvider.config
+  if (auth.isAdmin && local) {
+    localTtsBaseUrl.value = local.baseUrl
+    localTtsModel.value = local.model
+    localTtsVoice.value = local.voice
+  }
+  if (auth.isAdmin && cloud) {
+    cloudTtsProvider.value = cloud.provider
+    cloudTtsBaseUrl.value = cloud.baseUrl
+    cloudTtsModel.value = cloud.model
+    cloudTtsVoice.value = cloud.voice
+  }
 })
 
 const ttsOrder = computed<TtsTier[]>(() => {
@@ -735,31 +749,20 @@ function resetCloudTtsEndpoint(): void {
   clearDiscovery('tts-cloud')
 }
 
-function endpointInput(
-  tier: 'local' | 'cloud'
-): TtsEndpointInput | null {
-  if (tier === 'local') {
-    if (localTtsRemoved.value
-      || (localTtsPriority.value === 0 && !ttsProvider.config.local && !localTtsApiKey.value.trim())
-      || (!localTtsComplete.value && !ttsProvider.config.local)) return null
-    return {
-      provider: 'openai-compatible',
-      baseUrl: localTtsBaseUrl.value,
-      model: localTtsModel.value,
-      voice: localTtsVoice.value,
-      ...(localTtsApiKey.value.trim() ? { apiKey: localTtsApiKey.value.trim() } : {})
-    }
-  }
-  if (cloudTtsRemoved.value
-    || (cloudTtsPriority.value === 0 && !ttsProvider.config.cloud && !cloudTtsApiKey.value.trim())
-    || (!cloudTtsComplete.value && !ttsProvider.config.cloud)) return null
-  return {
-    provider: cloudTtsProvider.value,
-    baseUrl: cloudTtsBaseUrl.value,
-    model: cloudTtsModel.value,
-    voice: cloudTtsVoice.value,
-    ...(cloudTtsApiKey.value.trim() ? { apiKey: cloudTtsApiKey.value.trim() } : {})
-  }
+function endpointInput(tier: 'local' | 'cloud'): TtsEndpointInput | null | undefined {
+  const local = tier === 'local'
+  if (local ? localTtsRemoved.value : cloudTtsRemoved.value) return null
+  const saved = ttsProvider.config[tier]
+  const apiKey = (local ? localTtsApiKey.value : cloudTtsApiKey.value).trim()
+  const complete = local ? localTtsComplete.value : cloudTtsComplete.value
+  if (!saved && (!complete || (!apiKey && !ttsOrder.value.includes(tier)))) return undefined
+  const provider = local ? 'openai-compatible' : cloudTtsProvider.value
+  const baseUrl = (local ? localTtsBaseUrl.value : cloudTtsBaseUrl.value).trim()
+  const model = (local ? localTtsModel.value : cloudTtsModel.value).trim()
+  const voice = (local ? localTtsVoice.value : cloudTtsVoice.value).trim()
+  if (!apiKey && saved?.provider === provider && saved.baseUrl === baseUrl
+    && saved.model === model && saved.voice === voice) return undefined
+  return { provider, baseUrl, model, voice, ...(apiKey ? { apiKey } : {}) }
 }
 
 async function saveTtsConfig(): Promise<void> {
@@ -773,7 +776,7 @@ async function saveTtsConfig(): Promise<void> {
     }
     await ttsProvider.save(auth.isAdmin
       ? { ...preferences, local: endpointInput('local'), cloud: endpointInput('cloud') }
-      : preferences)
+      : { ...preferences, localProviderVersion: localTtsProviderVersion.value })
     localTtsApiKey.value = ''
     cloudTtsApiKey.value = ''
     localTtsRemoved.value = false
@@ -1165,7 +1168,7 @@ async function cancelSemanticIndex(): Promise<void> {
               :line-height="settings.lineHeight"
               :extra-spacing="settings.extraSpacing"
               :browser-voice="settings.browserVoiceURI ?? null"
-              :tts-config="ttsProvider.ready ? ttsProvider.config : undefined"
+              :tts-config="ttsProvider.ready ? ttsProvider.config : null"
               @update:model-value="settings.setReaderFont"
             />
           </div>
@@ -1979,7 +1982,7 @@ async function cancelSemanticIndex(): Promise<void> {
             id="tts-test-voice"
             class="pill action"
             type="button"
-            :disabled="!voiceTestSupported || ttsProvider.loading"
+            :disabled="!ttsProvider.ready || !voiceTestSupported || ttsProvider.loading"
             @click="testVoice"
           >
             Test voice

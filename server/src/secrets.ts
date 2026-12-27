@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
 import type { MachairaDatabase } from './database.js'
 
 export function parseSecretKey(encoded: string): Buffer {
@@ -12,6 +12,10 @@ export class SecretStore {
     private readonly db: MachairaDatabase,
     private readonly key: Buffer
   ) {}
+
+  versionToken(purpose: string, values: string[]): string {
+    return createHmac('sha256', this.key).update(JSON.stringify([purpose, ...values])).digest('base64url')
+  }
 
   set(userId: string, name: string, value: string): void {
     if (!name.trim()) throw new Error('Secret name is required')

@@ -315,6 +315,7 @@ export interface TtsConfig {
   cloud: TtsEndpointConfig | null
   remoteAudioCacheSize: number
   enabledProviders?: TtsTier[]
+  localProviderVersion?: string
   personalOrder?: boolean
   voices?: { approved: string[]; default: string; selected: string | null }
 }
@@ -328,11 +329,14 @@ export interface TtsEndpointInput {
   clearApiKey?: boolean
 }
 
-export type TtsSettingsInput = {
+export interface TtsSettingsInput {
   order: TtsTier[]
   remoteAudioCacheSize: number
   voice?: string | null
-} & ({ local: TtsEndpointInput | null; cloud: TtsEndpointInput | null } | { local?: never; cloud?: never })
+  localProviderVersion?: string
+  local?: TtsEndpointInput | null
+  cloud?: TtsEndpointInput | null
+}
 
 export type SttTier = 'browser' | 'local' | 'cloud'
 export type SttProviderKind = 'openai-compatible' | 'venice'
@@ -620,6 +624,7 @@ export interface ApiErrorBody {
   message?: string
   code?: string
   nextAllowedAt?: number
+  config?: TtsConfig
 }
 
 export class ApiError extends Error {

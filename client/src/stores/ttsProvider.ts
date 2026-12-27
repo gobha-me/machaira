@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import {
   api,
+  ApiError,
   type TtsConfig,
   type TtsSettingsInput
 } from '../services/api'
@@ -21,6 +22,7 @@ export const useTtsProvider = defineStore('ttsProvider', {
     async load(): Promise<void> {
       const generation = this.generation
       this.loading = true
+      this.ready = false
       this.error = null
       try {
         const config = await api.ttsConfig()
@@ -46,6 +48,10 @@ export const useTtsProvider = defineStore('ttsProvider', {
         this.ready = true
       } catch (error) {
         if (generation !== this.generation) return
+        if (error instanceof ApiError && error.status === 409 && error.body.code === 'TTS_PROVIDER_CHANGED' && error.body.config) {
+          this.config = error.body.config
+          this.ready = true
+        }
         this.error = (error as Error).message
         throw error
       } finally {

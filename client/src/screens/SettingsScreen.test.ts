@@ -132,7 +132,7 @@ function authenticatedPinia(role: 'admin' | 'member') {
 
 async function mountSettings(ttsConfig?: TtsConfig, role: 'admin' | 'member' = 'member'): Promise<VueWrapper> {
   const pinia = role === 'admin' ? authenticatedPinia(role) : createPinia()
-  if (ttsConfig) useTtsProvider(pinia).config = ttsConfig
+  if (ttsConfig) useTtsProvider(pinia).$patch({ config: ttsConfig, ready: true })
   const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
   await flushPromises()
   return wrapper
@@ -300,12 +300,13 @@ describe('reading font comparison', () => {
         utterance.onstart?.()
       }
     })
-    const remote = vi.spyOn(api, 'ttsSpeech')
+    const remote = vi.spyOn(api, 'ttsSpeech').mockRejectedValue(new Error('Unexpected provider request'))
     const pinia = createPinia()
     useSettings(pinia).browserVoiceURI = preference
-    // No chosen voice must use the browser default even with another site provider first.
+    // A browser-only order uses the device default when the saved voice is unavailable.
+    useTtsProvider(pinia).ready = true
     useTtsProvider(pinia).config = {
-      order: ['local', 'browser'], remoteAudioCacheSize: 4, cloud: null,
+      order: ['browser'], remoteAudioCacheSize: 4, cloud: null,
       local: { provider: 'openai-compatible', baseUrl: 'http://tts.example/v1', model: 'kokoro', voice: 'af_heart', hasApiKey: false }
     }
     const wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
@@ -494,6 +495,7 @@ describe('Settings provider controls', () => {
     tts.ready = true
     tts.config = {
       order: ['local', 'browser'], local: null, cloud: null, remoteAudioCacheSize: 4,
+      localProviderVersion: 'fixture-provider-view',
       enabledProviders: ['browser', 'local'], voices: { approved: ['af_heart', 'af_sky'], default: 'af_heart', selected: null }
     }
     const save = vi.spyOn(tts, 'save').mockResolvedValue()
@@ -516,12 +518,53 @@ describe('Settings provider controls', () => {
       await wrapper.get('#tts-browser-priority').setValue('1')
       getByRole(wrapper.element, 'button', { name: 'Save read-aloud' }).click()
       await flushPromises()
-      expect(save).toHaveBeenCalledExactlyOnceWith({ order: ['browser', 'local'], voice: 'af_sky', remoteAudioCacheSize: 4 })
+      expect(save).toHaveBeenCalledExactlyOnceWith({
+        order: ['browser', 'local'], voice: 'af_sky', remoteAudioCacheSize: 4, localProviderVersion: 'fixture-provider-view'
+      })
       const tap = getByRole(wrapper.element, 'switch', { name: 'Tap a word for word tools' })
       expect(tap.getAttribute('aria-checked')).toBe('true')
       tap.click()
       await flushPromises()
       expect(tap.getAttribute('aria-checked')).toBe('false')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('refreshes an expired local confirmation without replaying a stale cache save', async () => {
+    const pinia = authenticatedPinia('member')
+    vi.spyOn(useSemanticIndex(pinia), 'load').mockResolvedValue()
+    const config: TtsConfig = {
+      order: ['local', 'browser'], local: null, cloud: null, remoteAudioCacheSize: 4,
+      enabledProviders: ['browser', 'local'], localProviderVersion: 'original-view'
+    }
+    const refreshed: TtsConfig = { ...config, order: ['browser'], localProviderVersion: 'replacement-view' }
+    useTtsProvider(pinia).$patch({ config, ready: true })
+    const save = vi.spyOn(api, 'saveTtsConfig')
+      .mockRejectedValueOnce(new ApiError(409, {
+        code: 'TTS_PROVIDER_CHANGED', error: 'Review the refreshed read-aloud options', config: refreshed
+      }))
+      .mockResolvedValueOnce({ ...refreshed, order: ['browser', 'local'] })
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      const localPriority = wrapper.get<HTMLSelectElement>('#tts-local-priority')
+      const cacheSize = wrapper.get<HTMLInputElement>('#tts-remote-audio-cache-size')
+      const button = wrapper.get('button.save-provider')
+      await cacheSize.setValue(7)
+      await button.trigger('click')
+      await flushPromises()
+      expect(save).toHaveBeenCalledExactlyOnceWith({
+        order: ['local', 'browser'], remoteAudioCacheSize: 7, localProviderVersion: 'original-view'
+      })
+      expect(wrapper.text()).toContain('Review the refreshed read-aloud options')
+      expect(localPriority.element.value).toBe('0')
+      expect(cacheSize.element.value).toBe('4')
+      await localPriority.setValue('2')
+      await button.trigger('click')
+      await flushPromises()
+      expect(save).toHaveBeenNthCalledWith(2, {
+        order: ['browser', 'local'], remoteAudioCacheSize: 4, localProviderVersion: 'replacement-view'
+      })
     } finally {
       wrapper.unmount()
     }
@@ -543,6 +586,7 @@ describe('Settings provider controls', () => {
   it('labels active deployment defaults, scrolls to Semantic search, and permits account overrides and opt-out', async () => {
     const pinia = authenticatedPinia('admin')
     const semantic = useSemanticIndex(pinia)
+    vi.spyOn(semantic, 'load').mockResolvedValue()
     const tts = useTtsProvider(pinia)
     const stt = useSttProvider(pinia)
     semantic.provider = { kind: 'local', baseUrl: 'http://embed/v1', model: 'minilm', batchSize: 16, hasApiKey: false, deploymentDefault: true }
@@ -579,7 +623,7 @@ describe('Settings provider controls', () => {
       await wrapper.get('#tts-browser-priority').setValue('1')
       const saveTts = vi.spyOn(tts, 'save').mockResolvedValue()
       await wrapper.findAll('button').find((button) => button.text() === 'Save read-aloud')!.trigger('click')
-      expect(saveTts).toHaveBeenCalledWith(expect.objectContaining({ order: ['browser'] }))
+      expect(saveTts).toHaveBeenCalledExactlyOnceWith({ order: ['browser'], remoteAudioCacheSize: 4 })
     } finally {
       wrapper.unmount()
       Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
@@ -783,6 +827,35 @@ describe('saved read-aloud order for the Settings font comparison', () => {
     await flushPromises()
     return wrapper
   }
+
+  it.each(['enabled', 'disabled', 'failed'] as const)('waits for an %s load before playing either Settings preview', async outcome => {
+    const pinia = authenticatedPinia('member')
+    vi.spyOn(useSemanticIndex(pinia), 'load').mockResolvedValue()
+    const pending = deferred<void>()
+    vi.spyOn(api, 'ttsConfig').mockImplementation(async () => {
+      await pending.promise
+      if (outcome === 'failed') throw new Error('Offline')
+      return { order: outcome === 'enabled' ? ['browser'] : [], local: null, cloud: null, remoteAudioCacheSize: 4 }
+    })
+    const speech = vi.spyOn(api, 'ttsSpeech').mockRejectedValue(new Error('Unexpected provider request'))
+    const load = useTtsProvider(pinia).load().catch(() => undefined)
+    wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    const buttons = ['.hear-verse', '#tts-test-voice'].map(selector => wrapper!.get<HTMLButtonElement>(selector))
+    for (const button of buttons) {
+      expect(button.element.disabled).toBe(true)
+      await button.trigger('click')
+    }
+    expect(speak).not.toHaveBeenCalled()
+    pending.resolve()
+    await load
+    await flushPromises()
+    for (const button of buttons) {
+      expect(button.element.disabled).toBe(outcome !== 'enabled')
+      await button.trigger('click')
+    }
+    expect(speak).toHaveBeenCalledTimes(outcome === 'enabled' ? 2 : 0)
+    expect(speech).not.toHaveBeenCalled()
+  })
 
   it.each(['local', 'cloud'] as const)('plays the saved %s voice before device speech', async (tier) => {
     const { audio } = stubVoiceAudio()

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import { TtsInputError, TtsProviderError, TtsQueueFullError, type TtsService } from '../tts.js'
+import { TtsInputError, TtsProviderChangedError, TtsProviderError, TtsQueueFullError, type TtsService } from '../tts.js'
 
 function knownError(reply: FastifyReply, error: unknown): FastifyReply | null {
   if (error instanceof TtsInputError) return reply.code(400).send({ error: error.message })
@@ -9,7 +9,7 @@ function knownError(reply: FastifyReply, error: unknown): FastifyReply | null {
 }
 
 export async function registerTts(app: FastifyInstance, tts: TtsService): Promise<void> {
-  const personalFields = new Set(['order', 'remoteAudioCacheSize', 'voice'])
+  const personalFields = new Set(['order', 'remoteAudioCacheSize', 'voice', 'localProviderVersion'])
   app.get('/api/tts/config', async (request) => ({
     config: tts.getForUser(request.authUser!.id, request.authUser?.role === 'admin')
   }))
@@ -26,6 +26,9 @@ export async function registerTts(app: FastifyInstance, tts: TtsService): Promis
       tts.save(user.id, body)
       return { config: tts.getForUser(user.id, true) }
     } catch (error) {
+      if (error instanceof TtsProviderChangedError) {
+        return reply.code(409).send({ error: error.message, code: 'TTS_PROVIDER_CHANGED', config: error.config })
+      }
       const response = knownError(reply, error)
       if (response) return response
       throw error
