@@ -1319,7 +1319,7 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
         <div class="row">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Tap a word for word tools
             </div>
             <div class="row-sub">
