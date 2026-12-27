@@ -24,7 +24,7 @@ const sample = createReadAloudController({
     // First setup has only the device voice selected in the wizard.
     if (!props.ttsConfig) return { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }
     const config = readAloudConfig(props.ttsConfig, props.browserVoice)
-    if (config.order.includes('browser')) return config
+    if (!config.order.length || config.order.includes('browser')) return config
     return { ...config, order: [...config.order, 'browser'] }
   },
   browserVoice: () => props.browserVoice

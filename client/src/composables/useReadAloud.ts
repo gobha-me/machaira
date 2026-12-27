@@ -1052,7 +1052,8 @@ export function createReadAloudController(
 }
 
 export function readAloudConfig(config: TtsConfig, voiceURI?: string | null): TtsConfig {
-  if (config.personalOrder || !voiceURI || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return config
+  if (config.personalOrder || !config.order.length || !voiceURI
+    || !availableBrowserVoices().some((voice) => voice.voiceURI === voiceURI)) return config
   return { ...config, order: ['browser', ...config.order.filter((tier) => tier !== 'browser')] }
 }
 

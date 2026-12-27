@@ -34,7 +34,12 @@ function presetMatches(incoming: Partial<ReaderPreferences>, previous?: Partial<
 export async function registerReaderState(app: FastifyInstance, db: MachairaDatabase): Promise<void> {
   const cursor = db.prepare(`SELECT module_name AS moduleName, book, chapter, updated_at
     FROM reading_cursors WHERE user_id = ?`)
-  const preferences = db.prepare('SELECT preferences_json, updated_at FROM user_preferences WHERE user_id = ?')
+  // TTS can create a row before reader preferences have ever been saved.
+  const ttsOnly = `user_preferences.updated_at = 0
+    AND json_type(user_preferences.preferences_json, '$.ttsPreferences') IS NOT NULL
+    AND json_remove(user_preferences.preferences_json, '$.ttsPreferences') = '{}'`
+  const preferences = db.prepare(`SELECT preferences_json, updated_at FROM user_preferences
+    WHERE user_id = ? AND NOT (${ttsOnly})`)
   const getCursor = (userId: string): ReadingCursor | null => cursor.get(userId) as ReadingCursor | undefined ?? null
   const getPreferences = (userId: string, includeTypography: boolean): UserPreferences | null => {
     const row = preferences.get(userId) as { preferences_json: string; updated_at: number } | undefined
@@ -60,7 +65,7 @@ export async function registerReaderState(app: FastifyInstance, db: MachairaData
         AND json_type(excluded.preferences_json, '$.' || key) IS NULL
     )),
     updated_at = excluded.updated_at
-    WHERE excluded.updated_at > user_preferences.updated_at`)
+    WHERE excluded.updated_at > user_preferences.updated_at OR (${ttsOnly})`)
 
   // json_set preserves explicit JSON nulls. Ignore stale PATCHes and let the later request win ties.
   const setPreference = db.prepare(`INSERT INTO user_preferences (user_id, preferences_json, updated_at)

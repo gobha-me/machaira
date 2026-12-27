@@ -32,10 +32,13 @@ export interface TtsConfig {
   voices?: { approved: string[]; default: string; selected: string | null }
 }
 
+type TtsProviderIdentity = Pick<TtsEndpointConfig, 'provider' | 'baseUrl' | 'model'>
+
 interface TtsPreferences {
   order?: TtsTier[]
   remoteAudioCacheSize?: number
   voice?: string | null
+  localProvider?: TtsProviderIdentity
 }
 
 interface StoredTtsConfig {
@@ -160,6 +163,11 @@ function storedEndpoint(
   return { provider, baseUrl, model, voice, hasApiKey }
 }
 
+function sameProvider(saved: TtsProviderIdentity | null | undefined, active: TtsProviderIdentity | null): boolean {
+  return !!saved && !!active && saved.provider === active.provider
+    && saved.baseUrl === active.baseUrl && saved.model === active.model
+}
+
 function parseRemoteAudioCacheSize(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)
     || value < MIN_REMOTE_AUDIO_CACHE_SIZE || value > MAX_REMOTE_AUDIO_CACHE_SIZE) {
@@ -251,15 +259,20 @@ export class TtsService {
     }
     const local = this.deploymentEndpoint()
     const enabledProviders: TtsTier[] = local ? ['browser', 'local'] : ['browser']
-    const preferredOrder = preferences.order ?? saved.order
-    const order = preferredOrder.filter(tier => enabledProviders.includes(tier))
-    const voices = this.availableVoices(local, preferences.voice)
+    const personalOrder = preferences.order
+    // Earlier personal orders named only a tier. They cannot authorize a specific endpoint.
+    const localMatches = sameProvider(personalOrder ? preferences.localProvider : saved.local, local)
+    const preferredOrder = personalOrder ?? saved.order
+    const order = preferredOrder.filter(tier => tier === 'browser' || (tier === 'local' && localMatches))
+    const savedVoice = personalOrder || saved.deploymentDefault ? undefined : saved.local?.voice
+    const voice = localMatches ? (preferences.voice === undefined ? savedVoice : preferences.voice) : undefined
+    const voices = this.availableVoices(local, voice)
     return {
       order: order.length || !preferredOrder.length ? order : ['browser'],
       local: null, cloud: null,
       remoteAudioCacheSize: preferences.remoteAudioCacheSize ?? saved.remoteAudioCacheSize,
       ...(local ? { enabledProviders, voices } : {}),
-      ...(preferences.order ? { personalOrder: true } : {})
+      ...(personalOrder || (!saved.deploymentDefault && order.includes('local')) ? { personalOrder: true } : {})
     }
   }
 
@@ -274,8 +287,10 @@ export class TtsService {
     if (order.some(tier => !enabled.includes(tier))) throw new TtsInputError('Provider is not enabled by the server')
     const remoteAudioCacheSize = parseRemoteAudioCacheSize(input.remoteAudioCacheSize === undefined
       ? existing.remoteAudioCacheSize : input.remoteAudioCacheSize)
-    const voice = input.voice === undefined ? this.getPreferences(userId).voice : parseVoicePreference(input.voice, existing.voices)
-    this.storePreferences(userId, { order, remoteAudioCacheSize, voice })
+    const voice = input.voice === undefined ? existing.voices?.selected : parseVoicePreference(input.voice, existing.voices)
+    const local = this.deploymentEndpoint()
+    const localProvider = local ? { provider: local.provider, baseUrl: local.baseUrl, model: local.model } : undefined
+    this.storePreferences(userId, { order, remoteAudioCacheSize, voice, localProvider })
     return this.getForUser(userId, false)
   }
 
@@ -315,9 +330,14 @@ export class TtsService {
     }
     const input = value as Record<string, unknown>
     const order = parseVoiceOrder(input.order)
-    const local = parseEndpoint(input.local, 'local')
-    const cloud = parseEndpoint(input.cloud, 'cloud')
     const existing = this.get(userId)
+    // Omitted endpoints keep their configuration and stored keys. Null removes them.
+    const local: EndpointInput | null = input.local === undefined
+      ? existing.local && { ...existing.local, clearApiKey: false }
+      : parseEndpoint(input.local, 'local')
+    const cloud: EndpointInput | null = input.cloud === undefined
+      ? existing.cloud && { ...existing.cloud, clearApiKey: false }
+      : parseEndpoint(input.cloud, 'cloud')
     const remoteAudioCacheSize = parseRemoteAudioCacheSize(input.remoteAudioCacheSize === undefined
       ? existing.remoteAudioCacheSize
       : input.remoteAudioCacheSize)
@@ -369,8 +389,8 @@ export class TtsService {
         remoteAudioCacheSize,
         Date.now()
       )
-      this.updateSecret(userId, LOCAL_KEY, local, localIdentityUnchanged)
-      this.updateSecret(userId, CLOUD_KEY, cloud, cloudIdentityUnchanged)
+      if (input.local !== undefined) this.updateSecret(userId, LOCAL_KEY, local, localIdentityUnchanged)
+      if (input.cloud !== undefined) this.updateSecret(userId, CLOUD_KEY, cloud, cloudIdentityUnchanged)
       if (voice !== undefined) this.storePreferences(userId, { ...this.getPreferences(userId), voice })
     })()
     return this.get(userId)
