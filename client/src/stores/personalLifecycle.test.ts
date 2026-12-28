@@ -43,6 +43,7 @@ describe('personal request lifecycle', () => {
       it.each(['success', 'failure'])(`${label} ${operation} ignores late %s without finishing a newer request`, async (outcome) => {
         const old = deferred<never>()
         const current = deferred<never>()
+        const result = label === 'chat' && operation === 'load' ? { available: true, provider: input } : input
         const method = operation === 'load' ? loadMethod : saveMethod
         const mock = vi.spyOn(api, method).mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
         const store = useStore()
@@ -51,11 +52,11 @@ describe('personal request lifecycle', () => {
         store.reset()
         const active = run()
         const snapshot = JSON.stringify(store.$state)
-        if (outcome === 'success') old.resolve(input as never)
+        if (outcome === 'success') old.resolve(result as never)
         else old.reject(new Error('obsolete error'))
         await pending
         expect(JSON.stringify(store.$state)).toBe(snapshot)
-        current.resolve(input as never)
+        current.resolve(result as never)
         await active
         expect(store.loading).toBe(false)
         expect(store.ready).toBe(true)

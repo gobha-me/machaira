@@ -91,7 +91,7 @@ export async function mockApp(context: BrowserContext, theme: Theme | 'eink', fi
     'GET /api/notes': { notes: [{ id: 'note-1', title: 'Creation reflection', body: 'A reflection on creation.',
       tags: ['creation'], refs: ['Genesis 1:1'], createdAt: now, updatedAt: now }] },
     'GET /api/highlights': { highlights: [{ key: 'WEB/Gen/1/2', color: 'rgba(201,162,39,0.25)' }] },
-    'GET /api/ai/provider': { provider: null },
+    'GET /api/ai/provider': { available: false },
     'GET /api/embeddings/provider': { provider: { kind: 'local', baseUrl: 'http://fixture.invalid', model: 'fixture-embedding', batchSize: 32, hasApiKey: false } },
     'GET /api/semantic-index': { index },
     'GET /api/tts/config': { config: { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 } },

@@ -19,6 +19,7 @@ import { registerRead } from './routes/read.js'
 import { registerStudy } from './routes/study.js'
 import { registerCommentary } from './routes/commentary.js'
 import { SecretStore } from './secrets.js'
+import { migrateStudyPartnerProvider } from './study-partner-provider.js'
 import { PersonalDataService } from './personal-data.js'
 import { registerPersonalData } from './routes/personal-data.js'
 import { AiProviderService } from './ai.js'
@@ -98,6 +99,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const personalData = new PersonalDataService(db)
 
   const secrets = new SecretStore(db, options.secretKey)
+  try {
+    migrateStudyPartnerProvider(db, secrets)
+  } catch (error) {
+    db.close()
+    throw error
+  }
   const ai = new AiProviderService(db, secrets)
   const chats = new ChatConversationService(db)
   const embeddingProviders = new EmbeddingProviderService(db, secrets, defaults.embeddings)

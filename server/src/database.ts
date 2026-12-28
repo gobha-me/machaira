@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { storedFailure } from './semantic-errors.js'
 
-const SCHEMA_VERSION = 19
+const SCHEMA_VERSION = 20
 
 export type MachairaDatabase = Database.Database
 
@@ -448,6 +448,32 @@ export function openDatabase(filename: string): MachairaDatabase {
       `)
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(19, Date.now())
+    })()
+  }
+
+  if (current.version < 20) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE study_partner_provider (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          kind TEXT,
+          base_url TEXT,
+          model TEXT,
+          CHECK (
+            (kind IS NULL AND base_url IS NULL AND model IS NULL)
+            OR (kind IS NOT NULL AND base_url IS NOT NULL AND model IS NOT NULL)
+          )
+        );
+        CREATE TABLE deployment_secrets (
+          name TEXT PRIMARY KEY NOT NULL,
+          ciphertext BLOB NOT NULL,
+          iv BLOB NOT NULL,
+          auth_tag BLOB NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+      `)
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(20, Date.now())
     })()
   }
 

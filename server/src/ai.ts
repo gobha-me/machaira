@@ -1,6 +1,8 @@
+import { validateHeaderValue } from 'node:http'
 import { localProviderEndpoint } from '@machaira/scripture'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
+import { STUDY_PARTNER_KEY } from './study-partner-provider.js'
 import { ProviderCallError, providerRejectionMessage, errorDiagnostic } from './provider-errors.js'
 
 export type AiProviderKind = 'openai-compatible' | 'anthropic' | 'local'
@@ -25,7 +27,6 @@ interface StoredProviderConfig {
   model: string
 }
 
-const API_KEY_SECRET = 'ai-provider-api-key'
 const DEFAULT_URLS: Record<AiProviderKind, string> = {
   'openai-compatible': 'https://api.openai.com/v1',
   anthropic: 'https://api.anthropic.com/v1',
@@ -73,20 +74,17 @@ export class AiProviderService {
     private readonly secrets: SecretStore
   ) {}
 
-  get(userId: string): AiProviderConfig | null {
+  get(): AiProviderConfig | null {
     const row = this.db.prepare(`
-      SELECT kind, base_url, model FROM ai_provider_configs WHERE user_id = ?
-    `).get(userId) as StoredProviderConfig | undefined
+      SELECT kind, base_url, model,
+        EXISTS(SELECT 1 FROM deployment_secrets WHERE name = ?) AS has_api_key
+      FROM study_partner_provider WHERE id = 1 AND kind IS NOT NULL
+    `).get(STUDY_PARTNER_KEY) as (StoredProviderConfig & { has_api_key: number }) | undefined
     if (!row) return null
-    return {
-      kind: row.kind,
-      baseUrl: row.base_url,
-      model: row.model,
-      hasApiKey: this.secrets.has(userId, API_KEY_SECRET)
-    }
+    return { kind: row.kind, baseUrl: row.base_url, model: row.model, hasApiKey: row.has_api_key === 1 }
   }
 
-  save(userId: string, input: unknown): AiProviderConfig {
+  save(input: unknown): AiProviderConfig {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw new AiInputError('Provider configuration is required')
     }
@@ -98,6 +96,13 @@ export class AiProviderService {
     const baseUrl = providerUrl(body.baseUrl, kind)
     const model = stringField(body.model, 'Model', 200)
     const apiKey = body.apiKey === undefined ? undefined : stringField(body.apiKey, 'API key', 4096)
+    if (apiKey !== undefined) {
+      try {
+        validateHeaderValue('Authorization', apiKey)
+      } catch {
+        throw new AiInputError('API key contains characters that are invalid in an HTTP header')
+      }
+    }
     if (body.clearApiKey !== undefined && typeof body.clearApiKey !== 'boolean') {
       throw new AiInputError('clearApiKey must be a boolean')
     }
@@ -105,45 +110,50 @@ export class AiProviderService {
       throw new AiInputError('Cannot replace and clear the API key together')
     }
 
-    const existing = this.get(userId)
-    const identityChanged = existing !== null
-      && (existing.kind !== kind
-        || (kind === 'local' && localProviderEndpoint(existing.baseUrl) !== localProviderEndpoint(baseUrl)))
-    const willHaveKey = apiKey !== undefined
-      || (!identityChanged && body.clearApiKey !== true && existing?.hasApiKey === true)
-    if (kind !== 'local' && !willHaveKey) {
-      throw new AiInputError('An API key is required for this provider')
-    }
+    return this.db.transaction(() => {
+      const existing = this.get()
+      const identityChanged = existing !== null
+        && (existing.kind !== kind
+          || (kind === 'local'
+            ? localProviderEndpoint(existing.baseUrl) !== localProviderEndpoint(baseUrl)
+            : existing.baseUrl !== baseUrl))
+      const keepKey = !identityChanged && body.clearApiKey !== true && existing?.hasApiKey === true
+      if (kind !== 'local' && apiKey === undefined && !keepKey) {
+        throw new AiInputError('An API key is required for this provider')
+      }
 
-    this.db.transaction(() => {
       this.db.prepare(`
-        INSERT INTO ai_provider_configs (user_id, kind, base_url, model, updated_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
+        INSERT INTO study_partner_provider (id, kind, base_url, model)
+        VALUES (1, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
           kind = excluded.kind,
           base_url = excluded.base_url,
-          model = excluded.model,
-          updated_at = excluded.updated_at
-      `).run(userId, kind, baseUrl, model, Date.now())
-      if (apiKey !== undefined) this.secrets.set(userId, API_KEY_SECRET, apiKey)
-      else if (body.clearApiKey === true || identityChanged) this.secrets.remove(userId, API_KEY_SECRET)
-    })()
-    return this.get(userId)!
+          model = excluded.model
+      `).run(kind, baseUrl, model)
+      if (apiKey !== undefined) this.secrets.setDeployment(STUDY_PARTNER_KEY, apiKey)
+      else if (!keepKey) this.secrets.removeDeployment(STUDY_PARTNER_KEY)
+      return this.get()!
+    }).immediate()
   }
 
-  remove(userId: string): void {
+  remove(): void {
     this.db.transaction(() => {
-      this.db.prepare('DELETE FROM ai_provider_configs WHERE user_id = ?').run(userId)
-      this.secrets.remove(userId, API_KEY_SECRET)
-    })()
+      // Preserve the singleton row as the migration receipt.
+      this.db.prepare(`
+        UPDATE study_partner_provider SET kind = NULL, base_url = NULL, model = NULL WHERE id = 1
+      `).run()
+      this.secrets.removeDeployment(STUDY_PARTNER_KEY)
+    }).immediate()
   }
 
-  credentials(userId: string): { config: AiProviderConfig; apiKey: string | null } {
-    const config = this.get(userId)
-    if (!config) throw new AiInputError('Connect a provider in Settings before starting a chat')
-    const apiKey = this.secrets.get(userId, API_KEY_SECRET)
-    if (config.kind !== 'local' && !apiKey) throw new AiInputError('The configured provider needs an API key')
-    return { config, apiKey }
+  credentials(): { config: AiProviderConfig; apiKey: string | null } {
+    return this.db.transaction(() => {
+      const config = this.get()
+      if (!config) throw new AiInputError('Study Partner is unavailable until an administrator configures it')
+      const apiKey = this.secrets.getDeployment(STUDY_PARTNER_KEY)
+      if (config.kind !== 'local' && !apiKey) throw new AiInputError('The configured provider needs an API key')
+      return { config, apiKey }
+    })()
   }
 }
 

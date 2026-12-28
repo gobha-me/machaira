@@ -8,6 +8,7 @@ import { parse } from 'vue/compiler-sfc'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSettings } from '../stores/settings'
 import { useChatConversations } from '../stores/chatConversations'
+import { useAuth } from '../stores/auth'
 import { useAiProvider } from '../stores/aiProvider'
 import StudyPartnerDrawer from './StudyPartnerDrawer.vue'
 import drawerSource from './StudyPartnerDrawer.vue?raw'
@@ -129,6 +130,9 @@ describe('Study partner drawer accessibility', () => {
 
   it('uses a labelled mobile dialog, contains Tab and programmatic focus, and restores the background on close', async () => {
     mobile = true
+    useAuth().$patch({ state: 'authenticated', user: {
+      id: 'admin', username: 'Owner', role: 'admin', mustChangePassword: false, setupCompleted: true
+    } })
     const user = userEvent.setup()
     const opener = start()
     await user.click(opener)
@@ -156,6 +160,7 @@ describe('Study partner drawer accessibility', () => {
 
   it('keeps drafts and failed history across close/reopen and mobile breakpoint changes', async () => {
     const opener = start()
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'configured', hasApiKey: false }
     const chats = useChatConversations()
     chats.draft = 'Keep this question'
@@ -183,6 +188,7 @@ describe('Study partner drawer accessibility', () => {
   it('does not stop or discard a streaming response when collapsed', async () => {
     const opener = start()
     const chats = useChatConversations()
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'configured', hasApiKey: false }
     chats.activeId = 'streaming'
     chats.current = { id: 'streaming', title: 'In progress', createdAt: 1, updatedAt: 1, messages: [

@@ -9,6 +9,7 @@ import { AiInputError, AiProviderService, streamProviderChat } from '../src/ai.t
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
+import { STUDY_PARTNER_KEY } from '../src/study-partner-provider.ts'
 import { EmbeddingProviderService, requestEmbeddings, SemanticInputError } from '../src/semantic.ts'
 import { provisionMemberSession } from './fixtures/member-session.ts'
 
@@ -32,21 +33,27 @@ function fixture(t: TestContext, kind: ServiceKind) {
   const secrets = new SecretStore(db, randomBytes(32))
   const chat = new AiProviderService(db, secrets)
   const embeddings = new EmbeddingProviderService(db, secrets)
-  const service = kind === 'chat' ? chat : embeddings
-  const otherService = kind === 'chat' ? embeddings : chat
-  const secretName = kind === 'chat' ? 'ai-provider-api-key' : 'embedding-provider-api-key'
+  const shared = {
+    save: (_user: string, input: unknown) => chat.save(input),
+    get: (_user: string) => chat.get(),
+    credentials: (_user: string) => chat.credentials()
+  }
+  const service = kind === 'chat' ? shared : embeddings
+  const otherService = kind === 'chat' ? embeddings : shared
   return {
-    db, service, otherService,
-    secretCount: () => (db.prepare(
-      'SELECT count(*) AS total FROM user_secrets WHERE user_id = ? AND name = ?'
-    ).get('owner', secretName) as { total: number }).total,
-    ciphertext: () => (db.prepare(
-      'SELECT ciphertext FROM user_secrets WHERE user_id = ? AND name = ?'
-    ).get('owner', secretName) as { ciphertext: Buffer }).ciphertext,
+    db, secrets, service, otherService,
+    secretCount: () => ((kind === 'chat'
+      ? db.prepare('SELECT count(*) AS total FROM deployment_secrets WHERE name = ?').get(STUDY_PARTNER_KEY)
+      : db.prepare('SELECT count(*) AS total FROM user_secrets WHERE user_id = ? AND name = ?').get('owner', 'embedding-provider-api-key')
+    ) as { total: number }).total,
+    ciphertext: () => ((kind === 'chat'
+      ? db.prepare('SELECT ciphertext FROM deployment_secrets WHERE name = ?').get(STUDY_PARTNER_KEY)
+      : db.prepare('SELECT ciphertext FROM user_secrets WHERE user_id = ? AND name = ?').get('owner', 'embedding-provider-api-key')
+    ) as { ciphertext: Buffer }).ciphertext,
     async request() {
       if (kind === 'chat') {
         let text = ''
-        for await (const delta of streamProviderChat(chat.credentials('owner'), chatInput, new AbortController().signal)) text += delta
+        for await (const delta of streamProviderChat(chat.credentials(), chatInput, new AbortController().signal)) text += delta
         assert.equal(text, 'A safe reply')
       } else {
         assert.deepEqual(await requestEmbeddings(embeddings.credentials('owner'), ['light', 'truth']), [[1, 0], [1, 1]])
@@ -148,13 +155,19 @@ describe('local provider endpoint credential isolation', () => {
       const { original } = keys()
       const config = { kind: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'model', apiKey: original }
       f.service.save('owner', config)
-      f.service.save('reader', config)
+      if (kind === 'chat') f.secrets.set('reader', 'ai-provider-api-key', original)
+      else f.service.save('reader', config)
       f.otherService.save('owner', config)
       assert.equal(f.ciphertext().includes(Buffer.from(original)), false)
       f.service.save('owner', { ...config, baseUrl: 'http://127.0.0.1:11435/v1', apiKey: undefined })
       assert.equal(f.secretCount(), 0)
-      assert.equal(f.service.get('reader')?.hasApiKey, true)
-      assert.equal(f.service.credentials('reader').apiKey === original, true)
+      if (kind === 'chat') {
+        assert.equal(f.secrets.get('reader', 'ai-provider-api-key') === original, true)
+        assert.equal(f.service.credentials('reader').apiKey, null)
+      } else {
+        assert.equal(f.service.get('reader')?.hasApiKey, true)
+        assert.equal(f.service.credentials('reader').apiKey === original, true)
+      }
       assert.equal(f.otherService.get('owner')?.hasApiKey, true)
       assert.equal(f.otherService.credentials('owner').apiKey === original, true)
     })
@@ -191,7 +204,12 @@ describe('local provider endpoint credential isolation', () => {
 
       const cloud = { kind: 'openai-compatible', baseUrl: 'https://first.example/v1', model: 'cloud', apiKey: original }
       f.service.save('owner', cloud)
-      const migrated = f.service.save('owner', { ...cloud, baseUrl: 'https://second.example/gateway', apiKey: undefined })
+      const newCloud = { ...cloud, baseUrl: 'https://second.example/gateway', apiKey: undefined }
+      if (kind === 'chat') {
+        assert.throws(() => f.service.save('owner', newCloud), AiInputError)
+        assert.equal(f.service.get('owner')?.baseUrl, cloud.baseUrl)
+      }
+      const migrated = f.service.save('owner', kind === 'chat' ? { ...newCloud, apiKey: original } : newCloud)
       assert.equal(migrated.hasApiKey, true)
       assert.equal(f.service.credentials('owner').apiKey === original, true)
       assert.throws(() => f.service.save('owner', {
@@ -221,8 +239,8 @@ describe('local provider endpoint credential isolation', () => {
       f.service.save('owner', { ...config, apiKey: original })
 
       // Seed the legacy form directly so the initial save cannot normalize it away.
-      const table = kind === 'chat' ? 'ai_provider_configs' : 'embedding_provider_configs'
-      f.db.prepare(`UPDATE ${table} SET base_url = ? WHERE user_id = ?`).run(`${config.baseUrl}#`, 'owner')
+      if (kind === 'chat') f.db.prepare('UPDATE study_partner_provider SET base_url = ? WHERE id = 1').run(`${config.baseUrl}#`)
+      else f.db.prepare('UPDATE embedding_provider_configs SET base_url = ? WHERE user_id = ?').run(`${config.baseUrl}#`, 'owner')
 
       const updated = f.service.save('owner', config)
 
@@ -266,11 +284,12 @@ describe('authenticated local endpoint credential updates', () => {
       const originalConfig = { kind: 'local', baseUrl: first.baseUrl, model: 'model', apiKey: original }
       for (const session of [owner, reader]) {
         const saved = await app.inject({ method: 'PUT', url, headers: { cookie: session }, payload: originalConfig })
-        assert.equal(saved.statusCode, 200)
+        assert.equal(saved.statusCode, kind === 'chat' && session === reader ? 403 : 200)
         assert.equal(saved.body.includes(original), false)
       }
-      const rows = db.prepare('SELECT ciphertext FROM user_secrets').all() as { ciphertext: Buffer }[]
-      assert.equal(rows.length, 2)
+      const rows = (kind === 'chat' ? db.prepare('SELECT ciphertext FROM deployment_secrets')
+        : db.prepare('SELECT ciphertext FROM user_secrets')).all() as { ciphertext: Buffer }[]
+      assert.equal(rows.length, kind === 'chat' ? 1 : 2)
       assert.equal(rows.some(row => row.ciphertext.includes(Buffer.from(original))), false)
 
       const changed = { kind: 'local', baseUrl: second.baseUrl, model: 'changed' }
@@ -288,9 +307,14 @@ describe('authenticated local endpoint credential updates', () => {
       assert.equal(persisted.json().provider.baseUrl, second.baseUrl)
       assert.equal(persisted.json().provider.hasApiKey, false)
       const other = await app.inject({ method: 'GET', url, headers: { cookie: reader } })
-      assert.equal(other.json().provider.baseUrl, first.baseUrl)
-      assert.equal(other.json().provider.hasApiKey, true)
-      assert.equal((db.prepare('SELECT count(*) AS total FROM user_secrets').get() as { total: number }).total, 1)
+      if (kind === 'chat') {
+        assert.deepEqual(other.json(), { available: true })
+        assert.equal((db.prepare('SELECT count(*) AS total FROM deployment_secrets').get() as { total: number }).total, 0)
+      } else {
+        assert.equal(other.json().provider.baseUrl, first.baseUrl)
+        assert.equal(other.json().provider.hasApiKey, true)
+        assert.equal((db.prepare('SELECT count(*) AS total FROM user_secrets').get() as { total: number }).total, 1)
+      }
 
       if (kind === 'chat') {
         const conversation = (await app.inject({

@@ -77,7 +77,7 @@ beforeEach(() => {
   vi.spyOn(api, 'notes').mockResolvedValue([])
   vi.spyOn(api, 'highlights').mockResolvedValue([])
   vi.spyOn(readingPlanDb, 'get').mockResolvedValue(undefined)
-  vi.spyOn(api, 'aiProvider').mockResolvedValue(null)
+  vi.spyOn(api, 'aiProvider').mockResolvedValue({ available: false })
   vi.spyOn(api, 'embeddingProvider').mockResolvedValue(null)
   vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue({
     state: 'unconfigured', chunkCount: 0, modules: [], model: null, updatedAt: null, lastError: null, lastErrorAt: null, staleReason: null, nextManualRebuildAt: null, job: null
@@ -665,6 +665,7 @@ describe('global Study partner', () => {
     await flushPromises()
     expect(app.get('.current-context').text()).toBe('Context · Genesis 1:2 · WEB')
     expect(document.activeElement).toBe(app.get('.close-partner').element)
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'configured', hasApiKey: false }
     useChatConversations().draft = 'Explain this passage'
     await flushPromises()
@@ -716,6 +717,7 @@ describe('global Study partner', () => {
       verses: [{ n: 1, text: 'In the beginning, God created the heavens and the earth.', segments: [], notes: [], crossReferences: [] }]
     }))
     const app = await startApp()
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'configured', hasApiKey: false }
     const chats = useChatConversations()
     const send = vi.spyOn(chats, 'send').mockImplementation(async () => { chats.error = 'Provider offline' })
