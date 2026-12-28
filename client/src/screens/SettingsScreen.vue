@@ -2663,7 +2663,9 @@ async function cancelSemanticIndex(): Promise<void> {
         Study Partner provider
       </h2>
       <div class="card">
-        <p class="soon shared-provider-tag">Applies to all users</p>
+        <p class="soon shared-provider-tag">
+          Applies to all users
+        </p>
         <div class="row bordered">
           <div class="row-text">
             <label
