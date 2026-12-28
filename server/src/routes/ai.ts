@@ -34,11 +34,17 @@ export async function registerAi(
   ai: AiProviderService,
   chats: ChatConversationService
 ): Promise<void> {
-  app.get('/api/ai/provider', async (request) => ({ provider: ai.get(request.authUser!.id) }))
+  app.get('/api/ai/provider', async (request, reply) => {
+    reply.header('cache-control', 'no-store')
+    const provider = ai.get()
+    const available = provider !== null && (provider.kind === 'local' || provider.hasApiKey)
+    return request.authUser?.role === 'admin' ? { available, provider } : { available }
+  })
 
   app.put<{ Body: unknown }>('/api/ai/provider', async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     try {
-      return { provider: ai.save(request.authUser!.id, request.body) }
+      return { provider: ai.save(request.body) }
     } catch (error) {
       const response = badInput(reply, error)
       if (response) return response
@@ -47,7 +53,8 @@ export async function registerAi(
   })
 
   app.delete('/api/ai/provider', async (request, reply) => {
-    ai.remove(request.authUser!.id)
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
+    ai.remove()
     return reply.code(204).send()
   })
 
@@ -150,7 +157,7 @@ export async function registerAi(
       const providerError = error instanceof AiProviderError ? error : undefined
       const message = providerError?.message ?? 'Study partner response failed. Try again.'
       if (!interrupted) {
-        if (providerError) request.log.warn({ providerStatus: providerError.status, providerDiagnostic: providerError.diagnostic }, 'Chat provider call failed')
+        if (providerError) request.log.warn({ providerStatus: providerError.status }, 'Chat provider call failed')
         else request.log.error({ err: error }, 'Study partner response failed')
       }
       const assistantMessage = chats.fail(
@@ -174,7 +181,7 @@ export async function registerAi(
     let credentials
     try {
       chats.assertOwned(request.authUser!.id, request.params.id)
-      credentials = ai.credentials(request.authUser!.id)
+      credentials = ai.credentials()
       started = chats.startTurn(request.authUser!.id, request.params.id, request.body)
     } catch (error) {
       const response = badInput(reply, error)
@@ -192,7 +199,7 @@ export async function registerAi(
       let credentials
       try {
         chats.assertOwned(request.authUser!.id, request.params.id)
-        credentials = ai.credentials(request.authUser!.id)
+        credentials = ai.credentials()
         started = chats.startRetry(
           request.authUser!.id,
           request.params.id,

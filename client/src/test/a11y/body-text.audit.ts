@@ -782,7 +782,7 @@ const cleanScreens = [
       await openReaderChapter(page)
       await page.getByRole('button', { name: 'Study partner', exact: true }).click()
       const partner = page.getByRole('complementary', { name: 'Study partner', exact: true })
-      await expect(partner.getByText('Connect a provider in Settings to enable chat about this passage.')).toBeVisible()
+      await expect(partner.getByText('An administrator needs to configure Study Partner.')).toBeVisible()
       await expect(partner.getByRole('status')).toHaveText('Context · Genesis 1 · WEB')
     }
   },

@@ -22,7 +22,7 @@ async function openReply(page: Page, context: BrowserContext, theme: Theme | 'ei
   const summary = { id: 'saved', title: 'Genesis', createdAt: 100, updatedAt: 100 }
   const message = { id: 'answer', role: 'assistant', status: 'complete', createdAt: 100, content, citations }
   await page.route('**/api/ai/provider', route => route.fulfill({
-    json: { provider: { kind: 'local', model: 'test', hasApiKey: false } },
+    json: { available: true },
   }))
   await page.route('**/api/ai/conversations', route => route.fulfill({ json: { conversations: [summary] } }))
   await page.route('**/api/ai/conversations/saved', route => route.fulfill({

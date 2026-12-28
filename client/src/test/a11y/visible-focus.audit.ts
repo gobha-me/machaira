@@ -12,11 +12,13 @@ for (const theme of ['paper', 'ink'] as const) {
     test(`form controls and journal graph show keyboard focus at ${theme}/${width}`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' })
       try {
-        const mock = await mockApp(context, theme)
+        const mock = await mockApp(context, theme, false, { role: 'admin' })
         const page = await context.newPage()
         await page.goto('/#/settings')
-        await expect(page.locator('#study-provider-base-url')).toBeVisible()
         await expect(page.locator('#embedding-provider-batch-size')).toBeVisible()
+        await expectVisibleFocus(page)
+        await page.getByRole('tab', { name: 'Administration' }).click()
+        await expect(page.locator('#study-provider-base-url')).toBeVisible()
         await expectVisibleFocus(page)
         await page.goto('/#/search')
         const query = page.getByRole('textbox', { name: 'Search words or phrases' })

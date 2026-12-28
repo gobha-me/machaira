@@ -56,6 +56,11 @@ import {
 
 const ui = useUi()
 const semanticSection = ref<HTMLElement | null>(null)
+type SettingsTab = 'preferences' | 'administration'
+const activeTab = ref<SettingsTab>('preferences')
+const preferencesTab = ref<HTMLButtonElement | null>(null)
+const administrationTab = ref<HTMLButtonElement | null>(null)
+const studyPartnerAdminSection = ref<HTMLElement | null>(null)
 const studyPartnerSection = ref<HTMLElement | null>(null)
 const settings = useSettings()
 const selectedAccent = computed(() => settings.effectiveAccent.toUpperCase())
@@ -302,13 +307,42 @@ const sttReadyToSave = computed(() => sttOrderValid.value
   && (cloudSttPriority.value === 0 || cloudSttComplete.value)
   && cloudSttKeyReady.value)
 
+function handleSettingsTabKey(event: KeyboardEvent): void {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!auth.isAdmin) return
+  if (event.key === 'Home') activeTab.value = 'preferences'
+  else if (event.key === 'End') activeTab.value = 'administration'
+  else activeTab.value = activeTab.value === 'preferences' ? 'administration' : 'preferences'
+  const tab = activeTab.value === 'preferences' ? preferencesTab : administrationTab
+  tab.value?.focus()
+}
+
+watch(() => auth.isAdmin, (admin) => {
+  if (admin) return
+  activeTab.value = 'preferences'
+  providerApiKey.value = ''
+  clearDiscovery('chat')
+})
+
+watch(() => aiProvider.provider, (provider) => {
+  if (!auth.isAdmin || !provider) return
+  providerKind.value = provider.kind
+  providerBaseUrl.value = provider.baseUrl
+  providerModel.value = provider.model
+})
+
 async function revealSettingsSection() {
   const requested = ui.settingsSection
   if (!requested) return
+  activeTab.value = requested === 'study-partner' && auth.isAdmin ? 'administration' : 'preferences'
   await nextTick()
   // This may also be requested while Settings is already mounted.
   if (ui.settingsSection !== requested) return
-  const target = requested === 'semantic-search' ? semanticSection.value : studyPartnerSection.value
+  const target = requested === 'semantic-search'
+    ? semanticSection.value
+    : auth.isAdmin ? studyPartnerAdminSection.value : studyPartnerSection.value
   if (!target) return
   target.scrollIntoView?.({ block: 'start' })
   if (requested === 'study-partner') target.focus({ preventScroll: true })
@@ -658,6 +692,16 @@ function providerKeyHint(saved: AiProviderConfig | null, kind: AiProviderKind, b
     : 'Stored encrypted on the server'
 }
 
+function chatProviderKeyHint(): string {
+  const saved = aiProvider.provider
+  const baseUrl = providerBaseUrl.value.trim().replace(/\/+$/, '')
+  if (saved?.hasApiKey && providerKind.value !== 'local'
+    && (saved.kind !== providerKind.value || saved.baseUrl !== baseUrl)) {
+    return 'Enter a replacement key to save a different provider or endpoint.'
+  }
+  return providerKeyHint(saved, providerKind.value, providerBaseUrl.value)
+}
+
 async function saveProvider(): Promise<void> {
   providerMessage.value = ''
   try {
@@ -668,14 +712,14 @@ async function saveProvider(): Promise<void> {
       ...(providerApiKey.value.trim() ? { apiKey: providerApiKey.value.trim() } : {})
     })
     providerApiKey.value = ''
-    providerMessage.value = 'Provider saved'
+    providerMessage.value = 'Provider saved for everyone'
   } catch (error) {
     providerMessage.value = (error as Error).message
   }
 }
 
 async function removeProvider(): Promise<void> {
-  if (!window.confirm('Disconnect this provider and delete its stored API key?')) return
+  if (!window.confirm('Disconnect Study Partner for everyone and delete its stored API key?')) return
   providerMessage.value = ''
   try {
     await aiProvider.remove()
@@ -919,21 +963,37 @@ async function cancelSemanticIndex(): Promise<void> {
       >
         <button
           id="preferences-tab"
-          class="pill action"
+          ref="preferencesTab"
+          class="pill action settings-tab"
           type="button"
           role="tab"
-          aria-selected="true"
+          :aria-selected="activeTab === 'preferences'"
+          :tabindex="activeTab === 'preferences' ? 0 : -1"
           aria-controls="preferences-panel"
-          @keydown.left.prevent.stop
-          @keydown.right.prevent.stop
-          @keydown.home.prevent.stop
-          @keydown.end.prevent.stop
+          @click="activeTab = 'preferences'"
+          @keydown="handleSettingsTabKey"
         >
           Preferences
+        </button>
+        <button
+          v-if="auth.isAdmin"
+          id="administration-tab"
+          ref="administrationTab"
+          class="pill action settings-tab"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'administration'"
+          :tabindex="activeTab === 'administration' ? 0 : -1"
+          aria-controls="administration-panel"
+          @click="activeTab = 'administration'"
+          @keydown="handleSettingsTabKey"
+        >
+          Administration
         </button>
       </div>
     </div>
     <div
+      v-show="activeTab === 'preferences'"
       id="preferences-panel"
       class="wrap preferences-panel"
       role="tabpanel"
@@ -2315,139 +2375,9 @@ async function cancelSemanticIndex(): Promise<void> {
         tabindex="-1"
       >
         Study partner
-        <span class="soon">{{ aiProvider.provider ? 'connected' : 'not connected' }}</span>
+        <span class="soon">{{ aiProvider.available ? 'connected' : 'not connected' }}</span>
       </div>
       <div class="card">
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="study-provider-kind"
-            >Provider</label>
-            <div class="row-sub">
-              Any OpenAI-compatible endpoint, Claude, or local Llama
-            </div>
-          </div>
-          <div class="spacer" />
-          <select
-            id="study-provider-kind"
-            v-model="providerKind"
-            name="study-provider-kind"
-            class="setting-select"
-            autocomplete="off"
-            @change="resetProviderEndpoint"
-          >
-            <option value="openai-compatible">
-              OpenAI-compatible
-            </option>
-            <option value="anthropic">
-              Anthropic
-            </option>
-            <option value="local">
-              Local
-            </option>
-          </select>
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="study-provider-base-url"
-            >Base URL</label>
-            <div class="row-sub">
-              Resolved by the Sword server, including inside containers
-            </div>
-          </div>
-          <div class="spacer" />
-          <input
-            id="study-provider-base-url"
-            v-model="providerBaseUrl"
-            name="study-provider-base-url"
-            class="provider-input provider-url"
-            type="url"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-bwignore="true"
-            data-lpignore="true"
-            @input="clearDiscovery('chat')"
-          >
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="study-provider-model"
-            >Model</label>
-            <div class="row-sub">
-              Exact model identifier expected by this provider
-            </div>
-          </div>
-          <div class="spacer" />
-          <div class="discovery-controls">
-            <DiscoveryCombobox
-              id="study-provider-model"
-              v-model="providerModel"
-              :options="modelChoices('chat')"
-              :loaded="discovery.chat.loaded"
-              :loading="discovery.chat.loading"
-              label="Study partner model"
-              placeholder="Model ID"
-            />
-            <button
-              class="pill action"
-              type="button"
-              :disabled="discovery.chat.loading || !providerBaseUrl.trim()"
-              @click="loadChatModels"
-            >
-              {{ discovery.chat.loading ? 'Loading…' : discovery.chat.loaded ? 'Refresh' : 'Test & load' }}
-            </button>
-          </div>
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="study-provider-api-key"
-            >API key</label>
-            <div
-              id="study-provider-api-key-hint"
-              class="row-sub"
-            >
-              {{ providerKeyHint(aiProvider.provider, providerKind, providerBaseUrl) }}
-            </div>
-          </div>
-          <div class="spacer" />
-          <ProviderSecretInput
-            id="study-provider-api-key"
-            v-model="providerApiKey"
-            label="Study partner API key"
-            description-id="study-provider-api-key-hint"
-            :placeholder="aiProvider.provider?.hasApiKey ? '••••••••' : 'API key'"
-            @update:model-value="clearDiscovery('chat')"
-          />
-        </div>
-        <div class="row bordered provider-actions">
-          <span
-            class="provider-message"
-            :class="{ failed: aiProvider.error || discovery.chat.error }"
-          >{{ providerMessage }}</span>
-          <div class="spacer" />
-          <button
-            v-if="aiProvider.provider"
-            class="pill action danger"
-            :disabled="aiProvider.loading"
-            @click="removeProvider"
-          >
-            Disconnect
-          </button>
-          <button
-            class="pill action save-provider"
-            :disabled="aiProvider.loading || discovery.chat.loading || !providerModel.trim() || !providerBaseUrl.trim()"
-            @click="saveProvider"
-          >
-            {{ aiProvider.loading ? 'Saving…' : 'Save provider' }}
-          </button>
-        </div>
         <div class="row bordered">
           <div class="row-text">
             <div class="row-title long-title">
@@ -2708,6 +2638,163 @@ async function cancelSemanticIndex(): Promise<void> {
             @click="saveEmbeddingProvider"
           >
             {{ semanticIndex.loading ? 'Saving…' : 'Save embedding provider' }}
+          </button>
+        </div>
+      </div>
+    </div>
+    <div
+      v-if="auth.isAdmin"
+      v-show="activeTab === 'administration'"
+      id="administration-panel"
+      class="wrap preferences-panel"
+      role="tabpanel"
+      aria-labelledby="administration-tab"
+      tabindex="0"
+    >
+      <p class="provider-group-description">
+        Affects everyone on this server
+      </p>
+      <h2
+        id="study-partner-admin-settings"
+        ref="studyPartnerAdminSection"
+        class="section-label"
+        tabindex="-1"
+      >
+        Study Partner provider
+      </h2>
+      <div class="card">
+        <p class="soon shared-provider-tag">
+          Applies to all users
+        </p>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="study-provider-kind"
+            >Provider</label>
+            <div class="row-sub">
+              Any OpenAI-compatible endpoint, Claude, or local Llama
+            </div>
+          </div>
+          <div class="spacer" />
+          <select
+            id="study-provider-kind"
+            v-model="providerKind"
+            name="study-provider-kind"
+            class="setting-select"
+            autocomplete="off"
+            @change="resetProviderEndpoint"
+          >
+            <option value="openai-compatible">
+              OpenAI-compatible
+            </option>
+            <option value="anthropic">
+              Anthropic
+            </option>
+            <option value="local">
+              Local
+            </option>
+          </select>
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="study-provider-base-url"
+            >Base URL</label>
+            <div class="row-sub">
+              Resolved by the Sword server, including inside containers
+            </div>
+          </div>
+          <div class="spacer" />
+          <input
+            id="study-provider-base-url"
+            v-model="providerBaseUrl"
+            name="study-provider-base-url"
+            class="provider-input provider-url"
+            type="url"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-bwignore="true"
+            data-lpignore="true"
+            @input="clearDiscovery('chat')"
+          >
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="study-provider-model"
+            >Model</label>
+            <div class="row-sub">
+              Exact model identifier expected by this provider
+            </div>
+          </div>
+          <div class="spacer" />
+          <div class="discovery-controls">
+            <DiscoveryCombobox
+              id="study-provider-model"
+              v-model="providerModel"
+              :options="modelChoices('chat')"
+              :loaded="discovery.chat.loaded"
+              :loading="discovery.chat.loading"
+              label="Study partner model"
+              placeholder="Model ID"
+            />
+            <button
+              class="pill action"
+              type="button"
+              :disabled="discovery.chat.loading || !providerBaseUrl.trim()"
+              @click="loadChatModels"
+            >
+              {{ discovery.chat.loading ? 'Loading…' : discovery.chat.loaded ? 'Refresh' : 'Test & load' }}
+            </button>
+          </div>
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="study-provider-api-key"
+            >API key</label>
+            <div
+              id="study-provider-api-key-hint"
+              class="row-sub"
+            >
+              {{ chatProviderKeyHint() }}
+            </div>
+          </div>
+          <div class="spacer" />
+          <ProviderSecretInput
+            id="study-provider-api-key"
+            v-model="providerApiKey"
+            label="Study partner API key"
+            description-id="study-provider-api-key-hint"
+            :placeholder="aiProvider.provider?.hasApiKey ? '••••••••' : 'API key'"
+            @update:model-value="clearDiscovery('chat')"
+          />
+        </div>
+        <div class="row bordered provider-actions">
+          <span
+            class="provider-message"
+            :class="{ failed: aiProvider.error || discovery.chat.error }"
+            role="status"
+          >{{ providerMessage }}</span>
+          <div class="spacer" />
+          <button
+            v-if="aiProvider.provider"
+            class="pill action danger"
+            :disabled="aiProvider.loading"
+            @click="removeProvider"
+          >
+            Disconnect
+          </button>
+          <button
+            class="pill action save-provider"
+            :disabled="aiProvider.loading || discovery.chat.loading || !providerModel.trim() || !providerBaseUrl.trim()"
+            @click="saveProvider"
+          >
+            {{ aiProvider.loading ? 'Saving…' : 'Save provider' }}
           </button>
         </div>
       </div>
@@ -3115,13 +3202,15 @@ h1 {
 
 .wrap.settings-heading { padding-bottom: 12px; }
 .wrap.preferences-panel { padding-top: 0; }
-#preferences-tab {
-  min-height: 44px;
+.settings-heading [role="tablist"] { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-tab { min-height: 44px; }
+.shared-provider-tag { margin: 12px 16px 0; }
+.settings-tab[aria-selected="true"] {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
 }
-#preferences-tab:focus-visible,
+.settings-tab:focus-visible,
 .preferences-panel:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

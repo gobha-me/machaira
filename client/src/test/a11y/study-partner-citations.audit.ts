@@ -14,7 +14,7 @@ for (const width of [320, 390]) {
       citations: labels.map((label, index) => ({ label, sourceId: index === 2 ? null : 'S1' }))
     }
     await page.route('**/api/ai/provider', route => route.fulfill({
-      json: { provider: { kind: 'local', model: 'test', hasApiKey: false } }
+      json: { available: true }
     }))
     await page.route('**/api/ai/conversations', route => route.fulfill({ json: { conversations: [summary] } }))
     await page.route('**/api/ai/conversations/saved', route => route.fulfill({

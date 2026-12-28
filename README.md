@@ -88,11 +88,25 @@ Other ways to run it:
 
 Details for all of these are in [Self-Hosting](https://github.com/gobha-me/machaira/wiki/Self-Hosting).
 
+### Upgrading to the shared Study Partner provider
+
+Before upgrading, stop the app and back up its SQLite database and
+deployment secret key together using your existing backup process. Keep the
+backup protected and verify it can be restored. On first startup, the saved
+provider and key from the earliest-created administrator with a configuration
+become shared. Other users' saved configurations and keys are retained in the
+database. Chat history remains personal.
+
+Check **Settings → Administration → Study Partner provider** after upgrading.
+If no administrator had a saved configuration, set up a provider there. If
+you need to roll back, restore the pre-upgrade database and its matching secret
+key with the previous version of the app.
+
 ## Bring your own models (optional)
 
 Reading, study, exact search and the library need no AI provider. The rest is opt-in and set up in **Settings**.
 
-- **Study partner.** Connect an OpenAI-compatible service, Anthropic, or a local server such as Ollama.
+- **Study partner.** An administrator connects an OpenAI-compatible service, Anthropic, or a local server such as Ollama in **Settings → Administration**.
 - **Semantic search.** Uses a separate embeddings provider, so it can differ from your chat provider.
 - **Voice.** Read-aloud and voice input use an order you set: browser, local (Speaches, Kokoro) or cloud. Cloud stays off until you add it.
 - **Your keys.** Provider keys are encrypted and used only on the server.

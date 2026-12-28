@@ -853,8 +853,8 @@ export const api = {
     )
   },
 
-  async aiProvider(): Promise<AiProviderConfig | null> {
-    return (await getJson<{ provider: AiProviderConfig | null }>('/api/ai/provider')).provider
+  async aiProvider(): Promise<{ available: boolean; provider?: AiProviderConfig | null }> {
+    return getJson('/api/ai/provider')
   },
 
   async saveAiProvider(input: {

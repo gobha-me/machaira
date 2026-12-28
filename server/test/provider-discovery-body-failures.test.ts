@@ -119,8 +119,10 @@ describe('provider discovery failures after real response headers', () => {
         f.disconnect()
         const failed = await pending
         assert.equal(failed.statusCode, 502, failed.body)
-        assert.equal(failed.json().code, 'provider_unreachable')
-        assert.equal(failed.json().models, undefined)
+        assert.deepEqual(failed.json(), {
+          error: 'Could not reach provider. Check the provider settings and try again.',
+          code: 'provider_unreachable'
+        })
         assert.doesNotMatch(failed.body, /test-only-provider-credential/)
         if (mode === 'fallback') assert.deepEqual(f.paths, ['/api/tags', '/v1/models'])
         if (mode === 'pagination') {

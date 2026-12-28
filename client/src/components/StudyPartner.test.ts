@@ -58,6 +58,7 @@ describe('StudyPartner', () => {
   })
 
   it('announces streaming with a static status when motion is reduced', async () => {
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
     const chats = useChatConversations()
     chats.activeId = 'first'
@@ -219,6 +220,7 @@ describe('StudyPartner', () => {
     const ai = useAiProvider()
     const settings = useSettings()
     settings.drawApocrypha = false
+    ai.available = true
     ai.provider = {
       kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'llama', hasApiKey: false
     }
@@ -256,6 +258,7 @@ describe('StudyPartner', () => {
   it('exposes history and starts a clean unsaved chat', async () => {
     const chats = useChatConversations()
     const ai = useAiProvider()
+    ai.available = true
     ai.provider = {
       kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'llama', hasApiKey: false
     }
@@ -276,6 +279,7 @@ describe('StudyPartner', () => {
   })
 
   it('keeps streaming and failed lookups plain and retries once per chapter on the next reply', async () => {
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
     useAiProvider().ready = true
     loadPassage('John', 1, 1)
@@ -346,6 +350,7 @@ describe('StudyPartner', () => {
     })
     await router.push('/' + screen)
     loadPassage('John', 3, 16)
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
     useAiProvider().ready = true
     vi.spyOn(api, 'chapter').mockResolvedValue(chapter('John', 3, 16))
@@ -390,6 +395,7 @@ describe('StudyPartner', () => {
 
   it('verifies context and retrieved verses in the active translation before linking', async () => {
     loadPassage('John', 1, 1)
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
     useAiProvider().ready = true
     const reader = useReader()
@@ -430,6 +436,7 @@ describe('StudyPartner', () => {
   })
 
   it('waits for new books and ignores an old chapter response after switching translations', async () => {
+    useAiProvider().available = true
     useAiProvider().provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'test', hasApiKey: false }
     useAiProvider().ready = true
     loadPassage('John', 1, 1)
@@ -475,6 +482,7 @@ describe('StudyPartner', () => {
     const chats = useChatConversations()
     const ai = useAiProvider()
     const reader = useReader()
+    ai.available = true
     ai.provider = {
       kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'llama', hasApiKey: false
     }
@@ -509,6 +517,7 @@ describe('StudyPartner', () => {
     const chats = useChatConversations()
     const ai = useAiProvider()
     const reader = useReader()
+    ai.available = true
     ai.provider = {
       kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'llama', hasApiKey: false
     }
@@ -556,6 +565,7 @@ describe('StudyPartner', () => {
     try {
       expect(wrapper.get('button.send').attributes('aria-label')).toBe('Send question')
       expect(wrapper.get('button.send').attributes('disabled')).toBeDefined()
+      ai.available = true
       ai.provider = { kind: 'local', baseUrl: 'http://localhost:11434/v1', model: 'llama', hasApiKey: false }
       chats.draft = '   '
       await flushPromises()

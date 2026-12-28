@@ -100,8 +100,8 @@ describe('provider discovery API', () => {
         method: 'POST', url: '/api/providers/discover', headers: { cookie: reader },
         payload: { target: 'chat', provider: 'openai-compatible', baseUrl: upstream.baseUrl }
       })
-      assert.equal(isolated.statusCode, 400)
-      assert.equal(isolated.json().code, 'invalid_request')
+      assert.equal(isolated.statusCode, 403)
+      assert.equal(requests.length, 2)
 
       const changed = await app.inject({
         method: 'POST', url: '/api/providers/discover', headers: { cookie: owner },

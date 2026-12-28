@@ -5,6 +5,7 @@ export const useAiProvider = defineStore('aiProvider', {
   state: () => ({
     generation: 0,
     provider: null as AiProviderConfig | null,
+    available: false,
     loading: false,
     ready: false,
     error: null as string | null
@@ -15,9 +16,10 @@ export const useAiProvider = defineStore('aiProvider', {
       this.loading = true
       this.error = null
       try {
-        const provider = await api.aiProvider()
+        const state = await api.aiProvider()
         if (generation !== this.generation) return
-        this.provider = provider
+        this.provider = state.provider ?? null
+        this.available = state.available
         this.ready = true
       } catch (error) {
         if (generation !== this.generation) return
@@ -41,6 +43,7 @@ export const useAiProvider = defineStore('aiProvider', {
         const provider = await api.saveAiProvider(input)
         if (generation !== this.generation) return
         this.provider = provider
+        this.available = provider.kind === 'local' || provider.hasApiKey
         this.ready = true
       } catch (error) {
         if (generation !== this.generation) return
@@ -58,6 +61,7 @@ export const useAiProvider = defineStore('aiProvider', {
         await api.removeAiProvider()
         if (generation !== this.generation) return
         this.provider = null
+        this.available = false
         this.ready = true
       } catch (error) {
         if (generation !== this.generation) return
@@ -70,6 +74,7 @@ export const useAiProvider = defineStore('aiProvider', {
     reset(): void {
       this.generation += 1
       this.provider = null
+      this.available = false
       this.loading = false
       this.ready = false
       this.error = null
