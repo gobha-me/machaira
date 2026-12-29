@@ -167,11 +167,12 @@ describe('TTS speech proxy', () => {
     const payload = { provider: 'local', text: 'Synthetic verse', module: 'WEB' }
     const url = '/api/tts/speech'
     const first = await open()
+    let owner: string
     let reader: string
     try {
       assert.equal((await first.inject({ method: 'POST', url, payload })).statusCode, 401)
       assert.equal(calls.length, 0)
-      const owner = cookie(await first.inject({
+      owner = cookie(await first.inject({
         method: 'POST', url: '/api/auth/bootstrap',
         payload: { username: 'Owner', password: 'correct horse battery staple' }
       }))
@@ -194,6 +195,35 @@ describe('TTS speech proxy', () => {
       assert.equal(response.body, 'fake-mp3')
       assert.equal(response.headers['cache-control'], 'no-store')
       assert.equal(calls.length, 1, 'the restarted app should serve the cached audio')
+
+      const savedLocal = { ...local, baseUrl: upstream.baseUrl }
+      async function saveOwnerProvider(settings: typeof savedLocal & { apiKey?: string }) {
+        const saved = await second.inject({
+          method: 'PUT', url: '/api/tts/config', headers: { cookie: owner },
+          payload: { order: ['local'], local: settings }
+        })
+        assert.equal(saved.statusCode, 200, saved.body)
+      }
+      async function playAsOwner() {
+        const speech = await second.inject({ method: 'POST', url, headers: { cookie: owner }, payload })
+        assert.equal(speech.statusCode, 200, speech.body)
+        assert.equal(speech.body, 'fake-mp3')
+      }
+
+      await saveOwnerProvider(savedLocal)
+      await playAsOwner()
+      assert.equal(calls.length, 1, 'the saved keyless deployment config shares the existing audio')
+
+      await saveOwnerProvider({ ...savedLocal, apiKey: 'local-test-key' })
+      await playAsOwner()
+      assert.equal(calls.length, 2, 'credentials isolate a saved deployment config')
+      await playAsOwner()
+      assert.equal(calls.length, 2, 'the owner can reuse the private entry')
+
+      await saveOwnerProvider({ ...savedLocal, model: 'another-model' })
+      await playAsOwner()
+      assert.equal(calls.length, 3, 'a different saved model generates its own audio')
+      assert.equal(calls[2]?.model, 'another-model')
     } finally {
       await second.close()
     }

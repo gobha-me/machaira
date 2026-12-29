@@ -486,7 +486,7 @@ export class TtsService {
     }
     if (!this.audioCache) return generate(signal)
 
-    const shared = tier === 'local' && (!isAdmin || config.deploymentDefault)
+    const shared = tier === 'local' && apiKey === null && sameProvider(selected, this.deploymentEndpoint())
     const key = this.secrets.versionToken('tts-audio-cache-v1', [
       shared ? 'shared' : 'private', shared ? '' : userId, apiKey ?? '', tier,
       selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
