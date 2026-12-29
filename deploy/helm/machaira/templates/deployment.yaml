@@ -140,6 +140,16 @@ spec:
               value: "5274"
             - name: MACHAIRA_DB_PATH
               value: /app/server/data/machaira.sqlite
+            {{- with .Values.ttsCache }}
+            {{- if hasKey . "enabled" }}
+            - name: MACHAIRA_TTS_CACHE_ENABLED
+              value: {{ .enabled | quote }}
+            {{- end }}
+            {{- if hasKey . "maxMiB" }}
+            - name: MACHAIRA_TTS_CACHE_MAX_MIB
+              value: {{ .maxMiB | int64 | quote }}
+            {{- end }}
+            {{- end }}
             {{- if gt (len $providers) 0 }}
             - name: MACHAIRA_DEPLOYMENT_PROVIDERS_JSON
               value: {{ toJson $providers | quote }}

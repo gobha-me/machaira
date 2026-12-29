@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import fs, { lstat, mkdtemp, readFile, readdir, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { parseEnv } from 'node:util'
+import NodeSwordInterface from 'node-sword-interface'
+import { buildApp, type AppOptions } from '../src/app.ts'
+import { createTtsAudioCache, parseTtsCacheConfig } from '../src/tts-cache-startup.ts'
+
+const MIB = 1024 * 1024
+
+async function fixture(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), 'machaira-tts-cache-startup-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  return { directory, databasePath: join(directory, 'machaira.sqlite'), cachePath: join(directory, 'tts-audio-cache') }
+}
+
+test('native TTS disk cache config defaults on with a 512 MiB cap and accepts explicit overrides', async () => {
+  const defaults = { enabled: true, maxBytes: 512 * MIB }
+  assert.deepEqual(parseTtsCacheConfig({}), defaults)
+  const example = await readFile(new URL('../../.env.example', import.meta.url), 'utf8')
+  assert.deepEqual(parseTtsCacheConfig(parseEnv(example)), defaults)
+  assert.deepEqual(parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_ENABLED: 'false' }), { ...defaults, enabled: false })
+  assert.deepEqual(parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_MAX_MIB: '1' }), { enabled: true, maxBytes: MIB })
+  assert.equal(parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_MAX_MIB: '8589934591' }).maxBytes, 8589934591 * MIB)
+})
+
+test('native TTS disk cache config rejects malformed switches and unsafe caps', () => {
+  for (const value of ['', '0', 'off', 'TRUE']) {
+    assert.throws(() => parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_ENABLED: value }), /MACHAIRA_TTS_CACHE_ENABLED/)
+  }
+  for (const value of ['', '0', '-1', '1.5', '1e3', '0x200', ' 512 ', '8589934592']) {
+    assert.throws(() => parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_MAX_MIB: value }), /MACHAIRA_TTS_CACHE_MAX_MIB/)
+  }
+})
+
+test('app startup creates and reuses the disk cache, applies a new cap, and honors explicit opt-out', async (t) => {
+  const { directory } = await fixture(t)
+  const databasePath = join(directory, 'state', 'machaira.sqlite')
+  const cachePath = join(directory, 'state', 'tts-audio-cache')
+  const lookup = t.mock.method(NodeSwordInterface.prototype, 'getLocalModule', (name: string) =>
+    ({ name, type: 'Biblical Texts' }))
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => new Response(`fixture audio ${++requests}`, {
+    headers: { 'content-type': 'audio/mpeg' }
+  }))
+  const open = (ttsCache?: AppOptions['ttsCache']) => buildApp({
+    databasePath, secretKey: Buffer.alloc(32, 5), logger: false, registerFeatureRoutes: false, ttsCache,
+    deploymentProviders: { tts: {
+      source: 'external', engine: 'kokoro', baseUrl: 'http://tts.invalid/v1', model: 'kokoro', voice: 'af_heart'
+    } }
+  })
+  const speech = (app: Awaited<ReturnType<typeof open>>, cookie: string) => app.inject({
+    method: 'POST', url: '/api/tts/speech', headers: { cookie },
+    payload: { provider: 'local', text: 'Synthetic verse', module: 'Fixture' }
+  })
+
+  let cookie: string
+  let entries: string[]
+  const first = await open()
+  try {
+    assert.ok((await lstat(cachePath)).isDirectory())
+    const bootstrap = await first.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: {
+      username: 'Owner', password: 'correct horse battery staple'
+    } })
+    assert.equal(bootstrap.statusCode, 201)
+    cookie = String(bootstrap.headers['set-cookie']).split(';', 1)[0]
+    const response = await speech(first, cookie)
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.body, 'fixture audio 1')
+    entries = await readdir(cachePath)
+    assert.equal(entries.length, 1)
+    assert.equal((await readdir(directory)).includes('tts-audio-cache'), false)
+  } finally {
+    await first.close()
+  }
+
+  const oldEntry = join(cachePath, 'A'.repeat(43))
+  await writeFile(oldEntry, '', { flag: 'wx' })
+  await truncate(oldEntry, 2 * MIB)
+  await utimes(oldEntry, 1, 1)
+  const capped = await open(parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_MAX_MIB: '1' }))
+  try {
+    const response = await speech(capped, cookie)
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.body, 'fixture audio 1')
+    assert.equal(requests, 1)
+    assert.deepEqual(await readdir(cachePath), entries)
+  } finally {
+    await capped.close()
+  }
+
+  const off = await open(parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_ENABLED: 'false' }))
+  try {
+    const response = await speech(off, cookie)
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.body, 'fixture audio 2')
+    assert.equal(lookup.mock.callCount(), 2)
+    assert.deepEqual(await readdir(cachePath), entries)
+  } finally {
+    await off.close()
+  }
+})
+
+test('cache startup skips disabled and in-memory databases and leaves a linked path alone', async (t) => {
+  const { directory, databasePath, cachePath } = await fixture(t)
+  const log = { warn: t.mock.fn() }
+  const off = parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_ENABLED: 'false' })
+  assert.equal(await createTtsAudioCache(databasePath, log, off), undefined)
+  assert.equal(await createTtsAudioCache(':memory:', log), undefined)
+  assert.deepEqual(await readdir(directory), [])
+  assert.equal(log.warn.mock.callCount(), 0)
+
+  await symlink(directory, cachePath, 'dir')
+  assert.equal(await createTtsAudioCache(databasePath, log), undefined)
+  assert.ok((await lstat(cachePath)).isSymbolicLink())
+  assert.equal(log.warn.mock.calls[0].arguments[1], 'TTS disk cache unavailable')
+  const app = await buildApp({ databasePath, secretKey: Buffer.alloc(32, 5), logger: false, registerFeatureRoutes: false })
+  try {
+    assert.equal((await app.inject('/api/health')).statusCode, 200)
+  } finally {
+    await app.close()
+  }
+})
+
+test('low space and capacity probe failures warn while keeping the bounded cache usable', async (t) => {
+  const { databasePath, cachePath } = await fixture(t)
+  const log = { warn: t.mock.fn() }
+  const config = parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_MAX_MIB: '1' })
+  const probe = t.mock.method(fs, 'statfs', async () => ({
+    type: 0, bsize: 4096, blocks: 2048, bfree: 512, bavail: 1, files: 0, ffree: 0
+  }))
+  syncBuiltinESMExports()
+  try {
+    const cache = await createTtsAudioCache(databasePath, log, config)
+    assert.ok(cache)
+    assert.deepEqual(probe.mock.calls[0].arguments, [cachePath])
+    assert.deepEqual(log.warn.mock.calls[0].arguments, [
+      { directory: cachePath, maxBytes: MIB, availableBytes: 4096 },
+      'TTS disk cache cap exceeds available volume space'
+    ])
+
+    probe.mock.mockImplementation(async () => { throw new Error('Fixture probe failure') })
+    const reopened = await createTtsAudioCache(databasePath, log, config)
+    assert.ok(reopened)
+    assert.equal(log.warn.mock.calls[1].arguments[1], 'Could not check available space for the TTS disk cache')
+    const generate = t.mock.fn(async () => ({ audio: Buffer.from('fixture audio'), contentType: 'audio/mpeg' }))
+    const key = 'B'.repeat(43)
+    await cache.getOrCreate(key, 'Fixture', undefined, generate)
+    await reopened.getOrCreate(key, 'Fixture', undefined, generate)
+    assert.equal(generate.mock.callCount(), 1)
+    assert.deepEqual(await readdir(cachePath), [key])
+  } finally {
+    probe.mock.restore()
+    syncBuiltinESMExports()
+  }
+})

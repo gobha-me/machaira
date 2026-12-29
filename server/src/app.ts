@@ -36,6 +36,7 @@ import { ConnectionsService } from './connections.js'
 import { registerConnections } from './routes/connections.js'
 import { TtsService } from './tts.js'
 import type { TtsAudioCache } from './tts-cache.js'
+import { createTtsAudioCache, type TtsCacheConfig } from './tts-cache-startup.js'
 import { registerTts } from './routes/tts.js'
 import { SttService } from './stt.js'
 import { registerStt } from './routes/stt.js'
@@ -58,6 +59,7 @@ export interface AppOptions {
   registerFeatureRoutes?: boolean
   clientPath?: string
   deploymentProviders?: DeploymentProviderConfigMap
+  ttsCache?: TtsCacheConfig
   ttsAudioCache?: TtsAudioCache
 }
 
@@ -106,6 +108,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const personalData = new PersonalDataService(db)
 
   const secrets = new SecretStore(db, options.secretKey)
+  let ttsAudioCache: TtsAudioCache | undefined
   try {
     migrateStudyPartnerProvider(db, secrets)
     if (needsSharedEmbeddingCatalog(db)) {
@@ -126,6 +129,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     } else {
       migrateSharedEmbeddingProvider(db, secrets)
     }
+    if (options.ttsCache?.enabled !== false) {
+      ttsAudioCache = options.ttsAudioCache ?? await createTtsAudioCache(options.databasePath, app.log, options.ttsCache)
+    }
   } catch (error) {
     db.close()
     throw error
@@ -138,8 +144,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ? new CrossReferenceService(options.databasePath === ':memory:' ? ':memory:' : join(dirname(options.databasePath), 'cross-references.sqlite'))
     : undefined
   const connections = new ConnectionsService(semanticIndex, undefined, crossReferences)
-  const tts = new TtsService(db, secrets, defaults.tts, options.ttsAudioCache && {
-    cache: options.ttsAudioCache, isInstalledBible: sword.isInstalledBible
+  const tts = new TtsService(db, secrets, defaults.tts, ttsAudioCache && {
+    cache: ttsAudioCache, isInstalledBible: sword.isInstalledBible
   })
   const stt = new SttService(db, secrets, defaults.stt)
   const providerDiscovery = new ProviderDiscoveryService(db, secrets)
@@ -196,7 +202,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   if (options.registerFeatureRoutes ?? true) {
     await registerCrossReferenceMap(app, new CrossReferenceMapService(crossReferences!), semanticIndex)
-    await registerSources(app, new SharedSemanticCorpus(db), options.ttsAudioCache)
+    await registerSources(app, new SharedSemanticCorpus(db), ttsAudioCache)
     await registerRead(app, crossReferences!)
     await registerStudy(app)
     await registerCommentary(app)

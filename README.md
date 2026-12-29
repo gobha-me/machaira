@@ -88,6 +88,12 @@ Other ways to run it:
 
 Details for all of these are in [Self-Hosting](https://github.com/gobha-me/machaira/wiki/Self-Hosting).
 
+The server caches generated read-aloud audio in `tts-audio-cache` beside the SQLite database,
+with a default cap of 512 MiB. Set `MACHAIRA_TTS_CACHE_MAX_MIB` to a positive whole number or set
+`MACHAIRA_TTS_CACHE_ENABLED=false` to turn the cache off. For Compose, set these in `.env` or the
+file selected by `MACHAIRA_ENV_FILE`. For Helm, use `ttsCache.maxMiB` and `ttsCache.enabled`.
+The server logs a warning when the cap exceeds available space on the data volume and continues starting.
+
 ### Upgrading to the shared Study Partner provider
 
 Before upgrading, stop the app and back up its SQLite database and

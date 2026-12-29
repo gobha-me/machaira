@@ -105,20 +105,22 @@ test('holds native installation until cached audio cleanup observes the absent m
   t.mock.method(NodeSwordInterface.prototype, 'uninstallModule', async () => { installed = false })
   const install = t.mock.method(NodeSwordInterface.prototype, 'installModule', async () => { installed = true })
   t.mock.method(NodeSwordInterface.prototype, 'refreshLocalModules', () => {})
-  const started = Promise.withResolvers<void>()
-  const finish = Promise.withResolvers<void>()
+  let markStarted!: () => void
+  let finishCleanup!: () => void
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  const finished = new Promise<void>(resolve => { finishCleanup = resolve })
   const removal = uninstallModule('Edition', undefined, async () => {
     assert.equal(installed, false)
-    started.resolve()
-    await finish.promise
+    markStarted()
+    await finished
   })
-  await started.promise
+  await started
   const replacement = installModule('CrossWire', 'Edition', () => {})
   try {
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(install.mock.callCount(), 0)
   } finally {
-    finish.resolve()
+    finishCleanup()
   }
   assert.equal(await removal, true)
   await replacement

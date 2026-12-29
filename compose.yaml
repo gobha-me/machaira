@@ -12,6 +12,7 @@ services:
     cap_drop:
       - ALL
     env_file:
+      # Set MACHAIRA_TTS_CACHE_ENABLED and MACHAIRA_TTS_CACHE_MAX_MIB in this file to override server defaults.
       - path: "${MACHAIRA_ENV_FILE:-.env}"
         required: true
       - path: "./deploy/compose/profiles/${COMPOSE_PROFILES:-app}.env"
