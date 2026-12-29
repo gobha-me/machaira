@@ -464,19 +464,7 @@ export const useReader = defineStore('reader', {
       ) return
       this.book = book
       this.chapter = chapter
-      await this.loadChapter()
-      if (
-        readerLoadGeneration !== readerGeneration ||
-        moduleGeneration !== moduleLoadGeneration ||
-        this.activeUserId !== userId ||
-        this.moduleName !== module ||
-        this.book !== book ||
-        this.chapter !== chapter
-      ) return
-      if (verse != null) {
-        this.selectedVerse = verse
-        this.rangeEnd = verseEnd ?? verse
-      }
+      await this.loadChapter(verse, verseEnd)
     },
     async openAvailableRef(target: ScriptureTarget): Promise<OpenReferenceResult> {
       const moduleName = this.moduleName
@@ -543,7 +531,7 @@ export const useReader = defineStore('reader', {
       this.chapter = n
       await this.loadChapter()
     },
-    async loadChapter(): Promise<void> {
+    async loadChapter(verse?: number, verseEnd?: number): Promise<void> {
       if (!this.moduleName || !this.book) return
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
@@ -565,9 +553,9 @@ export const useReader = defineStore('reader', {
       try {
         const data = await api.chapter(moduleName, book, chapter)
         if (stale()) return
+        this.selectedVerse = verse ?? null
+        this.rangeEnd = verse == null ? null : verseEnd ?? verse
         this.data = data
-        this.selectedVerse = null
-        this.rangeEnd = null
         this.persistPos()
       } catch (e) {
         if (stale()) return

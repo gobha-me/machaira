@@ -177,6 +177,7 @@ describe('returning to Read from Search', () => {
     vi.spyOn(api, 'search').mockResolvedValue([])
     const router = createAppRouter(createMemoryHistory())
     wrapper.unmount()
+    useUi().$dispose()
     await router.push('/read')
     const Root = defineComponent({
       setup() {
@@ -242,6 +243,35 @@ describe('returning to Read from Search', () => {
     await flushPromises()
     expect(reader.selectedVerse).toBe(2)
     expect(wrapper.get<HTMLElement>('.body').element.scrollTop).toBe(0)
+    expect(scroll.mock.instances).toContain(wrapper.get('[aria-label="Select verse 2"]').element)
+  })
+
+  it('scrolls to a verse opened by clicking a Search result', async () => {
+    const reader = useReader()
+    useLibrary().modules[0].kind = 'scripture'
+    const router = await mountRoutes()
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    const passage = { ...reader.data! }
+    let finishChapter!: (data: ChapterPayload) => void
+    vi.spyOn(api, 'chapter').mockImplementation(() => new Promise((resolve) => {
+      finishChapter = resolve
+    }))
+    vi.mocked(api.search).mockResolvedValue([{
+      kind: 'scripture', module: 'KJV', book: 'John', bookName: 'John',
+      chapter: 1, verse: 2, content: 'The same was in the beginning with God.'
+    }])
+    wrapper.get<HTMLElement>('.body').element.scrollTop = 420
+    await router.push('/search')
+    await flushPromises()
+    await wrapper.get('input.query').setValue('beginning')
+    await wrapper.get('input.query').trigger('keydown.enter')
+    await flushPromises()
+    await wrapper.get('button.result').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('read')
+    finishChapter(passage)
+    await flushPromises()
+    expect(reader.selectedVerse).toBe(2)
     expect(scroll.mock.instances).toContain(wrapper.get('[aria-label="Select verse 2"]').element)
   })
 
