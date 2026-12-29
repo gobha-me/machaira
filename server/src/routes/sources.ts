@@ -15,13 +15,18 @@ import {
   listCatalog,
   repositoryDiagnostics,
   getGeneralBookEntries,
-  type ModuleType
+  type ModuleType,
+  type RepoModuleInfo
 } from '../sword.js'
 import { importSwordZip, SwordImportError, validSwordModuleName } from '../sword-import.js'
+import type { SharedSemanticCorpus } from '../semantic-corpus.js'
 
 const VALID_TYPES: ModuleType[] = ['BIBLE', 'GENBOOK', 'DICT', 'COMMENTARY']
 
-export async function registerSources(app: FastifyInstance): Promise<void> {
+export async function registerSources(
+  app: FastifyInstance, corpus?: Pick<SharedSemanticCorpus, 'catalogForConsent' | 'invalidateModuleSource'>
+): Promise<void> {
+  const consentCatalog = (modules: RepoModuleInfo[]) => corpus?.catalogForConsent(modules) ?? modules
   app.get('/api/repositories', async () => {
     await ensureRepoConfig()
     return { repositories: await listRepositories() }
@@ -34,12 +39,12 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
 
   app.get('/api/catalog', async (req) => {
     await ensureRepoConfig()
-    return { modules: app.translationVisibility.describe(await listCatalog(), req.authUser!), diagnostics: await repositoryDiagnostics() }
+    return { modules: app.translationVisibility.describe(consentCatalog(await listCatalog()), req.authUser!), diagnostics: await repositoryDiagnostics() }
   })
 
   app.post('/api/catalog/refresh', async (req) => {
     const diagnostics = await refreshRepoConfig()
-    return { modules: app.translationVisibility.describe(await listCatalog(), req.authUser!), diagnostics }
+    return { modules: app.translationVisibility.describe(consentCatalog(await listCatalog()), req.authUser!), diagnostics }
   })
 
   app.get<{ Querystring: { type?: unknown } }>('/api/sources', async (req, reply) => {
@@ -56,7 +61,7 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
   })
 
   app.get('/api/sources/installed', async (req) => {
-    return { modules: app.translationVisibility.describe(await listInstalledModules(), req.authUser!) }
+    return { modules: app.translationVisibility.describe(consentCatalog(await listInstalledModules()), req.authUser!) }
   })
 
   const installedScripture = async (name: string) =>
@@ -95,7 +100,9 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'Invalid module' })
     }
     try {
-      if (!await uninstallModule(moduleName)) return reply.code(404).send({ error: 'Module is not installed' })
+      const invalidate = corpus && (() => corpus.invalidateModuleSource(moduleName))
+      const removed = invalidate ? await uninstallModule(moduleName, invalidate) : await uninstallModule(moduleName)
+      if (!removed) return reply.code(404).send({ error: 'Module is not installed' })
       return { ok: true }
     } catch (error) {
       req.log.error({ err: error }, 'Module uninstall failed')
@@ -116,12 +123,14 @@ export async function registerSources(app: FastifyInstance): Promise<void> {
 
     try {
       let last = -1
-      await installModule(repository, moduleName, (pct) => {
+      const update = (pct: number) => {
         if (pct !== last) {
           last = pct
           send('progress', { module: moduleName, pct })
         }
-      })
+      }
+      if (corpus) await installModule(repository, moduleName, update, () => corpus.invalidateModuleSource(moduleName))
+      else await installModule(repository, moduleName, update)
       // An explicit install also makes a previously hidden translation visible
       // to the requesting account. It does not change other accounts.
       app.translationVisibility.setVisible(reply.request.authUser!.id, moduleName, true)

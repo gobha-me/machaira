@@ -87,6 +87,10 @@ export class SecretStore {
     this.db.prepare('DELETE FROM deployment_secrets WHERE name = ?').run(name)
   }
 
+  hasDeployment(name: string): boolean {
+    return this.db.prepare('SELECT 1 FROM deployment_secrets WHERE name = ?').get(name) !== undefined
+  }
+
   getDeployment(name: string): string | null {
     const row = this.db.prepare(`
       SELECT ciphertext, iv, auth_tag FROM deployment_secrets WHERE name = ?

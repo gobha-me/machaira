@@ -101,7 +101,21 @@ describe('provider discovery API', () => {
         payload: { target: 'chat', provider: 'openai-compatible', baseUrl: upstream.baseUrl }
       })
       assert.equal(isolated.statusCode, 403)
+      const embeddingPayload = {
+        target: 'embedding', provider: 'openai-compatible', baseUrl: upstream.baseUrl, apiKey: 'staged-embedding-key'
+      }
+      const deniedEmbedding = await app.inject({
+        method: 'POST', url: '/api/providers/discover', headers: { cookie: reader }, payload: embeddingPayload
+      })
+      assert.equal(deniedEmbedding.statusCode, 403)
       assert.equal(requests.length, 2)
+
+      const adminEmbedding = await app.inject({
+        method: 'POST', url: '/api/providers/discover', headers: { cookie: owner }, payload: embeddingPayload
+      })
+      assert.equal(adminEmbedding.statusCode, 200)
+      assert.equal(requests.length, 3)
+      assert.equal(requests.at(-1)?.authorization, 'Bearer staged-embedding-key')
 
       const changed = await app.inject({
         method: 'POST', url: '/api/providers/discover', headers: { cookie: owner },
