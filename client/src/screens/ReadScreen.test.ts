@@ -2,6 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
+import { defineComponent, h, ref } from 'vue'
+import { createMemoryHistory, RouterView } from 'vue-router'
+import { createAppRouter } from '../router'
+import { useSemanticIndex } from '../stores/semanticIndex'
 import { within, getByRole, queryByRole, fireEvent } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import JournalScreen from './JournalScreen.vue'
@@ -12,6 +16,7 @@ import { parseVerseMarkup } from '../../../server/src/text'
 import { lsvPoetryVerse } from '../../../server/test/fixtures/verse-markup'
 import { useLibrary } from '../stores/library'
 import { useReader } from '../stores/reader'
+import { useReaderRouting } from '../composables/useReaderRouting'
 import { useReadingPlan } from '../stores/readingPlan'
 import { useSettings } from '../stores/settings'
 import { useTtsProvider } from '../stores/ttsProvider'
@@ -161,6 +166,126 @@ describe('translation picker labels', () => {
     expect(option.text()).toBe('Geneva 1599')
     await option.trigger('click')
     expect(pick).toHaveBeenCalledExactlyOnceWith(module.name)
+  })
+})
+
+describe('returning to Read from Search', () => {
+  async function mountRoutes() {
+    const pinia = getActivePinia()!
+    vi.spyOn(useLibrary(), 'load').mockResolvedValue(true)
+    vi.spyOn(useSemanticIndex(), 'load').mockResolvedValue()
+    vi.spyOn(api, 'search').mockResolvedValue([])
+    const router = createAppRouter(createMemoryHistory())
+    wrapper.unmount()
+    useUi().$dispose()
+    await router.push('/read')
+    const Root = defineComponent({
+      setup() {
+        useReaderRouting(ref(true))
+        return () => h(RouterView)
+      }
+    })
+    wrapper = mount(Root, { attachTo: document.body, global: { plugins: [pinia, router] } })
+    await flushPromises()
+    return router
+  }
+
+  it('restores the chapter offset after leaving Read for Search', async () => {
+    const router = await mountRoutes()
+    wrapper.get<HTMLElement>('.body').element.scrollTop = 420
+    await router.push({ name: 'search', query: { related: 'Word' } })
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Search your library')
+    await router.push('/read')
+    await flushPromises()
+    expect(wrapper.get<HTMLElement>('.body').element.scrollTop).toBe(420)
+  })
+
+  it('returns to the same page after visiting Search in paged mode', async () => {
+    const stylesheet = document.createElement('style')
+    stylesheet.textContent = '.reading { column-gap: 8px; }'
+    document.head.append(stylesheet)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function(this: HTMLElement) {
+      return this.classList.contains('reading') ? 300 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function(this: HTMLElement) {
+      return this.classList.contains('reading') ? 916 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+      return new DOMRect(0, 0, this.classList.contains('reading') ? 300 : 0, 700)
+    })
+    try {
+      useSettings().setReadingMode('pages')
+      const router = await mountRoutes()
+      expect(wrapper.get('.page-navigation [role="status"]').text()).toContain('Page 1 of 3')
+      await wrapper.get('button[aria-label="Next page"]').trigger('click')
+      expect(wrapper.get('.page-navigation [role="status"]').text()).toContain('Page 2 of 3')
+      await router.push('/search')
+      await flushPromises()
+      await router.push('/read')
+      await flushPromises()
+      expect(wrapper.get('.page-navigation [role="status"]').text()).toContain('Page 2 of 3')
+      expect(wrapper.get<HTMLElement>('.reading').element.scrollLeft).toBe(308)
+    } finally {
+      stylesheet.remove()
+    }
+  })
+
+  it('uses a newly opened verse in the same chapter instead of the old offset', async () => {
+    const reader = useReader()
+    const router = await mountRoutes()
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    vi.spyOn(api, 'chapter').mockResolvedValue({ ...reader.data! })
+    wrapper.get<HTMLElement>('.body').element.scrollTop = 420
+    await router.push('/search')
+    await flushPromises()
+    await router.push('/read/KJV/John/1/2')
+    await flushPromises()
+    expect(reader.selectedVerse).toBe(2)
+    expect(wrapper.get<HTMLElement>('.body').element.scrollTop).toBe(0)
+    expect(scroll.mock.instances).toContain(wrapper.get('[aria-label="Select verse 2"]').element)
+  })
+
+  it('scrolls to a verse opened by clicking a Search result', async () => {
+    const reader = useReader()
+    useLibrary().modules[0].kind = 'scripture'
+    const router = await mountRoutes()
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    const passage = { ...reader.data! }
+    let finishChapter!: (data: ChapterPayload) => void
+    vi.spyOn(api, 'chapter').mockImplementation(() => new Promise((resolve) => {
+      finishChapter = resolve
+    }))
+    vi.mocked(api.search).mockResolvedValue([{
+      kind: 'scripture', module: 'KJV', book: 'John', bookName: 'John',
+      chapter: 1, verse: 2, content: 'The same was in the beginning with God.'
+    }])
+    wrapper.get<HTMLElement>('.body').element.scrollTop = 420
+    await router.push('/search')
+    await flushPromises()
+    await wrapper.get('input.query').setValue('beginning')
+    await wrapper.get('input.query').trigger('keydown.enter')
+    await flushPromises()
+    await wrapper.get('button.result').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('read')
+    finishChapter(passage)
+    await flushPromises()
+    expect(reader.selectedVerse).toBe(2)
+    expect(scroll.mock.instances).toContain(wrapper.get('[aria-label="Select verse 2"]').element)
+  })
+
+  it('starts at the top when Search changes the loaded chapter', async () => {
+    const reader = useReader()
+    const router = await mountRoutes()
+    wrapper.get<HTMLElement>('.body').element.scrollTop = 420
+    await router.push('/search')
+    await flushPromises()
+    reader.chapter = 2
+    reader.data = { ...reader.data!, chapter: 2 }
+    await router.push('/read')
+    await flushPromises()
+    expect(wrapper.get<HTMLElement>('.body').element.scrollTop).toBe(0)
   })
 })
 
