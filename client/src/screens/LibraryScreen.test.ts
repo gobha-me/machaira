@@ -32,6 +32,7 @@ beforeEach(() => {
   wrapper = mount(LibraryScreen, { attachTo: document.body, global: { plugins: [pinia] } })
 })
 afterEach(() => {
+  vi.unstubAllGlobals()
   wrapper.unmount()
   document.body.innerHTML = ''
 })
@@ -550,5 +551,40 @@ describe('library removal while a request is pending', () => {
     expectPending(drawer, false)
     expect(within(dialog).getByRole('alert').textContent?.trim()).toBe(message)
     expect(catalog).not.toHaveBeenCalled()
+  })
+})
+
+describe('shared semantic indexing control', () => {
+  it('limits the indexing control to administrators', async () => {
+    setLibraryRole('member')
+    await nextTick()
+    await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: pathologicalModule.description }))
+    expect(dialog.queryByRole('checkbox')).toBeNull()
+    expect(dialog.getByText('License')).toBeDefined()
+
+    setLibraryRole('admin')
+    await nextTick()
+    const toggle = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Allow AI and semantic indexing for everyone' })
+    expect(toggle.checked).toBe(true)
+    expect(toggle.disabled).toBe(true)
+  })
+
+  it('asks an administrator to confirm the shared use of restricted content', async () => {
+    const module = { ...pathologicalModule, installed: true, aiEligibility: 'review-required' as const }
+    useLibrary().modules = [module]
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal('confirm', confirm)
+    const save = vi.spyOn(api, 'setCorpusPreference').mockResolvedValue(undefined)
+    await nextTick()
+    await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
+    await userEvent.click(dialog.getByRole('checkbox'))
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('shared embedding provider'))
+    expect(save).not.toHaveBeenCalled()
+
+    await userEvent.click(dialog.getByRole('checkbox'))
+    await flushPromises()
+    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true)
   })
 })

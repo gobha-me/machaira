@@ -583,6 +583,32 @@ describe('Settings provider controls', () => {
     }
   })
 
+  it.each(['member', 'admin'] as const)('offers embedding discovery and index controls only to authenticated admins (%s)', async (role) => {
+    const pinia = authenticatedPinia(role)
+    vi.spyOn(useSemanticIndex(pinia), 'load').mockResolvedValue()
+    useUi(pinia).openSemanticSettings()
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      if (role === 'admin') {
+        const admin = wrapper.get('#administration-panel')
+        expect(admin.isVisible()).toBe(true)
+        expect(wrapper.get('#administration-tab').attributes('aria-selected')).toBe('true')
+        expect(admin.get('#embedding-provider-model').element.closest('.discovery-controls')?.querySelector('button.action')).not.toBeNull()
+        expect(admin.find('.semantic-job-actions').exists()).toBe(true)
+        expect(admin.find('.semantic-job-status').exists()).toBe(true)
+      } else {
+        expect(wrapper.find('#administration-panel').exists()).toBe(false)
+        expect(wrapper.find('#embedding-provider-model').exists()).toBe(false)
+        expect(wrapper.find('#embedding-provider-api-key').exists()).toBe(false)
+        expect(wrapper.find('.semantic-job-actions').exists()).toBe(false)
+        expect(wrapper.get('#preferences-panel .semantic-job-status').isVisible()).toBe(true)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('labels active deployment defaults, scrolls to Semantic search, and permits account overrides and opt-out', async () => {
     const pinia = authenticatedPinia('admin')
     const semantic = useSemanticIndex(pinia)
@@ -1042,14 +1068,15 @@ describe('durable semantic rebuild controls', () => {
   it('C3 shows textual status beneath Rebuild, disables it while building and cancels once; C5 throttles live announcements', async () => {
     vi.restoreAllMocks()
     vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
-    const pinia = createPinia()
+    const pinia = authenticatedPinia('admin')
     const semantic = useSemanticIndex(pinia)
     semantic.provider = { kind: 'local', baseUrl: 'http://localhost:1234/v1', model: 'tiny', batchSize: 32, hasApiKey: false }
     const ready = { ...semantic.status, state: 'ready' as const, chunkCount: 100, modules: ['WEB'], model: 'tiny', updatedAt: 1 }
     const running = (percent: number) => ({ ...ready, state: 'building' as const, job: { planned: 100, processed: percent, percent, restarted: false, retries: 0, startedAt: 2 } })
     semantic.status = ready
     const start = vi.spyOn(api, 'rebuildSemanticIndex').mockResolvedValue(running(41))
-    const poll = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(running(42))
+    vi.spyOn(api, 'embeddingProvider').mockResolvedValue(semantic.provider)
+    const poll = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValueOnce(ready).mockResolvedValue(running(42))
     const cancel = vi.spyOn(api, 'cancelSemanticIndexRebuild').mockResolvedValue({ ...ready, lastError: 'Cancelled. The previous index is still in use.', lastErrorAt: 3 })
     vi.stubGlobal('confirm', vi.fn(() => true))
     const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
@@ -1062,6 +1089,8 @@ describe('durable semantic rebuild controls', () => {
       const live = () => status().get('[aria-live="polite"]').text()
       expect(badge()).toBe('Ready')
       expect(button('Cancel')).toBeUndefined()
+      expect(poll).toHaveBeenCalledOnce()
+      poll.mockClear()
       await button('Rebuild')!.trigger('click')
       await vi.advanceTimersByTimeAsync(0)
       expect(start).toHaveBeenCalledOnce()

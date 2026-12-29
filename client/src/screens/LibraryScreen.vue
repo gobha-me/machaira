@@ -105,10 +105,14 @@ async function importFile(event: Event): Promise<void> {
   input.value = ''
 }
 
-async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
+async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<void> {
+  const enabled = input.checked
   if (enabled && module.aiEligibility === 'review-required') {
-    const accepted = window.confirm(`Allow ${module.name} to be sent to your configured embedding provider? Review its license first: ${module.distributionLicense || 'license not specified'}.`)
-    if (!accepted) return
+    const accepted = window.confirm(`Allow ${module.name} to be sent to the shared embedding provider? Review its license first: ${module.distributionLicense || 'license not specified'}.`)
+    if (!accepted) {
+      input.checked = false
+      return
+    }
   }
   await library.setAiEnabled(module, enabled)
 }
@@ -356,7 +360,7 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
           >{{ book }}</span>
         </div>
         <label
-          v-if="selected.installed && !selectedInstalling && (selected.kind === 'scripture' || selected.kind === 'general-book')"
+          v-if="auth.isAdmin && selected.installed && !selectedInstalling && (selected.kind === 'scripture' || selected.kind === 'general-book')"
           class="ai-toggle"
         >
           <input
@@ -365,10 +369,10 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
             aria-describedby="library-ai-indexing-help"
             :checked="selected.aiEligibility === 'public-domain' || library.preferences[selected.name]"
             :disabled="selected.aiEligibility === 'public-domain'"
-            @change="toggleAi(selected, ($event.target as HTMLInputElement).checked)"
+            @change="toggleAi(selected, $event.target as HTMLInputElement)"
           >
           <span>
-            <strong id="library-ai-indexing-label">Allow AI and semantic indexing</strong>
+            <strong id="library-ai-indexing-label">Allow AI and semantic indexing for everyone</strong>
             <small id="library-ai-indexing-help">{{ selected.aiEligibility === 'public-domain' ? 'Automatically eligible: repository marks this public domain.' : 'Off until you review the license and opt in.' }}</small>
           </span>
         </label>

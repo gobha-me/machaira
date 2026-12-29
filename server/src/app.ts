@@ -20,12 +20,14 @@ import { registerStudy } from './routes/study.js'
 import { registerCommentary } from './routes/commentary.js'
 import { SecretStore } from './secrets.js'
 import { migrateStudyPartnerProvider } from './study-partner-provider.js'
+import { migrateSharedEmbeddingProvider, needsSharedEmbeddingCatalog } from './shared-embedding-provider.js'
+import { listInstalledModules } from './sword.js'
 import { PersonalDataService } from './personal-data.js'
 import { registerPersonalData } from './routes/personal-data.js'
 import { AiProviderService } from './ai.js'
 import { ChatConversationService } from './chat.js'
 import { registerAi } from './routes/ai.js'
-import { EmbeddingProviderService, SemanticIndexService } from './semantic.js'
+import { SharedEmbeddingProviderService, SemanticIndexService } from './semantic.js'
 import { registerSemantic } from './routes/semantic.js'
 import { ConnectionsService } from './connections.js'
 import { registerConnections } from './routes/connections.js'
@@ -101,13 +103,22 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const secrets = new SecretStore(db, options.secretKey)
   try {
     migrateStudyPartnerProvider(db, secrets)
+    if (needsSharedEmbeddingCatalog(db)) {
+      const modules = await listInstalledModules()
+      const provider = defaults.embeddings
+      migrateSharedEmbeddingProvider(db, secrets, {
+        modules, defaultProvider: provider && { kind: 'local', baseUrl: provider.baseUrl, model: provider.model }
+      })
+    } else {
+      migrateSharedEmbeddingProvider(db, secrets)
+    }
   } catch (error) {
     db.close()
     throw error
   }
   const ai = new AiProviderService(db, secrets)
   const chats = new ChatConversationService(db)
-  const embeddingProviders = new EmbeddingProviderService(db, secrets, defaults.embeddings)
+  const embeddingProviders = new SharedEmbeddingProviderService(db, secrets, defaults.embeddings)
   const semanticIndex = new SemanticIndexService(db, embeddingProviders, undefined, { logError: (error) => app.log.error(error) })
   const crossReferences = (options.registerFeatureRoutes ?? true)
     ? new CrossReferenceService(options.databasePath === ':memory:' ? ':memory:' : join(dirname(options.databasePath), 'cross-references.sqlite'))

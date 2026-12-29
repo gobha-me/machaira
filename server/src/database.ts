@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { storedFailure } from './semantic-errors.js'
 
-const SCHEMA_VERSION = 20
+const SCHEMA_VERSION = 21
 
 export type MachairaDatabase = Database.Database
 
@@ -474,6 +474,87 @@ export function openDatabase(filename: string): MachairaDatabase {
       `)
       db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
         .run(20, Date.now())
+    })()
+  }
+
+  if (current.version < 21) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE shared_embedding_provider (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          kind TEXT CHECK (kind IN ('openai-compatible', 'local')),
+          base_url TEXT,
+          model TEXT,
+          batch_size INTEGER CHECK (batch_size BETWEEN 1 AND 64),
+          use_default INTEGER NOT NULL DEFAULT 1 CHECK (use_default IN (0, 1)),
+          CHECK (
+            (kind IS NULL AND base_url IS NULL AND model IS NULL AND batch_size IS NULL)
+            OR (kind IS NOT NULL AND base_url IS NOT NULL AND model IS NOT NULL AND batch_size IS NOT NULL)
+          )
+        );
+        CREATE TABLE shared_corpus_module_preferences (
+          module TEXT PRIMARY KEY NOT NULL,
+          ai_enabled INTEGER NOT NULL CHECK (ai_enabled IN (0, 1)),
+          license_acknowledged_at INTEGER,
+          source_identity TEXT,
+          updated_at INTEGER NOT NULL,
+          CHECK (ai_enabled = 0 OR license_acknowledged_at IS NOT NULL)
+        );
+        CREATE TABLE shared_semantic_index_runs (
+          id TEXT PRIMARY KEY NOT NULL,
+          deployment_id INTEGER NOT NULL DEFAULT 1 CHECK (deployment_id = 1),
+          provider_signature TEXT NOT NULL,
+          module_signature TEXT NOT NULL,
+          dimension INTEGER,
+          status TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('building', 'ready', 'failed')),
+          chunk_count INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          error TEXT,
+          error_code TEXT,
+          planned INTEGER NOT NULL DEFAULT 0,
+          restarted INTEGER NOT NULL DEFAULT 0,
+          retries INTEGER NOT NULL DEFAULT 0,
+          trigger TEXT CHECK (trigger IN ('manual', 'restart')),
+          indexed_source_count INTEGER,
+          skipped_empty_count INTEGER NOT NULL DEFAULT 0,
+          skipped_too_long_count INTEGER,
+          split_count INTEGER NOT NULL DEFAULT 0,
+          truncated_count INTEGER NOT NULL DEFAULT 0,
+          checkpoint_json TEXT,
+          restart_status TEXT,
+          CHECK ((status = 'building' AND completed_at IS NULL)
+              OR (status != 'building' AND completed_at IS NOT NULL))
+        );
+        CREATE UNIQUE INDEX shared_semantic_one_build
+          ON shared_semantic_index_runs(deployment_id) WHERE status = 'building';
+        CREATE TABLE shared_semantic_manual_starts (
+          run_id TEXT PRIMARY KEY NOT NULL,
+          deployment_id INTEGER NOT NULL DEFAULT 1 CHECK (deployment_id = 1),
+          started_at INTEGER NOT NULL
+        );
+        CREATE INDEX shared_semantic_manual_start_times ON shared_semantic_manual_starts(started_at);
+        CREATE TABLE shared_semantic_chunks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id TEXT NOT NULL REFERENCES shared_semantic_index_runs(id) ON DELETE CASCADE,
+          module TEXT NOT NULL,
+          book TEXT NOT NULL,
+          book_name TEXT NOT NULL,
+          chapter INTEGER NOT NULL,
+          verse INTEGER NOT NULL,
+          content TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('scripture', 'general-book')),
+          locator TEXT,
+          part INTEGER NOT NULL DEFAULT 0,
+          UNIQUE (run_id, module, book, chapter, verse, part)
+        );
+        CREATE TABLE shared_semantic_active_index (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          run_id TEXT NOT NULL REFERENCES shared_semantic_index_runs(id) ON DELETE CASCADE
+        );
+      `)
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+        .run(21, Date.now())
     })()
   }
 

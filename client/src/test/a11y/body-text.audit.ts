@@ -598,7 +598,7 @@ test('a proved short uppercase leaf does not require native ownership for the bo
 })
 
 test('library AI indexing guidance meets the body text minimums', async ({ page, context }) => {
-  const mock = await mockApp(context, 'paper', false)
+  const mock = await mockApp(context, 'paper', false, { role: 'admin' })
   await page.goto('/#/library')
   await page.locator('.source-card').filter({ hasText: 'Book of Enoch' }).getByRole('button', { name: 'Details' }).click()
   const drawer = page.getByRole('dialog')
@@ -611,7 +611,7 @@ test('library AI indexing guidance meets the body text minimums', async ({ page,
   })
   expect.soft(size, 'Library installed details .ai-toggle small font-size in px').toBeGreaterThanOrEqual(16)
   expect(ratio, 'Library installed details .ai-toggle small line-height ratio').toBeGreaterThanOrEqual(1.499)
-  const toggle = drawer.getByRole('checkbox', { name: 'Allow AI and semantic indexing', exact: true })
+  const toggle = drawer.getByRole('checkbox', { name: 'Allow AI and semantic indexing for everyone', exact: true })
   await expect(toggle).toHaveAccessibleDescription('Automatically eligible: repository marks this public domain.')
   await expect(toggle).toBeDisabled()
   await guidance.scrollIntoViewIfNeeded()
@@ -676,7 +676,7 @@ const incompleteCatalog: CatalogPayload = {
 for (const width of widths) {
   test(`Library AI indexing help and row padding activate the enabled checkbox at ${width}px`, async ({ page, context }) => {
     await page.setViewportSize({ width, height: 900 })
-    const mock = await mockApp(context, 'paper')
+    const mock = await mockApp(context, 'paper', false, { role: 'admin' })
     await page.route('http://127.0.0.1:4178/api/catalog', route => {
       if (route.request().method() !== 'GET') return route.fallback()
       const translation = incompleteCatalog.modules[0]!
@@ -704,7 +704,7 @@ for (const width of widths) {
     page.on('dialog', dialog => dialog.accept())
     const drawer = await openAvailableLibraryDetails(page)
     const row = drawer.locator('label.ai-toggle')
-    const toggle = row.getByRole('checkbox', { name: 'Allow AI and semantic indexing', exact: true })
+    const toggle = row.getByRole('checkbox', { name: 'Allow AI and semantic indexing for everyone', exact: true })
     const help = row.locator('small')
     await expect(toggle).toBeEnabled()
     await expect(toggle).toHaveAccessibleDescription('Off until you review the license and opt in.')

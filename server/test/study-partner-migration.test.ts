@@ -45,9 +45,15 @@ test('v19 carry-over copies the earliest configured admin and retains every lega
   const configs = db.prepare('SELECT * FROM ai_provider_configs ORDER BY user_id').all()
   const keys = db.prepare('SELECT * FROM user_secrets ORDER BY user_id').all()
   db.exec(`
+    DROP TABLE shared_semantic_active_index;
+    DROP TABLE shared_semantic_chunks;
+    DROP TABLE shared_semantic_index_runs;
+    DROP TABLE shared_semantic_manual_starts;
+    DROP TABLE shared_corpus_module_preferences;
+    DROP TABLE shared_embedding_provider;
     DROP TABLE study_partner_provider;
     DROP TABLE deployment_secrets;
-    DELETE FROM schema_migrations WHERE version = 20;
+    DELETE FROM schema_migrations WHERE version >= 20;
   `)
   db.close()
 

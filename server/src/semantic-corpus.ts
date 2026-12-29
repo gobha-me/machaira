@@ -1,0 +1,110 @@
+import type { MachairaDatabase } from './database.js'
+import { SemanticInputError } from './semantic-errors.js'
+import type { IndexModule } from './semantic-index-signatures.js'
+
+export function parseCorpusPreference(input: unknown): { module: string; enabled: boolean } {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new SemanticInputError('Corpus preference is required')
+  const body = input as Record<string, unknown>
+  if (typeof body.module !== 'string' || !body.module.trim()) throw new SemanticInputError('Module is required')
+  const module = body.module.trim()
+  if (module.length > 200) throw new SemanticInputError('Module is too long')
+  if (typeof body.enabled !== 'boolean') throw new SemanticInputError('enabled must be a boolean')
+  if (body.enabled && body.licenseAcknowledged !== true) {
+    throw new SemanticInputError('Acknowledge the module license before enabling AI processing')
+  }
+  return { module, enabled: body.enabled }
+}
+
+interface SharedPreference {
+  module: string
+  enabled: number
+  source_identity: string | null
+}
+
+function uniqueInstalledModules<T extends IndexModule>(installed: readonly T[]): Map<string, T | null> {
+  const modules = new Map<string, T | null>()
+  for (const module of installed) {
+    modules.set(module.name, modules.has(module.name) ? null : module)
+  }
+  return modules
+}
+
+function supportsIndex(module: IndexModule): boolean {
+  return !module.locked && (module.kind === 'scripture' || module.kind === 'general-book')
+}
+
+function sourceIdentity(module: IndexModule): string | null {
+  const repository = module.repository?.trim()
+  const version = module.version?.trim()
+  const license = module.distributionLicense?.trim()
+  if (!repository || !version || !license) return null
+  return JSON.stringify([repository, module.name, version, module.kind, license])
+}
+
+function acknowledged(module: IndexModule, preference: SharedPreference | undefined): boolean {
+  if (preference?.enabled !== 1) return false
+  if (module.aiEligibility === 'public-domain') return true
+  const currentSource = sourceIdentity(module)
+  return currentSource !== null && currentSource === preference.source_identity
+}
+
+/** Deployment corpus preferences. Callers authorize writes with the administrator route. */
+export class SharedSemanticCorpus {
+  constructor(private readonly db: MachairaDatabase) {}
+
+  private preferenceRows(): SharedPreference[] {
+    return this.db.prepare(`
+      SELECT module, ai_enabled AND license_acknowledged_at IS NOT NULL AS enabled, source_identity
+      FROM shared_corpus_module_preferences
+    `).all() as SharedPreference[]
+  }
+
+  preferences(installed: readonly IndexModule[]): Record<string, boolean> {
+    const catalog = uniqueInstalledModules(installed)
+    return Object.fromEntries(this.preferenceRows().map(preference => {
+      const module = catalog.get(preference.module)
+      return [preference.module, Boolean(module && supportsIndex(module) && acknowledged(module, preference))]
+    }))
+  }
+
+  setPreference(input: unknown, installed: readonly IndexModule[]): { module: string; enabled: boolean } {
+    const preference = parseCorpusPreference(input)
+    let identity: string | null = null
+    if (preference.enabled) {
+      const module = uniqueInstalledModules(installed).get(preference.module)
+      if (!module || !supportsIndex(module)) {
+        throw new SemanticInputError('The installed module is unavailable or ambiguous')
+      }
+      identity = sourceIdentity(module)
+      if (module.aiEligibility !== 'public-domain' && identity === null) {
+        throw new SemanticInputError('The installed module source or license could not be verified')
+      }
+    }
+    const now = Date.now()
+    this.db.prepare(`
+      INSERT INTO shared_corpus_module_preferences (module, ai_enabled, license_acknowledged_at, source_identity, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(module) DO UPDATE SET
+        ai_enabled = excluded.ai_enabled,
+        license_acknowledged_at = CASE
+          WHEN excluded.ai_enabled = 1 THEN excluded.license_acknowledged_at
+          ELSE shared_corpus_module_preferences.license_acknowledged_at
+        END,
+        source_identity = CASE
+          WHEN excluded.ai_enabled = 1 THEN excluded.source_identity
+          ELSE shared_corpus_module_preferences.source_identity
+        END,
+        updated_at = excluded.updated_at
+    `).run(preference.module, preference.enabled ? 1 : 0, preference.enabled ? now : null, identity, now)
+    return preference
+  }
+
+  eligibleModules<T extends IndexModule>(installed: readonly T[]): T[] {
+    const catalog = uniqueInstalledModules(installed)
+    const preferences = new Map(this.preferenceRows().map(preference => [preference.module, preference]))
+    return installed
+      .filter(module => catalog.get(module.name) === module && supportsIndex(module))
+      .filter(module => module.aiEligibility === 'public-domain' || acknowledged(module, preferences.get(module.name)))
+      .sort((left, right) => left.name.localeCompare(right.name))
+  }
+}

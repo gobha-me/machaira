@@ -34,6 +34,12 @@ export function rollbackSemanticV15(db: MachairaDatabase): void {
       DROP TABLE semantic_chunks;
       ALTER TABLE semantic_chunks_v14 RENAME TO semantic_chunks;
       CREATE INDEX semantic_chunks_by_run ON semantic_chunks(run_id);
+      DROP TABLE shared_semantic_active_index;
+      DROP TABLE shared_semantic_chunks;
+      DROP TABLE shared_semantic_index_runs;
+      DROP TABLE shared_semantic_manual_starts;
+      DROP TABLE shared_corpus_module_preferences;
+      DROP TABLE shared_embedding_provider;
       DROP TABLE study_partner_provider;
       DROP TABLE deployment_secrets;
       DELETE FROM schema_migrations WHERE version >= 15;

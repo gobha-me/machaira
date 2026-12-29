@@ -102,12 +102,25 @@ If no administrator had a saved configuration, set up a provider there. If
 you need to roll back, restore the pre-upgrade database and its matching secret
 key with the previous version of the app.
 
+### Upgrading to shared semantic search
+
+Before upgrading, follow the database and secret-key backup procedure above.
+The upgrade uses the saved embedder from the earliest-created administrator
+who configured one. A compatible ready index may carry over with it. Existing
+per-user index and configuration records are retained.
+
+In **Settings → Administration**, verify the shared embeddings provider and
+check the index status. Rebuild there if no usable index carried over. A
+non-public-domain module needs an administrator’s consent for its current
+source and license. Review the shared indexing choices in the Library if the
+upgrade couldn’t verify an older acknowledgement.
+
 ## Bring your own models (optional)
 
 Reading, study, exact search and the library need no AI provider. The rest is opt-in and set up in **Settings**.
 
 - **Study partner.** An administrator connects an OpenAI-compatible service, Anthropic, or a local server such as Ollama in **Settings → Administration**.
-- **Semantic search.** Uses a separate embeddings provider, so it can differ from your chat provider.
+- **Semantic search.** An administrator configures a shared embeddings provider and rebuilds the index in **Settings → Administration**. Members search the shared index.
 - **Voice.** Read-aloud and voice input use an order you set: browser, local (Speaches, Kokoro) or cloud. Cloud stays off until you add it.
 - **Your keys.** Provider keys are encrypted and used only on the server.
 
