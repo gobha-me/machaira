@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, type Stats } from 'node:fs'
 import { lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
@@ -11,6 +11,8 @@ const CACHE_KEY = /^[A-Za-z0-9_-]{43}$/
 const STAGING_FILE = /^\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const AUDIO_CONTENT_TYPE = /^audio\/[a-z0-9!#$&^_.+-]+$/
 const directoryOperations = new Map<string, Promise<void>>()
+// Cache instances sharing a directory must see the same successful removals.
+const directoryModuleGenerations = new Map<string, Map<string, number>>()
 let lastAccessMs = 0
 
 interface CacheFile {
@@ -35,7 +37,8 @@ interface StoredAudio extends TtsAudio {
 
 interface Flight {
   controller: AbortController
-  associations: Associations
+  modules: Map<string, number>
+  associationsIncomplete: boolean
   subscribers: number
   persisting: boolean
   result: Promise<TtsAudio>
@@ -102,25 +105,74 @@ export class TtsAudioCache {
     key: string,
     module: string | undefined,
     signal: AbortSignal | undefined,
-    generate: (signal?: AbortSignal) => Promise<TtsAudio>
+    generate: (signal?: AbortSignal) => Promise<TtsAudio>,
+    generation = module === undefined ? 0 : this.moduleGeneration(module)
   ): Promise<TtsAudio> {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (!CACHE_KEY.test(key)) return generate(signal)
+    if (module !== undefined && generation !== this.moduleGeneration(module)) return generate(signal)
     let flight = this.flights.get(key)
     if (!flight) {
       const controller = new AbortController()
       // The microtask runs after the flight is registered and the first
       // subscriber has recorded its translation.
       const started: Flight = {
-        controller, associations: { modules: new Set(), incomplete: false },
+        controller, modules: new Map(), associationsIncomplete: false,
         subscribers: 0, persisting: false,
         result: Promise.resolve().then(() => this.loadOrGenerate(key, started, generate))
       }
       this.flights.set(key, started)
       flight = started
     }
-    associate(flight.associations, module)
+    const knownModule = isTtsCacheModule(module)
+    if (knownModule && flight.modules.size === MAX_MODULES && !flight.modules.has(module)) {
+      for (const [name, admitted] of flight.modules) {
+        if (admitted !== this.moduleGeneration(name)) flight.modules.delete(name)
+      }
+    }
+    if (knownModule && (flight.modules.size < MAX_MODULES || flight.modules.has(module))) {
+      flight.modules.set(module, generation)
+    } else {
+      flight.associationsIncomplete = true
+    }
     return this.subscribe(key, flight, signal)
+  }
+
+  moduleGeneration(module: string): number {
+    return directoryModuleGenerations.get(this.directory)?.get(module) ?? 0
+  }
+
+  removeModule(module: string, invalidateFlights = true): Promise<void> {
+    return this.withDirectory(async () => {
+      // A retry on an already absent module can remove old disk links without
+      // creating generations for arbitrary absent names.
+      if (invalidateFlights) {
+        let generations = directoryModuleGenerations.get(this.directory)
+        if (!generations) {
+          generations = new Map()
+          directoryModuleGenerations.set(this.directory, generations)
+        }
+        generations.set(module, this.moduleGeneration(module) + 1)
+      }
+
+      const names = await readdir(this.directory).catch((error: unknown) => {
+        if (isMissing(error)) return []
+        throw error
+      })
+      for (const key of names) {
+        if (!CACHE_KEY.test(key)) continue
+        const path = join(this.directory, key)
+        const info = await fileInfo(path)
+        if (!info?.isFile()) continue
+        const entry = await this.read(key)
+        if (!entry?.associations.modules.delete(module)) continue
+        if (!entry.associations.modules.size) {
+          await removeFile(path)
+        } else if (!(await this.write(key, entry, info))) {
+          throw new Error('Could not update cached audio associations')
+        }
+      }
+    })
   }
 
   private subscribe(key: string, flight: Flight, signal?: AbortSignal): Promise<TtsAudio> {
@@ -161,33 +213,59 @@ export class TtsAudioCache {
       signal.throwIfAborted()
       await this.ready
       signal.throwIfAborted()
-      const read = () => this.read(key, signal)
-      const stored = this.maxTotalBytes === undefined ? await read() : await this.withDirectory(read)
+      const hit = await this.withDirectory(async () => {
+        const entry = await this.read(key, signal).catch(() => undefined)
+        signal.throwIfAborted()
+        if (!entry) return
+        flight.persisting = true
+        return { entry, reusable: await this.persistFlight(key, flight, entry, false) }
+      })
       signal.throwIfAborted()
-      const { audio, contentType } = stored ?? await generate(signal)
-      signal.throwIfAborted()
-      flight.persisting = true
-      const associations = stored?.associations ?? { modules: new Set<string>(), incomplete: false }
-      let needsWrite = !stored
-      for (;;) {
-        const members = associations.modules.size
-        const incomplete = associations.incomplete
-        associations.incomplete ||= flight.associations.incomplete
-        for (const module of flight.associations.modules) associate(associations, module)
-        if (!needsWrite && associations.modules.size === members && associations.incomplete === incomplete) break
-        needsWrite = false
-        if (await this.write(key, { audio, contentType, associations })) continue
-        if (!stored) break
-        // The old entry cannot account for this playback without the rewrite.
-        // Regenerate outside the persistence phase so subscribers can cancel.
+      if (hit?.reusable) return { audio: hit.entry.audio, contentType: hit.entry.contentType }
+      if (hit) {
+        // Playback needs a fresh synthesis when the cached audio cannot record its association.
         flight.persisting = false
         if (!flight.subscribers) flight.controller.abort()
         signal.throwIfAborted()
         return await generate(signal)
       }
-      return { audio, contentType }
+      const audio = await generate(signal)
+      signal.throwIfAborted()
+      flight.persisting = true
+      await this.withDirectory(async () => {
+        // Another cache instance may have published this key during synthesis.
+        const current = await this.read(key)
+        const associations = current?.associations ?? { modules: new Set<string>(), incomplete: false }
+        await this.persistFlight(key, flight, { ...audio, associations }, true)
+      }).catch(() => undefined)
+      return audio
     } finally {
       if (this.flights.get(key) === flight) this.flights.delete(key)
+    }
+  }
+
+  private async persistFlight(key: string, flight: Flight, entry: StoredAudio, needsWrite: boolean): Promise<boolean> {
+    const { associations } = entry
+    for (;;) {
+      const members = associations.modules.size
+      const incomplete = associations.incomplete
+      let hasCurrentModule = false
+      for (const [module, generation] of flight.modules) {
+        if (generation !== this.moduleGeneration(module)) continue
+        hasCurrentModule = true
+        associate(associations, module)
+      }
+      associations.incomplete ||= flight.associationsIncomplete
+      // A flight with only removed translations can still deliver its audio.
+      const removed = flight.modules.size > 0 && !hasCurrentModule
+      const unchanged = associations.modules.size === members && associations.incomplete === incomplete
+      if (removed || (!needsWrite && unchanged)) {
+        // Close the flight before yielding so later subscribers check the saved associations.
+        if (this.flights.get(key) === flight) this.flights.delete(key)
+        return true
+      }
+      if (!(await this.write(key, entry))) return false
+      needsWrite = false
     }
   }
 
@@ -239,8 +317,8 @@ export class TtsAudioCache {
     }
   }
 
-  private async read(key: string, signal: AbortSignal): Promise<StoredAudio | undefined> {
-    signal.throwIfAborted()
+  private async read(key: string, signal?: AbortSignal): Promise<StoredAudio | undefined> {
+    signal?.throwIfAborted()
     const path = join(this.directory, key)
     try {
       if (this.maxTotalBytes !== undefined && !(await fileInfo(path))?.isFile()) return undefined
@@ -271,7 +349,7 @@ export class TtsAudioCache {
           || typeof meta.associationsIncomplete !== 'boolean') {
           return undefined
         }
-        if (this.maxTotalBytes !== undefined && !signal.aborted) {
+        if (this.maxTotalBytes !== undefined && signal && !signal.aborted) {
           await file.utimes(info.atimeMs / 1000, nextAccessTime()).catch(() => undefined)
         }
         return {
@@ -281,12 +359,13 @@ export class TtsAudioCache {
       } finally {
         await file.close()
       }
-    } catch {
-      return undefined
+    } catch (error) {
+      if (isMissing(error) || error instanceof SyntaxError) return undefined
+      throw error
     }
   }
 
-  private async write(key: string, entry: StoredAudio): Promise<boolean> {
+  private async write(key: string, entry: StoredAudio, times?: Pick<Stats, 'atimeMs' | 'mtimeMs'>): Promise<boolean> {
     if (!entry.audio.length || entry.audio.length > this.maxAudioBytes || !AUDIO_CONTENT_TYPE.test(entry.contentType)) {
       return false
     }
@@ -295,17 +374,19 @@ export class TtsAudioCache {
       associationsIncomplete: entry.associations.incomplete
     }))
     if (metadata.length > MAX_METADATA_BYTES) return false
-    const limit = this.maxTotalBytes
+    const limit = times ? undefined : this.maxTotalBytes
     if (limit !== undefined && HEADER_BYTES + metadata.length + entry.audio.length > limit) return false
     const header = Buffer.alloc(HEADER_BYTES)
     header.writeUInt32BE(metadata.length, DIGEST_BYTES)
     const digest = createHash('sha256')
       .update(header.subarray(DIGEST_BYTES)).update(metadata).update(entry.audio).digest()
     digest.copy(header)
-    return this.withDirectory(() => this.publish(key, Buffer.concat([header, metadata, entry.audio]), limit))
+    return this.publish(key, Buffer.concat([header, metadata, entry.audio]), limit, times)
   }
 
-  private async publish(key: string, record: Buffer, limit: number | undefined): Promise<boolean> {
+  private async publish(
+    key: string, record: Buffer, limit: number | undefined, times?: Pick<Stats, 'atimeMs' | 'mtimeMs'>
+  ): Promise<boolean> {
     const target = join(this.directory, key)
     const stage = join(this.directory, '.' + randomUUID())
     let staged = false
@@ -318,7 +399,9 @@ export class TtsAudioCache {
       let others: CacheFile[] = []
       try {
         await file.writeFile(record)
-        if (limit !== undefined) {
+        if (times) {
+          await file.utimes(times.atimeMs / 1000, times.mtimeMs / 1000)
+        } else if (limit !== undefined) {
           others = (await this.scanFiles(await readdir(this.directory))).filter((entry) => entry.key !== key)
           const accessed = nextAccessTime()
           await file.utimes(accessed, accessed)

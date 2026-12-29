@@ -397,16 +397,22 @@ export function installModule(
   })
 }
 
-export function uninstallModule(moduleName: string, beforeRemove?: () => void): Promise<boolean> {
+export function uninstallModule(
+  moduleName: string,
+  beforeRemove?: () => void,
+  afterAbsent?: (removed: boolean) => Promise<void>
+): Promise<boolean> {
   return withSword(async () => {
-    // Check presence under the same native lock as removal, so concurrent
-    // uninstall requests cannot both observe the module as installed.
-    if (!installedModulesSync().has(moduleName)) return false
-    const nsi = sword()
-    beforeRemove?.()
-    await nsi.uninstallModule(moduleName)
-    nsi.refreshLocalModules()
-    return true
+    // Keep cleanup inside the native lock so a reinstall cannot race it.
+    const installed = installedModulesSync().has(moduleName)
+    if (installed) {
+      const nsi = sword()
+      beforeRemove?.()
+      await nsi.uninstallModule(moduleName)
+      nsi.refreshLocalModules()
+    }
+    await afterAbsent?.(installed)
+    return installed
   })
 }
 

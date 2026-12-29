@@ -253,6 +253,31 @@ test('cancels speech during pending translation lookup', async (t) => {
   assert.deepEqual(await readdir(directory), [])
 })
 
+test('delivers speech without caching a lookup that became stale during uninstall', { timeout: 10_000 }, async (t) => {
+  let finishLookup!: (installed: boolean) => void
+  const pending = new Promise<boolean>(resolve => { finishLookup = resolve })
+  const lookup = t.mock.fn(async (_module: string) => true)
+  lookup.mock.mockImplementationOnce(() => pending)
+  const { directory, service } = await fixture(t, lookup)
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => audioResponse('fixture audio ' + ++calls))
+  const tts = service()
+  const speech = tts.speech('first', input, undefined, false)
+  assert.equal(lookup.mock.callCount(), 1)
+
+  try {
+    await new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES).removeModule('WEB')
+  } finally {
+    finishLookup(true)
+  }
+  assert.deepEqual(await speech, cachedAudio('fixture audio 1'))
+  assert.deepEqual(await readdir(directory), [])
+
+  // A fresh positive lookup can admit the translation again after reinstall.
+  assert.deepEqual(await tts.speech('first', input, undefined, false), cachedAudio('fixture audio 2'))
+  assert.deepEqual((await readCacheEntry(directory)).metadata.modules, ['WEB'])
+})
+
 test('records legacy missing module identity, retaining the marker on later known cache hits', async (t) => {
   const directory = await cacheDirectory(t)
   const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
@@ -310,6 +335,39 @@ test('failed association persistence regenerates on one flight without cancellin
 
 const key = (letter: string) => letter.repeat(43)
 const cachedAudio = (text: string) => ({ audio: Buffer.from(text), contentType: 'audio/mpeg' })
+
+test('unlinks a removed translation from in-flight synthesis while keeping its audio playable', { timeout: 10_000 }, async (t) => {
+  const directory = await cacheDirectory(t)
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  let markStarted!: () => void
+  let resume!: () => void
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  const paused = new Promise<void>(resolve => { resume = resolve })
+  let calls = 0
+  const generate = async () => {
+    if (++calls === 2) markStarted()
+    await paused
+    return cachedAudio('in-flight audio')
+  }
+  const solo = cache.getOrCreate(key('A'), 'WEB', undefined, generate)
+  const first = cache.getOrCreate(key('B'), 'WEB', undefined, generate)
+  await started
+  const shared = cache.getOrCreate(key('B'), 'KJV', undefined, generate)
+
+  try {
+    await new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES).removeModule('WEB')
+  } finally {
+    resume()
+  }
+  for (const audio of await Promise.all([solo, first, shared])) {
+    assert.deepEqual(audio, cachedAudio('in-flight audio'))
+  }
+  assert.equal(calls, 2)
+  assert.deepEqual(await readdir(directory), [key('B')])
+  assert.deepEqual((await readCacheEntry(directory)).metadata, {
+    contentType: 'audio/mpeg', modules: ['KJV'], associationsIncomplete: false
+  })
+})
 
 function put(cache: TtsAudioCache, letter: string, text = letter.repeat(8)) {
   return cache.getOrCreate(key(letter), 'WEB', undefined, async () => cachedAudio(text))

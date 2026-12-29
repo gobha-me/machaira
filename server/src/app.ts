@@ -196,7 +196,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   if (options.registerFeatureRoutes ?? true) {
     await registerCrossReferenceMap(app, new CrossReferenceMapService(crossReferences!), semanticIndex)
-    await registerSources(app, new SharedSemanticCorpus(db))
+    await registerSources(app, new SharedSemanticCorpus(db), options.ttsAudioCache)
     await registerRead(app, crossReferences!)
     await registerStudy(app)
     await registerCommentary(app)

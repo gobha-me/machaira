@@ -93,3 +93,35 @@ test('failed invalidation prevents replacing or removing the installed source', 
   assert.equal(install.mock.callCount(), 0)
   assert.equal(uninstall.mock.callCount(), 0)
 })
+
+test('holds native installation until cached audio cleanup observes the absent module', async t => {
+  const module = { name: 'Edition', type: 'Biblical Texts' }
+  let installed = true
+  t.mock.method(NodeSwordInterface.prototype, 'getAllLocalModules', (type: string) => (
+    installed && type === 'BIBLE' ? [module] : []
+  ))
+  t.mock.method(NodeSwordInterface.prototype, 'getRepoNames', () => ['CrossWire'])
+  t.mock.method(NodeSwordInterface.prototype, 'isModuleAvailableInRepo', () => true)
+  t.mock.method(NodeSwordInterface.prototype, 'uninstallModule', async () => { installed = false })
+  const install = t.mock.method(NodeSwordInterface.prototype, 'installModule', async () => { installed = true })
+  t.mock.method(NodeSwordInterface.prototype, 'refreshLocalModules', () => {})
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const removal = uninstallModule('Edition', undefined, async removed => {
+    assert.equal(removed, true)
+    assert.equal(installed, false)
+    started.resolve()
+    await finish.promise
+  })
+  await started.promise
+  const replacement = installModule('CrossWire', 'Edition', () => {})
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(install.mock.callCount(), 0)
+  } finally {
+    finish.resolve()
+  }
+  assert.equal(await removal, true)
+  await replacement
+  assert.equal(installed, true)
+})

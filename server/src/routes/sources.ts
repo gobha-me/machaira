@@ -20,11 +20,14 @@ import {
 } from '../sword.js'
 import { importSwordZip, SwordImportError, validSwordModuleName } from '../sword-import.js'
 import type { SharedSemanticCorpus } from '../semantic-corpus.js'
+import type { TtsAudioCache } from '../tts-cache.js'
 
 const VALID_TYPES: ModuleType[] = ['BIBLE', 'GENBOOK', 'DICT', 'COMMENTARY']
 
 export async function registerSources(
-  app: FastifyInstance, corpus?: Pick<SharedSemanticCorpus, 'catalogForConsent' | 'invalidateModuleSource'>
+  app: FastifyInstance,
+  corpus?: Pick<SharedSemanticCorpus, 'catalogForConsent' | 'invalidateModuleSource'>,
+  audioCache?: Pick<TtsAudioCache, 'removeModule'>
 ): Promise<void> {
   const consentCatalog = (modules: RepoModuleInfo[]) => corpus?.catalogForConsent(modules) ?? modules
   app.get('/api/repositories', async () => {
@@ -99,9 +102,26 @@ export async function registerSources(
     if (!validSwordModuleName(moduleName) || moduleName === '.' || moduleName === '..') {
       return reply.code(400).send({ error: 'Invalid module' })
     }
+    let cleanupFailed = false
+    const cleanup = audioCache && (async (removed: boolean) => {
+      try {
+        await audioCache.removeModule(moduleName, removed)
+      } catch (error) {
+        cleanupFailed = true
+        req.log.error({ err: error }, 'Speech cache cleanup failed')
+      }
+    })
     try {
       const invalidate = corpus && (() => corpus.invalidateModuleSource(moduleName))
-      const removed = invalidate ? await uninstallModule(moduleName, invalidate) : await uninstallModule(moduleName)
+      let removed: boolean
+      if (cleanup) {
+        removed = await uninstallModule(moduleName, invalidate, cleanup)
+      } else {
+        removed = invalidate ? await uninstallModule(moduleName, invalidate) : await uninstallModule(moduleName)
+      }
+      if (cleanupFailed) {
+        return reply.code(500).send({ error: 'Module is not installed. Speech cache cleanup failed.' })
+      }
       if (!removed) return reply.code(404).send({ error: 'Module is not installed' })
       return { ok: true }
     } catch (error) {

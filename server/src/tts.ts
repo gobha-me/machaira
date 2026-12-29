@@ -500,6 +500,8 @@ export class TtsService {
     }
     const module = body.module
     if (!this.audioCache || !isTtsCacheModule(module) || signal?.aborted) return generate(signal)
+    // An uninstall can complete before this installation check returns.
+    const generation = this.audioCache.cache.moduleGeneration(module)
     const installed = this.audioCache.isInstalledBible(module).catch(() => false)
     const cacheable = await waitForTranslationLookup(installed, signal)
     if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
@@ -511,7 +513,7 @@ export class TtsService {
       selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
     ])
     try {
-      return await this.audioCache.cache.getOrCreate(key, module, signal, generate)
+      return await this.audioCache.cache.getOrCreate(key, module, signal, generate, generation)
     } catch (error) {
       if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
       throw error
