@@ -24,7 +24,7 @@ import { migrateSharedEmbeddingProvider, needsSharedEmbeddingCatalog, pendingLeg
 import { checkLegacyEmbeddingSources } from './shared-embedding-source-check.js'
 import { sharedModuleSignature } from './semantic-index-signatures.js'
 import { SharedSemanticCorpus } from './semantic-corpus.js'
-import { listInstalledModules } from './sword.js'
+import * as sword from './sword.js'
 import { PersonalDataService } from './personal-data.js'
 import { registerPersonalData } from './routes/personal-data.js'
 import { AiProviderService } from './ai.js'
@@ -109,11 +109,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   try {
     migrateStudyPartnerProvider(db, secrets)
     if (needsSharedEmbeddingCatalog(db)) {
-      const modules = await listInstalledModules()
+      const modules = await sword.listInstalledModules()
       const provider = defaults.embeddings
       const runId = pendingLegacyEmbeddingRunId(db)
       const proof = runId === undefined ? undefined : await checkLegacyEmbeddingSources(db, runId, modules)
-      const currentModules = proof ? await listInstalledModules() : modules
+      const currentModules = proof ? await sword.listInstalledModules() : modules
       const catalogStable = sharedModuleSignature(modules) === sharedModuleSignature(currentModules)
       const verifiedRunId = proof?.verified && catalogStable ? runId : undefined
       const unverifiedConsentModules = !proof ? undefined
@@ -138,7 +138,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ? new CrossReferenceService(options.databasePath === ':memory:' ? ':memory:' : join(dirname(options.databasePath), 'cross-references.sqlite'))
     : undefined
   const connections = new ConnectionsService(semanticIndex, undefined, crossReferences)
-  const tts = new TtsService(db, secrets, defaults.tts, options.ttsAudioCache)
+  const tts = new TtsService(db, secrets, defaults.tts, options.ttsAudioCache && {
+    cache: options.ttsAudioCache, isInstalledBible: sword.isInstalledBible
+  })
   const stt = new SttService(db, secrets, defaults.stt)
   const providerDiscovery = new ProviderDiscoveryService(db, secrets)
   const deploymentProviders = new DeploymentProviderService(defaults)

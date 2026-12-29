@@ -34,7 +34,7 @@ async function cacheDirectory(t: TestContext) {
   return directory
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, isInstalledBible = async (_module: string) => true) {
   const directory = await cacheDirectory(t)
   const db = openDatabase(':memory:')
   t.after(() => db.close())
@@ -43,7 +43,9 @@ async function fixture(t: TestContext) {
       .run(id, id, id, 'unused', 'member')
   }
   const secrets = new SecretStore(db, Buffer.alloc(32, 5))
-  const service = (root = directory) => new TtsService(db, secrets, bundled, new TtsAudioCache(root, MAX_TTS_AUDIO_BYTES))
+  const service = (root = directory) => new TtsService(db, secrets, bundled, {
+    cache: new TtsAudioCache(root, MAX_TTS_AUDIO_BYTES), isInstalledBible
+  })
   return { directory, service }
 }
 
@@ -195,21 +197,55 @@ test('keeps bounded associations and persists overflow across cache hits and res
   assert.equal(provider.mock.callCount(), 1)
 })
 
-test('records legacy missing module identity, retaining the marker on later known cache hits', async (t) => {
-  const { directory, service } = await fixture(t)
-  const provider = t.mock.method(globalThis, 'fetch', async () => audioResponse('one synthesis'))
+test('bypasses disk for uninstalled modules, previews, and unavailable installation checks', async (t) => {
+  let installed = false
+  const lookup = t.mock.fn(async (module: string) => {
+    if (module === 'Unavailable') throw new Error('fixture lookup failure')
+    return installed && module === input.module
+  })
+  const { directory, service } = await fixture(t, lookup)
   const tts = service()
-  await tts.speech('first', input, undefined, false)
+  let generation = 0
+  t.mock.method(globalThis, 'fetch', async () => audioResponse('audio ' + ++generation))
+  const { module: _module, ...preview } = input
+  const speak = async (request: object) => (await tts.speech('first', request, undefined, false)).audio.toString()
+
+  assert.equal(await speak(preview), 'audio 1')
+  assert.equal(await speak({ ...input, module: ' ' }), 'audio 2')
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.equal(await speak(input), 'audio 3')
+  assert.deepEqual(await readdir(directory), [])
+
+  installed = true
+  assert.equal(await speak(input), 'audio 4')
+  assert.equal(await speak(input), 'audio 4')
+  const entry = await readCacheEntry(directory)
+
+  installed = false
+  assert.equal(await speak(input), 'audio 5')
+  assert.equal(await speak(preview), 'audio 6')
+  assert.equal(await speak({ ...input, module: 'Unavailable' }), 'audio 7')
+  assert.deepEqual(await readCacheEntry(directory), entry)
+  assert.deepEqual(lookup.mock.calls.map(call => call.arguments), [
+    ['WEB'], ['WEB'], ['WEB'], ['WEB'], ['Unavailable']
+  ])
+})
+
+test('records legacy missing module identity, retaining the marker on later known cache hits', async (t) => {
+  const directory = await cacheDirectory(t)
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  const generate = t.mock.fn(async () => cachedAudio('one synthesis'))
+  await cache.getOrCreate(key('A'), 'WEB', undefined, generate)
   assert.equal((await readCacheEntry(directory)).metadata.associationsIncomplete, false)
 
-  const legacy = { provider: input.provider, text: input.text }
-  await tts.speech('first', legacy, undefined, false)
+  await cache.getOrCreate(key('A'), undefined, undefined, generate)
   assert.equal((await readCacheEntry(directory)).metadata.associationsIncomplete, true)
-  await service().speech('second', { ...input, module: 'KJV' }, undefined, false)
+  const restart = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await restart.getOrCreate(key('A'), 'KJV', undefined, generate)
   assert.deepEqual((await readCacheEntry(directory)).metadata, {
     contentType: 'audio/mpeg', modules: ['KJV', 'WEB'], associationsIncomplete: true
   })
-  assert.equal(provider.mock.callCount(), 1)
+  assert.equal(generate.mock.callCount(), 1)
 })
 
 test('failed association persistence regenerates on one flight without cancelling the other subscriber', { timeout: 10_000 }, async (t) => {

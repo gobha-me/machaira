@@ -222,7 +222,10 @@ export class TtsService {
     private readonly db: MachairaDatabase,
     private readonly secrets: SecretStore,
     deploymentDefault?: DeploymentProviderConfig,
-    private readonly audioCache?: TtsAudioCache
+    private readonly audioCache?: {
+      cache: TtsAudioCache
+      isInstalledBible: (module: string) => Promise<boolean>
+    }
   ) {
     this.deploymentDefault = deploymentDefault === undefined
       ? undefined : parseDeploymentProvider('tts', deploymentDefault)
@@ -484,7 +487,9 @@ export class TtsService {
         release?.()
       }
     }
-    if (!this.audioCache) return generate(signal)
+    const module = body.module
+    if (!this.audioCache || !isTtsCacheModule(module) || signal?.aborted) return generate(signal)
+    if (!await this.audioCache.isInstalledBible(module).catch(() => false)) return generate(signal)
 
     const shared = tier === 'local' && apiKey === null && sameProvider(selected, this.deploymentEndpoint())
     const key = this.secrets.versionToken('tts-audio-cache-v1', [
@@ -492,7 +497,7 @@ export class TtsService {
       selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
     ])
     try {
-      return await this.audioCache.getOrCreate(key, isTtsCacheModule(body.module) ? body.module : undefined, signal, generate)
+      return await this.audioCache.cache.getOrCreate(key, module, signal, generate)
     } catch (error) {
       if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
       throw error

@@ -364,6 +364,14 @@ export function listInstalledModules(): Promise<RepoModuleInfo[]> {
   return withSword(installedCatalogModulesSync)
 }
 
+/** Check the current installation without building the catalog. */
+export function isInstalledBible(module: string): Promise<boolean> {
+  return withSword(() => {
+    const local = sword().getLocalModule(module)
+    return local?.name === module && local.type === 'Biblical Texts'
+  })
+}
+
 interface InstallProgress {
   totalPercent: number
   filePercent: number

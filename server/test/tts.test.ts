@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import Database from 'better-sqlite3'
+import NodeSwordInterface from 'node-sword-interface'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { provisionMemberSession } from './fixtures/member-session.ts'
@@ -145,7 +146,9 @@ describe('TTS configuration API', () => {
 })
 
 describe('TTS speech proxy', () => {
-  it('uses an opt-in disk cache across app restarts while keeping speech session-only', async (t) => {
+  it('uses an opt-in disk cache for installed translations across app restarts while keeping speech session-only', async (t) => {
+    const lookup = t.mock.method(NodeSwordInterface.prototype, 'getLocalModule', (name: string) =>
+      name === 'WEB' || name === 'KJV' ? { name, type: 'Biblical Texts' } : undefined)
     const dir = await mkdtemp(join(tmpdir(), 'machaira-tts-app-cache-'))
     t.after(() => rm(dir, { recursive: true, force: true }))
     const calls: Record<string, unknown>[] = []
@@ -156,9 +159,9 @@ describe('TTS speech proxy', () => {
     t.after(upstream.close)
 
     const secretKey = randomBytes(32)
-    const open = () => buildApp({
+    const open = (withCache = true) => buildApp({
       databasePath: join(dir, 'machaira.sqlite'), secretKey, logger: false, registerFeatureRoutes: false,
-      ttsAudioCache: new TtsAudioCache(join(dir, 'audio-cache'), 1024),
+      ttsAudioCache: withCache ? new TtsAudioCache(join(dir, 'audio-cache'), 1024) : undefined,
       deploymentProviders: { tts: {
         source: 'external', engine: 'kokoro', baseUrl: upstream.baseUrl,
         model: 'kokoro', voice: 'af_heart'
@@ -172,6 +175,7 @@ describe('TTS speech proxy', () => {
     try {
       assert.equal((await first.inject({ method: 'POST', url, payload })).statusCode, 401)
       assert.equal(calls.length, 0)
+      assert.equal(lookup.mock.callCount(), 0)
       owner = cookie(await first.inject({
         method: 'POST', url: '/api/auth/bootstrap',
         payload: { username: 'Owner', password: 'correct horse battery staple' }
@@ -195,6 +199,7 @@ describe('TTS speech proxy', () => {
       assert.equal(response.body, 'fake-mp3')
       assert.equal(response.headers['cache-control'], 'no-store')
       assert.equal(calls.length, 1, 'the restarted app should serve the cached audio')
+      assert.deepEqual(lookup.mock.calls.map(call => call.arguments), [['WEB'], ['KJV']])
 
       const savedLocal = { ...local, baseUrl: upstream.baseUrl }
       async function saveOwnerProvider(settings: typeof savedLocal & { apiKey?: string }) {
@@ -226,6 +231,18 @@ describe('TTS speech proxy', () => {
       assert.equal(calls[2]?.model, 'another-model')
     } finally {
       await second.close()
+    }
+
+    const lookups = lookup.mock.callCount()
+    const uncached = await open(false)
+    try {
+      const response = await uncached.inject({ method: 'POST', url, headers: { cookie: reader }, payload })
+      assert.equal(response.statusCode, 200, response.body)
+      assert.equal(response.body, 'fake-mp3')
+      assert.equal(calls.length, 4, 'playback without a cache synthesizes even when an entry exists')
+      assert.equal(lookup.mock.callCount(), lookups)
+    } finally {
+      await uncached.close()
     }
   })
 
