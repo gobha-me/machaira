@@ -106,6 +106,8 @@ const embeddingModel = ref(semanticIndex.provider?.model ?? '')
 const embeddingBatchSize = ref(semanticIndex.provider?.batchSize ?? 32)
 const embeddingApiKey = ref('')
 const embeddingMessage = ref('')
+let embeddingEdited = false
+let embeddingInitialized = false
 const browserTtsPriority = ref(priorityOf('browser'))
 const localTtsPriority = ref(priorityOf('local'))
 const cloudTtsPriority = ref(priorityOf('cloud'))
@@ -335,6 +337,30 @@ watch(() => aiProvider.provider, (provider) => {
   providerModel.value = provider.model
 })
 
+watch(
+  () => [semanticIndex.provider, semanticIndex.providerLoaded, semanticIndex.loading,
+    semanticIndex.error, deploymentProviders.value.embeddings],
+  () => {
+    if (!auth.isAdmin || embeddingEdited || embeddingInitialized || !semanticIndex.providerLoaded
+      || semanticIndex.loading || semanticIndex.error) return
+
+    const provider = semanticIndex.provider
+    if (provider) {
+      embeddingInitialized = true
+      if (embeddingKind.value !== provider.kind || embeddingBaseUrl.value !== provider.baseUrl) {
+        clearDiscovery('embedding')
+      }
+      embeddingKind.value = provider.kind
+      embeddingBaseUrl.value = provider.baseUrl
+      embeddingModel.value = provider.model
+      embeddingBatchSize.value = provider.batchSize
+    } else if (deploymentProviders.value.embeddings) {
+      embeddingInitialized = true
+      applyDeploymentProvider('embeddings', false)
+    }
+  }
+)
+
 async function revealSettingsSection() {
   const requested = ui.settingsSection
   if (!requested) return
@@ -377,6 +403,7 @@ function applyDeploymentProvider(
   const defaults = providerDefaults(deploymentProviders.value, capability)
   if (!provider || !defaults) return
   if (capability === 'embeddings') {
+    if (announce) embeddingEdited = true
     embeddingKind.value = 'local'
     embeddingBaseUrl.value = defaults.baseUrl
     embeddingModel.value = defaults.model
@@ -403,7 +430,6 @@ function applyDeploymentProvider(
 }
 
 function prefillDeploymentProviders(): void {
-  if (!semanticIndex.provider) applyDeploymentProvider('embeddings', false)
   if (!ttsProvider.config.local) applyDeploymentProvider('tts', false)
   if (!sttProvider.config.local) applyDeploymentProvider('stt', false)
 }
@@ -736,7 +762,13 @@ async function removeProvider(): Promise<void> {
   }
 }
 
+function markEmbeddingEdited(invalidateDiscovery = false): void {
+  embeddingEdited = true
+  if (invalidateDiscovery) clearDiscovery('embedding')
+}
+
 function resetEmbeddingEndpoint(): void {
+  embeddingEdited = true
   embeddingBaseUrl.value = EMBEDDING_DEFAULTS[embeddingKind.value]
   embeddingApiKey.value = ''
   embeddingMessage.value = ''
@@ -744,6 +776,7 @@ function resetEmbeddingEndpoint(): void {
 }
 
 async function saveEmbeddingProvider(): Promise<void> {
+  embeddingEdited = true
   embeddingMessage.value = ''
   try {
     await semanticIndex.save({
@@ -764,6 +797,7 @@ async function saveEmbeddingProvider(): Promise<void> {
 
 async function removeEmbeddingProvider(): Promise<void> {
   if (!window.confirm('Disconnect the shared embedding provider for everyone and delete its stored API key?')) return
+  embeddingEdited = true
   embeddingMessage.value = ''
   try {
     await semanticIndex.remove()
@@ -2725,7 +2759,7 @@ async function cancelSemanticIndex(): Promise<void> {
             data-1p-ignore="true"
             data-bwignore="true"
             data-lpignore="true"
-            @input="clearDiscovery('embedding')"
+            @input="markEmbeddingEdited(true)"
           >
         </div>
         <div class="row bordered">
@@ -2748,6 +2782,7 @@ async function cancelSemanticIndex(): Promise<void> {
               :loading="discovery.embedding.loading"
               label="Embedding model"
               placeholder="Embedding model ID"
+              @update:model-value="markEmbeddingEdited()"
             />
             <button
               v-if="auth.isAdmin"
@@ -2783,6 +2818,7 @@ async function cancelSemanticIndex(): Promise<void> {
             inputmode="numeric"
             autocomplete="off"
             aria-label="Embedding rebuild batch size"
+            @input="markEmbeddingEdited()"
           >
         </div>
         <div class="row bordered">
@@ -2805,7 +2841,7 @@ async function cancelSemanticIndex(): Promise<void> {
             label="Embedding API key"
             description-id="embedding-provider-api-key-hint"
             :placeholder="semanticIndex.provider?.hasApiKey ? '••••••••' : 'API key'"
-            @update:model-value="clearDiscovery('embedding')"
+            @update:model-value="markEmbeddingEdited(true)"
           />
         </div>
         <div class="row provider-actions">

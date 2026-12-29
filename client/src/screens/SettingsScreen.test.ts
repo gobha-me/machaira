@@ -7,7 +7,7 @@ import { renderToString } from '@vue/server-renderer'
 import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
+import { api, ApiError, type DiscoveredModel, type EmbeddingProviderConfig, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
 import SettingsScreen from './SettingsScreen.vue'
 import { semanticStatusCases } from '../test/fixtures/semanticStatus'
@@ -604,6 +604,74 @@ describe('Settings provider controls', () => {
         expect(wrapper.find('.semantic-job-actions').exists()).toBe(false)
         expect(wrapper.get('#preferences-panel .semantic-job-status').isVisible()).toBe(true)
       }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['saved', 'edited', 'unset', 'unavailable'] as const)(
+    'initializes the embedding form on a direct load (%s)',
+    async (scenario) => {
+      const pinia = authenticatedPinia('admin')
+      const response = deferred<EmbeddingProviderConfig | null>()
+      vi.spyOn(api, 'embeddingProvider').mockReturnValue(response.promise)
+      const status = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(useSemanticIndex(pinia).status)
+      vi.mocked(api.deploymentProviders).mockResolvedValue({
+        embeddings: { source: 'external', engine: 'tei', baseUrl: 'http://default/v1', model: 'default-model',
+          batchSize: 16, readiness: { state: 'unchecked', checkedAt: null } }
+      })
+      if (scenario === 'unavailable') status.mockRejectedValue(new Error('Offline'))
+
+      const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+      const input = (name: string) => wrapper.get<HTMLInputElement>(`#embedding-provider-${name}`)
+      try {
+        await wrapper.get('#administration-tab').trigger('click')
+        await flushPromises()
+        expect(input('model').element.value).toBe('')
+        if (scenario === 'edited') await input('model').setValue('my-edit')
+        response.resolve(scenario === 'unset' ? null : {
+          kind: 'local', baseUrl: 'http://saved/v1', model: 'saved-model', batchSize: 12, hasApiKey: false
+        })
+        await flushPromises()
+        const expected = {
+          saved: ['local', 'http://saved/v1', 'saved-model', '12'],
+          edited: ['openai-compatible', 'https://api.openai.com/v1', 'my-edit', '32'],
+          unset: ['local', 'http://default/v1', 'default-model', '16'],
+          unavailable: ['openai-compatible', 'https://api.openai.com/v1', '', '32']
+        }[scenario]
+        expect(['kind', 'base-url', 'model', 'batch-size'].map((name) => input(name).element.value)).toEqual(expected)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps embedding discovery when the deployment default arrives after the saved provider', async () => {
+    const pinia = authenticatedPinia('admin')
+    const deployment = deferred<Awaited<ReturnType<typeof api.deploymentProviders>>>()
+    vi.mocked(api.deploymentProviders).mockReturnValue(deployment.promise)
+    vi.spyOn(api, 'embeddingProvider').mockResolvedValue({
+      kind: 'local', baseUrl: 'http://saved/v1', model: 'saved-model', batchSize: 12, hasApiKey: false
+    })
+    vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(useSemanticIndex(pinia).status)
+    const discovery = deferred<ProviderDiscoveryResult>()
+    vi.spyOn(api, 'discoverProvider').mockReturnValue(discovery.promise)
+
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await wrapper.get('#administration-tab').trigger('click')
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('#embedding-provider-model').element.value).toBe('saved-model')
+      await wrapper.findAll('button').find((button) => button.text() === 'Test & load'
+        && button.element.closest('.discovery-controls')?.querySelector('#embedding-provider-model'))!.trigger('click')
+      deployment.resolve({
+        embeddings: { source: 'external', engine: 'tei', baseUrl: 'http://default/v1', model: 'default-model',
+          batchSize: 16, readiness: { state: 'unchecked', checkedAt: null } }
+      })
+      await flushPromises()
+      discovery.resolve(discoveryResult([{ id: 'found', name: 'Found', compatibility: 'confirmed', capabilities: ['embedding'] }], []))
+      await flushPromises()
+      expect(wrapper.text()).toContain('Loaded 1 model')
     } finally {
       wrapper.unmount()
     }
