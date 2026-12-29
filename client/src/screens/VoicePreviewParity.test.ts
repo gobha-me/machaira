@@ -100,13 +100,14 @@ describe('Settings and Reader voice parity', () => {
       verses: [{ n: 1, text: chapterText, notes: [], crossReferences: [], segments: [{ kind: 'text', text: chapterText }] }]
     }
 
-    function expectSpeech(text: string) {
+    function expectSpeech(text: string, module?: string) {
       if (expected === 'disabled') {
         expect(speech).not.toHaveBeenCalled()
         expect(utterances).toHaveLength(0)
       } else if (expected === 'local') {
         expect(utterances).toHaveLength(0)
-        expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal))
+        if (module) expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal), module)
+        else expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal))
       } else {
         expect(speech).not.toHaveBeenCalled()
         expect(utterances).toHaveLength(1)
@@ -142,7 +143,7 @@ describe('Settings and Reader voice parity', () => {
     try {
       if (expected === 'disabled') expect(read.get<HTMLButtonElement>('button.listen').element.disabled).toBe(true)
       await read.get('button.listen').trigger('click')
-      expectSpeech(chapterText)
+      expectSpeech(chapterText, 'KJV')
     } finally {
       read.unmount()
     }

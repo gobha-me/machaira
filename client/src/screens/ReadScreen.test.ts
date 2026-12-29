@@ -1323,6 +1323,7 @@ describe('read-aloud listening bar', () => {
     await listen.trigger('click')
     await flushPromises()
     expect(speech.mock.calls.map(([, spoken]) => spoken)).toEqual(['Genesis one text'])
+    expect(speech.mock.calls.map(([, , , module]) => module)).toEqual(['KJV'])
     expect(plan.chaptersRead).toBe(0)
 
     expect(audios[0]?.onended).toBeTypeOf('function')

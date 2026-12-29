@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
+import { isTtsCacheModule, type TtsAudio, type TtsAudioCache } from './tts-cache.js'
 import { parseDeploymentProvider, type DeploymentProviderConfig } from './deployment-providers.js'
 import {
   VoiceConfigError,
@@ -68,7 +69,8 @@ interface EndpointInput {
 const PROVIDERS = new Set<TtsProviderKind>(['openai-compatible', 'venice'])
 const LOCAL_KEY = 'tts-local-api-key'
 const CLOUD_KEY = 'tts-cloud-api-key'
-const MAX_AUDIO_BYTES = 10 * 1024 * 1024
+export const MAX_TTS_AUDIO_BYTES = 10 * 1024 * 1024
+const TTS_FORMAT = 'mp3'
 const DEFAULT_REMOTE_AUDIO_CACHE_SIZE = 4
 const MIN_REMOTE_AUDIO_CACHE_SIZE = 3
 const MAX_REMOTE_AUDIO_CACHE_SIZE = 8
@@ -201,7 +203,7 @@ async function limitedAudio(response: Response): Promise<Buffer> {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > MAX_AUDIO_BYTES) throw new TtsProviderError('TTS provider returned oversized audio')
+      if (size > MAX_TTS_AUDIO_BYTES) throw new TtsProviderError('TTS provider returned oversized audio')
       chunks.push(Buffer.from(value))
     }
   } finally {
@@ -219,7 +221,8 @@ export class TtsService {
   constructor(
     private readonly db: MachairaDatabase,
     private readonly secrets: SecretStore,
-    deploymentDefault?: DeploymentProviderConfig
+    deploymentDefault?: DeploymentProviderConfig,
+    private readonly audioCache?: TtsAudioCache
   ) {
     this.deploymentDefault = deploymentDefault === undefined
       ? undefined : parseDeploymentProvider('tts', deploymentDefault)
@@ -472,12 +475,27 @@ export class TtsService {
     // their own concurrency policy.
     const bundled = this.deploymentDefault?.source === 'bundled'
       && voiceEndpoint(selected.baseUrl, 'audio/speech') === voiceEndpoint(this.deploymentDefault.baseUrl, 'audio/speech')
-    const release = bundled ? await this.bundledQueue.acquire(signal) : undefined
+    const voice = tier === 'local' ? config.voices?.selected ?? selected.voice : selected.voice
+    const generate = async (providerSignal?: AbortSignal): Promise<TtsAudio> => {
+      const release = bundled ? await this.bundledQueue.acquire(providerSignal) : undefined
+      try {
+        return await this.requestSpeech({ ...selected, voice }, apiKey, text, providerSignal)
+      } finally {
+        release?.()
+      }
+    }
+    if (!this.audioCache) return generate(signal)
+
+    const shared = tier === 'local' && (!isAdmin || config.deploymentDefault)
+    const key = this.secrets.versionToken('tts-audio-cache-v1', [
+      shared ? 'shared' : 'private', shared ? '' : userId, apiKey ?? '', tier,
+      selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
+    ])
     try {
-      const voice = tier === 'local' ? config.voices?.selected ?? selected.voice : selected.voice
-      return await this.requestSpeech({ ...selected, voice }, apiKey, text, signal)
-    } finally {
-      release?.()
+      return await this.audioCache.getOrCreate(key, isTtsCacheModule(body.module) ? body.module : undefined, signal, generate)
+    } catch (error) {
+      if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
+      throw error
     }
   }
 
@@ -506,7 +524,7 @@ export class TtsService {
           model: selected.model,
           voice: selected.voice,
           input: text,
-          response_format: 'mp3',
+          response_format: TTS_FORMAT,
           speed: 1
         })
       })
@@ -520,7 +538,7 @@ export class TtsService {
         throw new TtsProviderError('TTS provider did not return audio')
       }
       const declaredLength = Number(response.headers.get('content-length') ?? 0)
-      if (Number.isFinite(declaredLength) && declaredLength > MAX_AUDIO_BYTES) {
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_TTS_AUDIO_BYTES) {
         await response.body?.cancel().catch(() => undefined)
         throw new TtsProviderError('TTS provider returned oversized audio')
       }
