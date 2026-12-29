@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
-import { MAX_TTS_AUDIO_BYTES, TtsService } from '../src/tts.ts'
+import { MAX_TTS_AUDIO_BYTES, TtsProviderError, TtsService } from '../src/tts.ts'
 import { TtsAudioCache } from '../src/tts-cache.ts'
 
 const bundled = {
@@ -229,6 +229,28 @@ test('bypasses disk for uninstalled modules, previews, and unavailable installat
   assert.deepEqual(lookup.mock.calls.map(call => call.arguments), [
     ['WEB'], ['WEB'], ['WEB'], ['WEB'], ['Unavailable']
   ])
+})
+
+test('cancels speech during pending translation lookup', async (t) => {
+  let finishLookup!: (installed: boolean) => void
+  const lookup = new Promise<boolean>(resolve => { finishLookup = resolve })
+  const { directory, service } = await fixture(t, () => lookup)
+  const provider = t.mock.method(globalThis, 'fetch', async () => audioResponse('unused'))
+  const controller = new AbortController()
+  const request = service().speech('first', input, controller.signal, false)
+  const result = request.then(() => undefined, (error: unknown) => error)
+  controller.abort()
+
+  try {
+    const error = await Promise.race([result, new Promise(resolve => setImmediate(resolve))])
+    assert.ok(error instanceof TtsProviderError)
+    assert.equal(error.message, 'TTS request was cancelled')
+  } finally {
+    finishLookup(true)
+    await result
+  }
+  assert.equal(provider.mock.callCount(), 0)
+  assert.deepEqual(await readdir(directory), [])
 })
 
 test('records legacy missing module identity, retaining the marker on later known cache hits', async (t) => {

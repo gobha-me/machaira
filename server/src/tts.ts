@@ -86,6 +86,17 @@ export class TtsProviderChangedError extends Error {
 export class TtsProviderError extends Error {}
 export class TtsQueueFullError extends Error {}
 
+function waitForTranslationLookup(result: Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+  if (!signal) return result
+  let cancel!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new TtsProviderError('TTS request was cancelled'))
+    signal.addEventListener('abort', cancel, { once: true })
+    if (signal.aborted) cancel()
+  })
+  return Promise.race([result, cancelled]).finally(() => signal.removeEventListener('abort', cancel))
+}
+
 class BundledTtsQueue {
   private active = false
   private readonly waiting: Array<() => void> = []
@@ -489,7 +500,10 @@ export class TtsService {
     }
     const module = body.module
     if (!this.audioCache || !isTtsCacheModule(module) || signal?.aborted) return generate(signal)
-    if (!await this.audioCache.isInstalledBible(module).catch(() => false)) return generate(signal)
+    const installed = this.audioCache.isInstalledBible(module).catch(() => false)
+    const cacheable = await waitForTranslationLookup(installed, signal)
+    if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
+    if (!cacheable) return generate(signal)
 
     const shared = tier === 'local' && apiKey === null && sameProvider(selected, this.deploymentEndpoint())
     const key = this.secrets.versionToken('tts-audio-cache-v1', [
