@@ -51,6 +51,7 @@ interface StoredAudio extends TtsAudio {
 interface CacheAccess {
   current: boolean
   flight?: CacheAccess
+  translationsIncomplete?: boolean
   release(): void
 }
 
@@ -58,7 +59,6 @@ interface Flight {
   controller: AbortController
   access: CacheAccess
   modules: Map<string, CacheAccess>
-  associationsIncomplete: boolean
   subscribers: number
   persisting: boolean
   result: Promise<TtsAudio>
@@ -151,7 +151,7 @@ export class TtsAudioCache {
       // The microtask runs after the flight is registered and the first
       // subscriber has recorded its translation.
       const started: Flight = {
-        controller, access: this.trackAccess(), modules: new Map(), associationsIncomplete: false,
+        controller, access: this.trackAccess(), modules: new Map(),
         subscribers: 0, persisting: false,
         result: Promise.resolve().then(() => this.loadOrGenerate(key, started, generate, voice))
       }
@@ -172,7 +172,7 @@ export class TtsAudioCache {
         flight.modules.set(module, this.trackAccess(module, flight.access))
       }
     } else {
-      flight.associationsIncomplete = true
+      flight.access.translationsIncomplete = true
     }
     return this.subscribe(key, flight, signal)
   }
@@ -256,10 +256,17 @@ export class TtsAudioCache {
   }
 
   private async removeModuleEntries(module: string, clearActiveFlights = false): Promise<void> {
-    for (const access of directoryAccess.get(this.directory)?.get(module) ?? []) {
+    const accessByModule = directoryAccess.get(this.directory)
+    for (const access of accessByModule?.get(module) ?? []) {
       access.current = false
       // A cleared flight can finish playback, but cannot supply or save audio for new requests.
       if (clearActiveFlights && access.flight) access.flight.current = false
+    }
+    if (clearActiveFlights) {
+      // An overflowed flight cannot prove it excludes the cleared translation.
+      for (const access of accessByModule?.get(undefined) ?? []) {
+        if (access.translationsIncomplete) access.current = false
+      }
     }
     for (const key of await this.listNames()) {
       if (!CACHE_KEY.test(key)) continue
@@ -378,7 +385,7 @@ export class TtsAudioCache {
         hasCurrentModule = true
         associate(associations, module)
       }
-      associations.incomplete ||= flight.associationsIncomplete
+      associations.incomplete ||= flight.access.translationsIncomplete === true
       // A flight with only removed translations can still deliver its audio.
       const removed = flight.modules.size > 0 && !hasCurrentModule
       const unchanged = associations.modules.size === members && associations.incomplete === incomplete

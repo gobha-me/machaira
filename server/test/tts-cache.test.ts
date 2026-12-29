@@ -456,6 +456,36 @@ test('cleared shared flights cannot publish over a fresh listen', { timeout: 10_
   }
 })
 
+test('clearing an overflow translation fences flights with incomplete associations', { timeout: 10_000 }, async (t) => {
+  const directory = await cacheDirectory(t)
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  let markStarted!: () => void
+  let resume!: () => void
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  const paused = new Promise<void>(resolve => { resume = resolve })
+  const original = async () => {
+    markStarted()
+    await paused
+    return cachedAudio('incomplete old audio')
+  }
+  const first = cache.getOrCreate(key('A'), 'WEB', undefined, original)
+  await started
+  const subscribers = Array.from({ length: 255 }, (_, i) =>
+    cache.getOrCreate(key('A'), `Translation-${i}`, undefined, original))
+  const overflow = cache.getOrCreate(key('A'), 'Overflow', undefined, original)
+  assert.equal((await cache.clear('Overflow')).cleared, true)
+
+  const generate = t.mock.fn(async () => cachedAudio('fresh audio'))
+  const next = cache.getOrCreate(key('A'), 'Overflow', undefined, generate)
+  resume()
+  assert.deepEqual(await next, cachedAudio('fresh audio'))
+  for (const result of await Promise.all([first, ...subscribers, overflow])) {
+    assert.deepEqual(result, cachedAudio('incomplete old audio'))
+  }
+  assert.deepEqual(await cache.getOrCreate(key('A'), 'Overflow', undefined, generate), cachedAudio('fresh audio'))
+  assert.equal(generate.mock.callCount(), 1)
+})
+
 test('clear all fences existing synthesis and lookups across cache instances', { timeout: 10_000 }, async (t) => {
   const directory = await cacheDirectory(t)
   const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
