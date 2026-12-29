@@ -44,6 +44,13 @@ let touchedDuringLoad: Set<string> | null = null
 let referenceOpenGeneration = 0
 const positionSyncs = new WeakMap<object, AccountCache<ReadingCursor>>()
 const highlightMutations = new WeakMap<object, Promise<void>>()
+type ViewportMode = 'scroll' | 'pages'
+const viewportPositions = new WeakMap<object, {
+  owner: string | null
+  passage: ChapterPayload
+  mode: ViewportMode
+  offset: number
+}>()
 
 export type OpenReferenceResult =
   | { ok: true; notice?: string }
@@ -185,6 +192,18 @@ export const useReader = defineStore('reader', {
     }
   },
   actions: {
+    rememberViewport(mode: ViewportMode, offset: number): void {
+      if (!this.loadedPassage) return
+      viewportPositions.set(toRaw(this), {
+        owner: this.activeUserId, passage: toRaw(this.loadedPassage), mode, offset
+      })
+    },
+    viewportOffset(mode: ViewportMode): number | null {
+      const saved = viewportPositions.get(toRaw(this))
+      if (!saved || saved.owner !== this.activeUserId ||
+        saved.mode !== mode || saved.passage !== toRaw(this.loadedPassage)) return null
+      return saved.offset
+    },
     async reconcileInstalled(): Promise<void> {
       if (!this.activeUserId || !this.ready) return
       if (this.moduleName && this.installedBibles.some((module) => module.name === this.moduleName)) return
@@ -638,6 +657,7 @@ export const useReader = defineStore('reader', {
       }
     },
     activateUser(userId: string | null): void {
+      viewportPositions.delete(toRaw(this))
       positionSyncs.get(toRaw(this))?.activate(null)
       readerGeneration += 1
       moduleLoadGeneration += 1

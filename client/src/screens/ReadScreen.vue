@@ -746,14 +746,34 @@ const {
 } = usePassageMenu({ onWordTap: tapReaderWord, wordTapEnabled: () => settings.tapWordForTools })
 
 let lastPageChapter: { module: string; book: string; chapter: number } | null = null
+let renderedPassage: typeof reader.loadedPassage = null
+
+onBeforeUnmount(() => {
+  if (!bodyEl.value || reader.loadedPassage !== renderedPassage) return
+  if (paged.value) reader.rememberViewport('pages', page.value)
+  else reader.rememberViewport('scroll', bodyEl.value.scrollTop)
+})
 
 watch(
-  [paged, () => reader.loadedPassage, readingEl],
-  ([enabled, passage]) => {
-    if (!enabled || !passage) return
-    const lastPage = lastPageChapter?.module === passage.module && lastPageChapter.book === passage.book &&
-      lastPageChapter.chapter === passage.chapter
-    refreshPages(lastPage ? 'last' : 'first', reader.selectedVerse)
+  [paged, () => reader.loadedPassage, readingEl, bodyEl],
+  ([enabled, passage, reading, body]) => {
+    if (!passage || !reading || !body) return
+    const offset = renderedPassage === null ? reader.viewportOffset(enabled ? 'pages' : 'scroll') : null
+    if (enabled) {
+      const lastPage = lastPageChapter?.module === passage.module && lastPageChapter.book === passage.book &&
+        lastPageChapter.chapter === passage.chapter
+      refreshPages(lastPage ? 'last' : 'first', reader.selectedVerse)
+      if (offset !== null) showPage(offset)
+    } else if (offset !== null) {
+      body.scrollTop = offset
+    } else if (renderedPassage !== passage) {
+      body.scrollTop = 0
+      if (reader.selectedVerse !== null) {
+        reading.querySelector('[aria-label="Select verse ' + reader.selectedVerse + '"]')
+          ?.scrollIntoView?.({ block: 'nearest' })
+      }
+    }
+    renderedPassage = passage
   },
   { flush: 'post' }
 )
