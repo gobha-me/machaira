@@ -391,6 +391,31 @@ test('clearing a translation drops its in-flight links and keeps shared synthesi
   })
 })
 
+test('a new request after clearing its only translation does not join pre-clear synthesis', { timeout: 10_000 }, async (t) => {
+  const directory = await cacheDirectory(t)
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  let markStarted!: () => void
+  let resume!: () => void
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  const paused = new Promise<void>(resolve => { resume = resolve })
+  const original = cache.getOrCreate(key('A'), 'WEB', undefined, async () => {
+    markStarted()
+    await paused
+    return cachedAudio('pre-clear audio')
+  })
+  await started
+  assert.equal((await cache.clear('WEB')).cleared, true)
+
+  const generate = t.mock.fn(async () => cachedAudio('post-clear audio'))
+  const next = cache.getOrCreate(key('A'), 'WEB', undefined, generate)
+  resume()
+  assert.deepEqual(await original, cachedAudio('pre-clear audio'))
+  assert.deepEqual(await next, cachedAudio('post-clear audio'))
+  assert.equal(generate.mock.callCount(), 1)
+  assert.deepEqual(await cache.getOrCreate(key('A'), 'WEB', undefined, generate), cachedAudio('post-clear audio'))
+  assert.equal(generate.mock.callCount(), 1)
+})
+
 test('clear all fences existing synthesis and lookups across cache instances', { timeout: 10_000 }, async (t) => {
   const directory = await cacheDirectory(t)
   const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)

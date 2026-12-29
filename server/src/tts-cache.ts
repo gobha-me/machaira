@@ -143,8 +143,11 @@ export class TtsAudioCache {
   ): Promise<TtsAudio> {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (!CACHE_KEY.test(key)) return generate(signal)
+    const knownModule = isTtsCacheModule(module)
     let flight = this.flights.get(key)
-    if (!flight?.access.current) {
+    const previousAccess = knownModule ? flight?.modules.get(module) : undefined
+    // A new request for a cleared translation must start past the clear boundary.
+    if (!flight?.access.current || previousAccess?.current === false) {
       const controller = new AbortController()
       // The microtask runs after the flight is registered and the first
       // subscriber has recorded its translation.
@@ -156,7 +159,6 @@ export class TtsAudioCache {
       this.flights.set(key, started)
       flight = started
     }
-    const knownModule = isTtsCacheModule(module)
     if (knownModule && flight.modules.size === MAX_MODULES && !flight.modules.has(module)) {
       for (const [name, access] of flight.modules) {
         if (access.current) continue
@@ -296,8 +298,8 @@ export class TtsAudioCache {
       }
       const cancel = () => {
         leave()
-        if (flight.subscribers === 0 && !flight.persisting && this.flights.get(key) === flight) {
-          this.flights.delete(key)
+        if (flight.subscribers === 0 && !flight.persisting) {
+          if (this.flights.get(key) === flight) this.flights.delete(key)
           flight.controller.abort()
         }
         reject(signal?.reason)
