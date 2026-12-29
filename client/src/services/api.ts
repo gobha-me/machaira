@@ -49,6 +49,8 @@ export interface ModuleInfo {
   format: 'bundled' | 'standalone' | 'reference'
   coverageSummary: string
   aiEligibility: 'public-domain' | 'review-required'
+  /** Opaque identity for the installed source shown in the consent prompt. */
+  corpusSourceIdentity?: string
 }
 
 export interface RepositoryDiagnostic {
@@ -708,8 +710,10 @@ export const api = {
     return (await getJson<{ preferences: Record<string, boolean> }>('/api/corpus/preferences')).preferences
   },
 
-  async setCorpusPreference(module: string, enabled: boolean): Promise<void> {
-    await requestJson('/api/corpus/preferences', json('PUT', { module, enabled, licenseAcknowledged: enabled }))
+  async setCorpusPreference(module: string, enabled: boolean, sourceIdentity?: string): Promise<void> {
+    await requestJson('/api/corpus/preferences', json('PUT', {
+      module, enabled, licenseAcknowledged: enabled, sourceIdentity: enabled ? sourceIdentity : undefined
+    }))
   },
 
   async books(module: string): Promise<BookEntry[]> {

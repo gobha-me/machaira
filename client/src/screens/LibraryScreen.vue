@@ -21,6 +21,8 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const healthOpen = ref(false)
 const importMessage = ref('')
 const removeError = ref('')
+const indexingError = ref('')
+const savingIndexPreference = ref(new Set<string>())
 
 const categories: Array<{ key: LibraryCategory; label: string }> = [
   { key: 'all', label: 'All' }, { key: 'installed', label: 'Installed' },
@@ -45,6 +47,7 @@ onMounted(() => { void library.load() })
 
 function showDetails(module: ModuleInfo): void {
   removeError.value = ''
+  indexingError.value = ''
   selectedId.value = module.id
 }
 
@@ -105,12 +108,46 @@ async function importFile(event: Event): Promise<void> {
   input.value = ''
 }
 
-async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
+function aiEnabled(module: ModuleInfo): boolean {
+  return module.aiEligibility === 'public-domain' || library.preferences[module.name] === true
+}
+
+function aiIndexingHelp(module: ModuleInfo): string {
+  if (module.aiEligibility === 'public-domain') return 'Automatically eligible: repository marks this public domain.'
+  if (!module.corpusSourceIdentity) return 'Refresh Library to review this source before enabling shared indexing.'
+  return 'Off until you review the license and opt in.'
+}
+
+async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<void> {
+  const enabled = input.checked
+  // Keep the native checkbox at the committed value until the save succeeds.
+  input.checked = aiEnabled(module)
+  if (savingIndexPreference.value.has(module.name)) return
+
+  indexingError.value = ''
   if (enabled && module.aiEligibility === 'review-required') {
-    const accepted = window.confirm(`Allow ${module.name} to be sent to your configured embedding provider? Review its license first: ${module.distributionLicense || 'license not specified'}.`)
+    if (!module.corpusSourceIdentity) return
+    const source = [
+      'Repository: ' + (module.repository || 'not specified'),
+      'Version: ' + (module.version || 'not specified'),
+      'License: ' + (module.distributionLicense || 'not specified')
+    ].join('\n')
+    const accepted = window.confirm('Allow ' + module.name
+      + ' to be sent to the shared embedding provider? Review the installed source and its license first.\n\n' + source)
     if (!accepted) return
   }
-  await library.setAiEnabled(module, enabled)
+  const generation = library.generation
+  savingIndexPreference.value.add(module.name)
+  try {
+    await library.setAiEnabled(module, enabled)
+  } catch (error) {
+    if (selectedId.value === module.id && library.generation === generation) {
+      const message = error instanceof ApiError && error.message ? error.message : 'Please try again.'
+      indexingError.value = `Could not save shared indexing preference. ${message}`
+    }
+  } finally {
+    savingIndexPreference.value.delete(module.name)
+  }
 }
 </script>
 
@@ -356,22 +393,31 @@ async function toggleAi(module: ModuleInfo, enabled: boolean): Promise<void> {
           >{{ book }}</span>
         </div>
         <label
-          v-if="selected.installed && !selectedInstalling && (selected.kind === 'scripture' || selected.kind === 'general-book')"
+          v-if="auth.isAdmin && selected.installed && !selectedInstalling && (selected.kind === 'scripture' || selected.kind === 'general-book')"
           class="ai-toggle"
         >
           <input
             type="checkbox"
             aria-labelledby="library-ai-indexing-label"
             aria-describedby="library-ai-indexing-help"
-            :checked="selected.aiEligibility === 'public-domain' || library.preferences[selected.name]"
-            :disabled="selected.aiEligibility === 'public-domain'"
-            @change="toggleAi(selected, ($event.target as HTMLInputElement).checked)"
+            :checked="aiEnabled(selected)"
+            :disabled="selected.aiEligibility === 'public-domain' || (!aiEnabled(selected) && !selected.corpusSourceIdentity)"
+            :aria-disabled="savingIndexPreference.has(selected.name) || undefined"
+            :aria-busy="savingIndexPreference.has(selected.name)"
+            @change="toggleAi(selected, $event.target as HTMLInputElement)"
           >
           <span>
-            <strong id="library-ai-indexing-label">Allow AI and semantic indexing</strong>
-            <small id="library-ai-indexing-help">{{ selected.aiEligibility === 'public-domain' ? 'Automatically eligible: repository marks this public domain.' : 'Off until you review the license and opt in.' }}</small>
+            <strong id="library-ai-indexing-label">Allow AI and semantic indexing for everyone</strong>
+            <small id="library-ai-indexing-help">{{ aiIndexingHelp(selected) }}</small>
           </span>
         </label>
+        <p
+          v-if="indexingError"
+          class="error"
+          role="alert"
+        >
+          {{ indexingError }}
+        </p>
         <p v-if="selected.installed && selected.visible === false">
           Hidden from your reader. The translation remains installed for other accounts.
         </p>

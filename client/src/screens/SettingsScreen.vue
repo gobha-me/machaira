@@ -106,6 +106,8 @@ const embeddingModel = ref(semanticIndex.provider?.model ?? '')
 const embeddingBatchSize = ref(semanticIndex.provider?.batchSize ?? 32)
 const embeddingApiKey = ref('')
 const embeddingMessage = ref('')
+let embeddingEdited = false
+let embeddingInitialized = false
 const browserTtsPriority = ref(priorityOf('browser'))
 const localTtsPriority = ref(priorityOf('local'))
 const cloudTtsPriority = ref(priorityOf('cloud'))
@@ -323,7 +325,9 @@ watch(() => auth.isAdmin, (admin) => {
   if (admin) return
   activeTab.value = 'preferences'
   providerApiKey.value = ''
+  embeddingApiKey.value = ''
   clearDiscovery('chat')
+  clearDiscovery('embedding')
 })
 
 watch(() => aiProvider.provider, (provider) => {
@@ -333,10 +337,34 @@ watch(() => aiProvider.provider, (provider) => {
   providerModel.value = provider.model
 })
 
+watch(
+  () => [semanticIndex.provider, semanticIndex.providerLoaded, semanticIndex.loading,
+    semanticIndex.error, deploymentProviders.value.embeddings],
+  () => {
+    if (!auth.isAdmin || embeddingEdited || embeddingInitialized || !semanticIndex.providerLoaded
+      || semanticIndex.loading || semanticIndex.error) return
+
+    const provider = semanticIndex.provider
+    if (provider) {
+      embeddingInitialized = true
+      if (embeddingKind.value !== provider.kind || embeddingBaseUrl.value !== provider.baseUrl) {
+        clearDiscovery('embedding')
+      }
+      embeddingKind.value = provider.kind
+      embeddingBaseUrl.value = provider.baseUrl
+      embeddingModel.value = provider.model
+      embeddingBatchSize.value = provider.batchSize
+    } else if (deploymentProviders.value.embeddings) {
+      embeddingInitialized = true
+      applyDeploymentProvider('embeddings', false)
+    }
+  }
+)
+
 async function revealSettingsSection() {
   const requested = ui.settingsSection
   if (!requested) return
-  activeTab.value = requested === 'study-partner' && auth.isAdmin ? 'administration' : 'preferences'
+  activeTab.value = auth.isAdmin ? 'administration' : 'preferences'
   await nextTick()
   // This may also be requested while Settings is already mounted.
   if (ui.settingsSection !== requested) return
@@ -345,7 +373,7 @@ async function revealSettingsSection() {
     : auth.isAdmin ? studyPartnerAdminSection.value : studyPartnerSection.value
   if (!target) return
   target.scrollIntoView?.({ block: 'start' })
-  if (requested === 'study-partner') target.focus({ preventScroll: true })
+  target.focus({ preventScroll: true })
   ui.settingsSection = null
 }
 watch(() => ui.settingsSection, () => { void revealSettingsSection() }, { flush: 'post' })
@@ -375,6 +403,7 @@ function applyDeploymentProvider(
   const defaults = providerDefaults(deploymentProviders.value, capability)
   if (!provider || !defaults) return
   if (capability === 'embeddings') {
+    if (announce) embeddingEdited = true
     embeddingKind.value = 'local'
     embeddingBaseUrl.value = defaults.baseUrl
     embeddingModel.value = defaults.model
@@ -401,7 +430,6 @@ function applyDeploymentProvider(
 }
 
 function prefillDeploymentProviders(): void {
-  if (!semanticIndex.provider) applyDeploymentProvider('embeddings', false)
   if (!ttsProvider.config.local) applyDeploymentProvider('tts', false)
   if (!sttProvider.config.local) applyDeploymentProvider('stt', false)
 }
@@ -734,7 +762,13 @@ async function removeProvider(): Promise<void> {
   }
 }
 
+function markEmbeddingEdited(invalidateDiscovery = false): void {
+  embeddingEdited = true
+  if (invalidateDiscovery) clearDiscovery('embedding')
+}
+
 function resetEmbeddingEndpoint(): void {
+  embeddingEdited = true
   embeddingBaseUrl.value = EMBEDDING_DEFAULTS[embeddingKind.value]
   embeddingApiKey.value = ''
   embeddingMessage.value = ''
@@ -742,6 +776,7 @@ function resetEmbeddingEndpoint(): void {
 }
 
 async function saveEmbeddingProvider(): Promise<void> {
+  embeddingEdited = true
   embeddingMessage.value = ''
   try {
     await semanticIndex.save({
@@ -761,7 +796,8 @@ async function saveEmbeddingProvider(): Promise<void> {
 }
 
 async function removeEmbeddingProvider(): Promise<void> {
-  if (!window.confirm('Disconnect the embedding provider and delete its stored API key?')) return
+  if (!window.confirm('Disconnect the shared embedding provider for everyone and delete its stored API key?')) return
+  embeddingEdited = true
   embeddingMessage.value = ''
   try {
     await semanticIndex.remove()
@@ -927,8 +963,8 @@ function removeCloudStt(): void {
 
 async function rebuildSemanticIndex(): Promise<void> {
   if (!window.confirm(
-    'Rebuild the semantic index? Every installed Bible verse will be sent to your embedding '
-      + 'provider in batches. External providers may charge for this usage.'
+    'Rebuild the shared semantic index? Eligible sources will be sent to the shared embedding '
+      + 'provider. External providers may charge for this usage.'
   )) return
   embeddingMessage.value = ''
   try {
@@ -2412,235 +2448,34 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
       </div>
 
-      <!-- Semantic search -->
-      <div
-        id="semantic-search"
-        ref="semanticSection"
-        class="section-label"
-        tabindex="-1"
-      >
-        Semantic search
-        <span
-          class="soon"
-          :class="{ failed: semanticIndex.statusLabelHasNotice }"
-        >{{ semanticIndex.statusLabel }}</span>
-      </div>
-      <div class="card">
+      <template v-if="!auth.isAdmin">
         <div
-          v-if="auth.isAdmin && deploymentProviders.embeddings"
-          class="row bordered deployment-provider-row"
+          id="semantic-search"
+          ref="semanticSection"
+          class="section-label"
+          tabindex="-1"
         >
-          <div class="row-text">
-            <div class="row-title">
-              {{ providerTitle(deploymentProviders.embeddings) }}
-              <span class="badge">Deployment default{{ semanticIndex.provider?.deploymentDefault ? ' · active' : '' }}</span>
-              <span
-                class="badge"
-                :class="`readiness-${deploymentProviders.embeddings.readiness.state}`"
-              >
-                {{ deploymentProviders.embeddings.readiness.state }}
-              </span>
-            </div>
-            <div class="row-sub">
-              {{ deploymentProviderDetail(deploymentProviders.embeddings) }}
-            </div>
-          </div>
-          <div class="spacer" />
-          <button
-            class="pill action"
-            type="button"
-            @click="applyDeploymentProvider('embeddings')"
-          >
-            Use provider
-          </button>
-        </div>
-        <div class="row bordered semantic-job">
-          <div class="row-title">
-            Vector index
-          </div>
-          <div class="semantic-job-actions">
-            <button
-              class="pill action hover-line"
-              type="button"
-              :disabled="semanticIndex.building || semanticIndex.pending || !semanticIndex.provider"
-              @click="rebuildSemanticIndex"
-            >
-              {{ semanticIndex.status.chunkCount ? 'Rebuild' : 'Build index' }}
-            </button>
-            <button
-              v-if="semanticIndex.building"
-              class="pill action"
-              type="button"
-              :disabled="semanticIndex.pending"
-              @click="cancelSemanticIndex"
-            >
-              Cancel
-            </button>
-          </div>
-          <div
-            class="row-sub semantic-job-status"
-            :class="{ failed: semanticIndex.statusHasNotice }"
-          >
-            <span>{{ semanticIndex.statusText }}</span>
-            <span
-              class="semantic-live sr-only"
-              aria-live="polite"
-            >{{ semanticIndex.announcedStatus }}</span>
-          </div>
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="embedding-provider-kind"
-            >Embedding provider</label>
-            <div class="row-sub">
-              OpenAI-compatible API or a local embeddings server
-            </div>
-          </div>
-          <div class="spacer" />
-          <select
-            id="embedding-provider-kind"
-            v-model="embeddingKind"
-            name="embedding-provider-kind"
-            class="setting-select"
-            autocomplete="off"
-            @change="resetEmbeddingEndpoint"
-          >
-            <option value="openai-compatible">
-              OpenAI-compatible
-            </option>
-            <option value="local">
-              Local
-            </option>
-          </select>
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="embedding-provider-base-url"
-            >Embedding base URL</label>
-            <div class="row-sub">
-              The Sword server calls its /embeddings endpoint
-            </div>
-          </div>
-          <div class="spacer" />
-          <input
-            id="embedding-provider-base-url"
-            v-model="embeddingBaseUrl"
-            name="embedding-provider-base-url"
-            class="provider-input provider-url"
-            type="url"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-bwignore="true"
-            data-lpignore="true"
-            @input="clearDiscovery('embedding')"
-          >
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="embedding-provider-model"
-            >Embedding model</label>
-            <div class="row-sub">
-              Use a model intended for semantic similarity
-            </div>
-          </div>
-          <div class="spacer" />
-          <div class="discovery-controls">
-            <DiscoveryCombobox
-              id="embedding-provider-model"
-              v-model="embeddingModel"
-              :options="modelChoices('embedding')"
-              :loaded="discovery.embedding.loaded"
-              :loading="discovery.embedding.loading"
-              label="Embedding model"
-              placeholder="Embedding model ID"
-            />
-            <button
-              class="pill action"
-              type="button"
-              :disabled="discovery.embedding.loading || !embeddingBaseUrl.trim()"
-              @click="loadEmbeddingModels"
-            >
-              {{ discovery.embedding.loading ? 'Loading…' : discovery.embedding.loaded ? 'Refresh' : 'Test & load' }}
-            </button>
-          </div>
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="embedding-provider-batch-size"
-            >Rebuild batch size</label>
-            <div class="row-sub">
-              Maximum verses per provider request (1–64); oversized batches retry smaller
-            </div>
-          </div>
-          <div class="spacer" />
-          <input
-            id="embedding-provider-batch-size"
-            v-model.number="embeddingBatchSize"
-            name="embedding-provider-batch-size"
-            class="provider-input batch-size-input"
-            type="number"
-            min="1"
-            max="64"
-            step="1"
-            inputmode="numeric"
-            autocomplete="off"
-            aria-label="Embedding rebuild batch size"
-          >
-        </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <label
-              class="row-title"
-              for="embedding-provider-api-key"
-            >Embedding API key</label>
-            <div
-              id="embedding-provider-api-key-hint"
-              class="row-sub"
-            >
-              {{ providerKeyHint(semanticIndex.provider, embeddingKind, embeddingBaseUrl) }}
-            </div>
-          </div>
-          <div class="spacer" />
-          <ProviderSecretInput
-            id="embedding-provider-api-key"
-            v-model="embeddingApiKey"
-            label="Embedding API key"
-            description-id="embedding-provider-api-key-hint"
-            :placeholder="semanticIndex.provider?.hasApiKey ? '••••••••' : 'API key'"
-            @update:model-value="clearDiscovery('embedding')"
-          />
-        </div>
-        <div class="row provider-actions">
+          Semantic search
           <span
-            class="provider-message"
-            :class="{ failed: semanticIndex.error || discovery.embedding.error }"
-          >{{ embeddingMessage }}</span>
-          <div class="spacer" />
-          <button
-            v-if="semanticIndex.provider"
-            class="pill action danger"
-            :disabled="semanticIndex.loading || semanticIndex.building"
-            @click="removeEmbeddingProvider"
-          >
-            Disconnect
-          </button>
-          <button
-            class="pill action save-provider"
-            :disabled="semanticIndex.loading || semanticIndex.building || discovery.embedding.loading || !embeddingModel.trim() || !embeddingBaseUrl.trim() || !embeddingBatchSizeValid"
-            @click="saveEmbeddingProvider"
-          >
-            {{ semanticIndex.loading ? 'Saving…' : 'Save embedding provider' }}
-          </button>
+            class="soon"
+            :class="{ failed: semanticIndex.statusLabelHasNotice }"
+          >{{ semanticIndex.statusLabel }}</span>
         </div>
-      </div>
+        <div class="card">
+          <div class="row semantic-job">
+            <div
+              class="row-sub semantic-job-status"
+              :class="{ failed: semanticIndex.statusHasNotice }"
+            >
+              <span>{{ semanticIndex.statusText }}</span>
+              <span
+                class="semantic-live sr-only"
+                aria-live="polite"
+              >{{ semanticIndex.announcedStatus }}</span>
+            </div>
+          </div>
+        </div>
+      </template>
     </div>
     <div
       v-if="auth.isAdmin"
@@ -2795,6 +2630,240 @@ async function cancelSemanticIndex(): Promise<void> {
             @click="saveProvider"
           >
             {{ aiProvider.loading ? 'Saving…' : 'Save provider' }}
+          </button>
+        </div>
+      </div>
+
+      <h2
+        id="semantic-search"
+        ref="semanticSection"
+        class="section-label"
+        tabindex="-1"
+      >
+        Shared semantic search
+        <span
+          class="soon"
+          :class="{ failed: semanticIndex.statusLabelHasNotice }"
+        >{{ semanticIndex.statusLabel }}</span>
+      </h2>
+      <div class="card">
+        <div
+          v-if="deploymentProviders.embeddings"
+          class="row bordered deployment-provider-row"
+        >
+          <div class="row-text">
+            <div class="row-title">
+              {{ providerTitle(deploymentProviders.embeddings) }}
+              <span class="badge">Deployment default{{ semanticIndex.provider?.deploymentDefault ? ' · active' : '' }}</span>
+              <span
+                class="badge"
+                :class="`readiness-${deploymentProviders.embeddings.readiness.state}`"
+              >
+                {{ deploymentProviders.embeddings.readiness.state }}
+              </span>
+            </div>
+            <div class="row-sub">
+              {{ deploymentProviderDetail(deploymentProviders.embeddings) }}
+            </div>
+          </div>
+          <div class="spacer" />
+          <button
+            class="pill action"
+            type="button"
+            @click="applyDeploymentProvider('embeddings')"
+          >
+            Use provider
+          </button>
+        </div>
+        <div class="row bordered semantic-job">
+          <div class="row-title">
+            Vector index
+          </div>
+          <div
+            class="semantic-job-actions"
+          >
+            <button
+              class="pill action hover-line"
+              type="button"
+              :disabled="semanticIndex.building || semanticIndex.pending || !semanticIndex.provider"
+              @click="rebuildSemanticIndex"
+            >
+              {{ semanticIndex.status.chunkCount ? 'Rebuild' : 'Build index' }}
+            </button>
+            <button
+              v-if="semanticIndex.building"
+              class="pill action"
+              type="button"
+              :disabled="semanticIndex.pending"
+              @click="cancelSemanticIndex"
+            >
+              Cancel
+            </button>
+          </div>
+          <div
+            class="row-sub semantic-job-status"
+            :class="{ failed: semanticIndex.statusHasNotice }"
+          >
+            <span>{{ semanticIndex.statusText }}</span>
+            <span
+              class="semantic-live sr-only"
+              aria-live="polite"
+            >{{ semanticIndex.announcedStatus }}</span>
+          </div>
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="embedding-provider-kind"
+            >Embedding provider</label>
+            <div class="row-sub">
+              OpenAI-compatible API or a local embeddings server
+            </div>
+          </div>
+          <div class="spacer" />
+          <select
+            id="embedding-provider-kind"
+            v-model="embeddingKind"
+            name="embedding-provider-kind"
+            class="setting-select"
+            autocomplete="off"
+            @change="resetEmbeddingEndpoint"
+          >
+            <option value="openai-compatible">
+              OpenAI-compatible
+            </option>
+            <option value="local">
+              Local
+            </option>
+          </select>
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="embedding-provider-base-url"
+            >Embedding base URL</label>
+            <div class="row-sub">
+              The Sword server calls its /embeddings endpoint
+            </div>
+          </div>
+          <div class="spacer" />
+          <input
+            id="embedding-provider-base-url"
+            v-model="embeddingBaseUrl"
+            name="embedding-provider-base-url"
+            class="provider-input provider-url"
+            type="url"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-bwignore="true"
+            data-lpignore="true"
+            @input="markEmbeddingEdited(true)"
+          >
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="embedding-provider-model"
+            >Embedding model</label>
+            <div class="row-sub">
+              Use a model intended for semantic similarity
+            </div>
+          </div>
+          <div class="spacer" />
+          <div class="discovery-controls">
+            <DiscoveryCombobox
+              id="embedding-provider-model"
+              v-model="embeddingModel"
+              :options="modelChoices('embedding')"
+              :loaded="discovery.embedding.loaded"
+              :loading="discovery.embedding.loading"
+              label="Embedding model"
+              placeholder="Embedding model ID"
+              @update:model-value="markEmbeddingEdited()"
+            />
+            <button
+              v-if="auth.isAdmin"
+              class="pill action"
+              type="button"
+              :disabled="discovery.embedding.loading || !embeddingBaseUrl.trim()"
+              @click="loadEmbeddingModels"
+            >
+              {{ discovery.embedding.loading ? 'Loading…' : discovery.embedding.loaded ? 'Refresh' : 'Test & load' }}
+            </button>
+          </div>
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="embedding-provider-batch-size"
+            >Rebuild batch size</label>
+            <div class="row-sub">
+              Maximum verses per provider request (1–64); oversized batches retry smaller
+            </div>
+          </div>
+          <div class="spacer" />
+          <input
+            id="embedding-provider-batch-size"
+            v-model.number="embeddingBatchSize"
+            name="embedding-provider-batch-size"
+            class="provider-input batch-size-input"
+            type="number"
+            min="1"
+            max="64"
+            step="1"
+            inputmode="numeric"
+            autocomplete="off"
+            aria-label="Embedding rebuild batch size"
+            @input="markEmbeddingEdited()"
+          >
+        </div>
+        <div class="row bordered">
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="embedding-provider-api-key"
+            >Embedding API key</label>
+            <div
+              id="embedding-provider-api-key-hint"
+              class="row-sub"
+            >
+              {{ providerKeyHint(semanticIndex.provider, embeddingKind, embeddingBaseUrl) }}
+            </div>
+          </div>
+          <div class="spacer" />
+          <ProviderSecretInput
+            id="embedding-provider-api-key"
+            v-model="embeddingApiKey"
+            label="Embedding API key"
+            description-id="embedding-provider-api-key-hint"
+            :placeholder="semanticIndex.provider?.hasApiKey ? '••••••••' : 'API key'"
+            @update:model-value="markEmbeddingEdited(true)"
+          />
+        </div>
+        <div class="row provider-actions">
+          <span
+            class="provider-message"
+            :class="{ failed: semanticIndex.error || discovery.embedding.error }"
+          >{{ embeddingMessage }}</span>
+          <div class="spacer" />
+          <button
+            v-if="semanticIndex.provider"
+            class="pill action danger"
+            :disabled="semanticIndex.loading || semanticIndex.building"
+            @click="removeEmbeddingProvider"
+          >
+            Disconnect
+          </button>
+          <button
+            class="pill action save-provider"
+            :disabled="semanticIndex.loading || semanticIndex.building || discovery.embedding.loading || !embeddingModel.trim() || !embeddingBaseUrl.trim() || !embeddingBatchSizeValid"
+            @click="saveEmbeddingProvider"
+          >
+            {{ semanticIndex.loading ? 'Saving…' : 'Save embedding provider' }}
           </button>
         </div>
       </div>

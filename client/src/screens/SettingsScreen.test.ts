@@ -7,7 +7,7 @@ import { renderToString } from '@vue/server-renderer'
 import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError, type DiscoveredModel, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
+import { api, ApiError, type DiscoveredModel, type EmbeddingProviderConfig, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
 import SettingsScreen from './SettingsScreen.vue'
 import { semanticStatusCases } from '../test/fixtures/semanticStatus'
@@ -583,6 +583,100 @@ describe('Settings provider controls', () => {
     }
   })
 
+  it.each(['member', 'admin'] as const)('offers embedding discovery and index controls only to authenticated admins (%s)', async (role) => {
+    const pinia = authenticatedPinia(role)
+    vi.spyOn(useSemanticIndex(pinia), 'load').mockResolvedValue()
+    useUi(pinia).openSemanticSettings()
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      if (role === 'admin') {
+        const admin = wrapper.get('#administration-panel')
+        expect(admin.isVisible()).toBe(true)
+        expect(wrapper.get('#administration-tab').attributes('aria-selected')).toBe('true')
+        expect(admin.get('#embedding-provider-model').element.closest('.discovery-controls')?.querySelector('button.action')).not.toBeNull()
+        expect(admin.find('.semantic-job-actions').exists()).toBe(true)
+        expect(admin.find('.semantic-job-status').exists()).toBe(true)
+      } else {
+        expect(wrapper.find('#administration-panel').exists()).toBe(false)
+        expect(wrapper.find('#embedding-provider-model').exists()).toBe(false)
+        expect(wrapper.find('#embedding-provider-api-key').exists()).toBe(false)
+        expect(wrapper.find('.semantic-job-actions').exists()).toBe(false)
+        expect(wrapper.get('#preferences-panel .semantic-job-status').isVisible()).toBe(true)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['saved', 'edited', 'unset', 'unavailable'] as const)(
+    'initializes the embedding form on a direct load (%s)',
+    async (scenario) => {
+      const pinia = authenticatedPinia('admin')
+      const response = deferred<EmbeddingProviderConfig | null>()
+      vi.spyOn(api, 'embeddingProvider').mockReturnValue(response.promise)
+      const status = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(useSemanticIndex(pinia).status)
+      vi.mocked(api.deploymentProviders).mockResolvedValue({
+        embeddings: { source: 'external', engine: 'tei', baseUrl: 'http://default/v1', model: 'default-model',
+          batchSize: 16, readiness: { state: 'unchecked', checkedAt: null } }
+      })
+      if (scenario === 'unavailable') status.mockRejectedValue(new Error('Offline'))
+
+      const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+      const input = (name: string) => wrapper.get<HTMLInputElement>(`#embedding-provider-${name}`)
+      try {
+        await wrapper.get('#administration-tab').trigger('click')
+        await flushPromises()
+        expect(input('model').element.value).toBe('')
+        if (scenario === 'edited') await input('model').setValue('my-edit')
+        response.resolve(scenario === 'unset' ? null : {
+          kind: 'local', baseUrl: 'http://saved/v1', model: 'saved-model', batchSize: 12, hasApiKey: false
+        })
+        await flushPromises()
+        const expected = {
+          saved: ['local', 'http://saved/v1', 'saved-model', '12'],
+          edited: ['openai-compatible', 'https://api.openai.com/v1', 'my-edit', '32'],
+          unset: ['local', 'http://default/v1', 'default-model', '16'],
+          unavailable: ['openai-compatible', 'https://api.openai.com/v1', '', '32']
+        }[scenario]
+        expect(['kind', 'base-url', 'model', 'batch-size'].map((name) => input(name).element.value)).toEqual(expected)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps embedding discovery when the deployment default arrives after the saved provider', async () => {
+    const pinia = authenticatedPinia('admin')
+    const deployment = deferred<Awaited<ReturnType<typeof api.deploymentProviders>>>()
+    vi.mocked(api.deploymentProviders).mockReturnValue(deployment.promise)
+    vi.spyOn(api, 'embeddingProvider').mockResolvedValue({
+      kind: 'local', baseUrl: 'http://saved/v1', model: 'saved-model', batchSize: 12, hasApiKey: false
+    })
+    vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(useSemanticIndex(pinia).status)
+    const discovery = deferred<ProviderDiscoveryResult>()
+    vi.spyOn(api, 'discoverProvider').mockReturnValue(discovery.promise)
+
+    const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
+    try {
+      await wrapper.get('#administration-tab').trigger('click')
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('#embedding-provider-model').element.value).toBe('saved-model')
+      await wrapper.findAll('button').find((button) => button.text() === 'Test & load'
+        && button.element.closest('.discovery-controls')?.querySelector('#embedding-provider-model'))!.trigger('click')
+      deployment.resolve({
+        embeddings: { source: 'external', engine: 'tei', baseUrl: 'http://default/v1', model: 'default-model',
+          batchSize: 16, readiness: { state: 'unchecked', checkedAt: null } }
+      })
+      await flushPromises()
+      discovery.resolve(discoveryResult([{ id: 'found', name: 'Found', compatibility: 'confirmed', capabilities: ['embedding'] }], []))
+      await flushPromises()
+      expect(wrapper.text()).toContain('Loaded 1 model')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('labels active deployment defaults, scrolls to Semantic search, and permits account overrides and opt-out', async () => {
     const pinia = authenticatedPinia('admin')
     const semantic = useSemanticIndex(pinia)
@@ -1042,14 +1136,15 @@ describe('durable semantic rebuild controls', () => {
   it('C3 shows textual status beneath Rebuild, disables it while building and cancels once; C5 throttles live announcements', async () => {
     vi.restoreAllMocks()
     vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
-    const pinia = createPinia()
+    const pinia = authenticatedPinia('admin')
     const semantic = useSemanticIndex(pinia)
     semantic.provider = { kind: 'local', baseUrl: 'http://localhost:1234/v1', model: 'tiny', batchSize: 32, hasApiKey: false }
     const ready = { ...semantic.status, state: 'ready' as const, chunkCount: 100, modules: ['WEB'], model: 'tiny', updatedAt: 1 }
     const running = (percent: number) => ({ ...ready, state: 'building' as const, job: { planned: 100, processed: percent, percent, restarted: false, retries: 0, startedAt: 2 } })
     semantic.status = ready
     const start = vi.spyOn(api, 'rebuildSemanticIndex').mockResolvedValue(running(41))
-    const poll = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValue(running(42))
+    vi.spyOn(api, 'embeddingProvider').mockResolvedValue(semantic.provider)
+    const poll = vi.spyOn(api, 'semanticIndexStatus').mockResolvedValueOnce(ready).mockResolvedValue(running(42))
     const cancel = vi.spyOn(api, 'cancelSemanticIndexRebuild').mockResolvedValue({ ...ready, lastError: 'Cancelled. The previous index is still in use.', lastErrorAt: 3 })
     vi.stubGlobal('confirm', vi.fn(() => true))
     const wrapper = mount(SettingsScreen, { global: { plugins: [pinia] } })
@@ -1062,6 +1157,8 @@ describe('durable semantic rebuild controls', () => {
       const live = () => status().get('[aria-live="polite"]').text()
       expect(badge()).toBe('Ready')
       expect(button('Cancel')).toBeUndefined()
+      expect(poll).toHaveBeenCalledOnce()
+      poll.mockClear()
       await button('Rebuild')!.trigger('click')
       await vi.advanceTimersByTimeAsync(0)
       expect(start).toHaveBeenCalledOnce()

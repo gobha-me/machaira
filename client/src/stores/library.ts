@@ -223,7 +223,8 @@ export const useLibrary = defineStore('library', {
     },
     async setAiEnabled(module: ModuleInfo, enabled: boolean): Promise<void> {
       const generation = this.generation
-      await api.setCorpusPreference(module.name, enabled)
+      if (enabled) await api.setCorpusPreference(module.name, true, module.corpusSourceIdentity)
+      else await api.setCorpusPreference(module.name, false)
       if (generation !== this.generation) return
       this.preferences = { ...this.preferences, [module.name]: enabled }
     },
