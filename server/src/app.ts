@@ -20,7 +20,10 @@ import { registerStudy } from './routes/study.js'
 import { registerCommentary } from './routes/commentary.js'
 import { SecretStore } from './secrets.js'
 import { migrateStudyPartnerProvider } from './study-partner-provider.js'
-import { migrateSharedEmbeddingProvider, needsSharedEmbeddingCatalog } from './shared-embedding-provider.js'
+import { migrateSharedEmbeddingProvider, needsSharedEmbeddingCatalog, pendingLegacyEmbeddingRunId } from './shared-embedding-provider.js'
+import { verifyLegacyEmbeddingSource } from './shared-embedding-source-check.js'
+import { sharedModuleSignature } from './semantic-index-signatures.js'
+import { SharedSemanticCorpus } from './semantic-corpus.js'
 import { listInstalledModules } from './sword.js'
 import { PersonalDataService } from './personal-data.js'
 import { registerPersonalData } from './routes/personal-data.js'
@@ -106,8 +109,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (needsSharedEmbeddingCatalog(db)) {
       const modules = await listInstalledModules()
       const provider = defaults.embeddings
+      const runId = pendingLegacyEmbeddingRunId(db)
+      const verified = runId !== undefined && await verifyLegacyEmbeddingSource(db, runId, modules)
+      const currentModules = verified ? await listInstalledModules() : modules
+      const verifiedRunId = verified && sharedModuleSignature(modules) === sharedModuleSignature(currentModules) ? runId : undefined
       migrateSharedEmbeddingProvider(db, secrets, {
-        modules, defaultProvider: provider && { kind: 'local', baseUrl: provider.baseUrl, model: provider.model }
+        modules: currentModules, verifiedRunId,
+        defaultProvider: provider && { kind: 'local', baseUrl: provider.baseUrl, model: provider.model }
       })
     } else {
       migrateSharedEmbeddingProvider(db, secrets)
@@ -180,7 +188,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   if (options.registerFeatureRoutes ?? true) {
     await registerCrossReferenceMap(app, new CrossReferenceMapService(crossReferences!), semanticIndex)
-    await registerSources(app)
+    await registerSources(app, new SharedSemanticCorpus(db))
     await registerRead(app, crossReferences!)
     await registerStudy(app)
     await registerCommentary(app)

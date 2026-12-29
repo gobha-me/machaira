@@ -677,6 +677,7 @@ for (const width of widths) {
   test(`Library AI indexing help and row padding activate the enabled checkbox at ${width}px`, async ({ page, context }) => {
     await page.setViewportSize({ width, height: 900 })
     const mock = await mockApp(context, 'paper', false, { role: 'admin' })
+    const sourceIdentity = 'fixture:installed-kjv-1'
     await page.route('http://127.0.0.1:4178/api/catalog', route => {
       if (route.request().method() !== 'GET') return route.fallback()
       const translation = incompleteCatalog.modules[0]!
@@ -689,7 +690,7 @@ for (const width of widths) {
       }
       return route.fulfill({ json: {
         ...incompleteCatalog,
-        modules: [defaultTranslation, { ...translation, installed: true, visible: true }]
+        modules: [defaultTranslation, { ...translation, installed: true, visible: true, corpusSourceIdentity: sourceIdentity }]
       } })
     })
     const requests: unknown[] = []
@@ -698,8 +699,9 @@ for (const width of widths) {
         await route.fallback()
         return
       }
-      requests.push(route.request().postDataJSON())
-      await route.fulfill({ status: 204 })
+      const preference = route.request().postDataJSON()
+      requests.push(preference)
+      await route.fulfill({ json: { preference } })
     })
     page.on('dialog', dialog => dialog.accept())
     const drawer = await openAvailableLibraryDetails(page)
@@ -711,7 +713,8 @@ for (const width of widths) {
     await expect(toggle).not.toBeChecked()
 
     await help.click()
-    await expect.poll(() => requests).toEqual([{ module: 'KJV', enabled: true, licenseAcknowledged: true }])
+    await expect.poll(() => requests).toEqual([{ module: 'KJV', enabled: true, licenseAcknowledged: true, sourceIdentity }])
+    await expect(toggle).toBeChecked()
     await toggle.click()
     await expect.poll(() => requests).toHaveLength(2)
     await expect(toggle).not.toBeChecked()
@@ -719,7 +722,7 @@ for (const width of widths) {
     await row.click({ position: { x: 5, y: 5 } })
     await expect.poll(() => requests.slice(1)).toEqual([
       { module: 'KJV', enabled: false, licenseAcknowledged: false },
-      { module: 'KJV', enabled: true, licenseAcknowledged: true }
+      { module: 'KJV', enabled: true, licenseAcknowledged: true, sourceIdentity }
     ])
     await expect(toggle).toBeChecked()
     mock.assertMocked()

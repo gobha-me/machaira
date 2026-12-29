@@ -1,8 +1,8 @@
 import type { MachairaDatabase } from './database.js'
 import { SemanticInputError } from './semantic-errors.js'
-import type { IndexModule } from './semantic-index-signatures.js'
+import { corpusSourceIdentity, type IndexModule } from './semantic-index-signatures.js'
 
-export function parseCorpusPreference(input: unknown): { module: string; enabled: boolean } {
+export function parseCorpusPreference(input: unknown): { module: string; enabled: boolean; sourceIdentity?: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new SemanticInputError('Corpus preference is required')
   const body = input as Record<string, unknown>
   if (typeof body.module !== 'string' || !body.module.trim()) throw new SemanticInputError('Module is required')
@@ -12,7 +12,8 @@ export function parseCorpusPreference(input: unknown): { module: string; enabled
   if (body.enabled && body.licenseAcknowledged !== true) {
     throw new SemanticInputError('Acknowledge the module license before enabling AI processing')
   }
-  return { module, enabled: body.enabled }
+  const sourceIdentity = typeof body.sourceIdentity === 'string' ? body.sourceIdentity : undefined
+  return { module, enabled: body.enabled, sourceIdentity }
 }
 
 interface SharedPreference {
@@ -33,20 +34,14 @@ function supportsIndex(module: IndexModule): boolean {
   return !module.locked && (module.kind === 'scripture' || module.kind === 'general-book')
 }
 
-function sourceIdentity(module: IndexModule): string {
-  return JSON.stringify([
-    module.repository?.trim() || null,
-    module.name,
-    module.version?.trim() || null,
-    module.kind,
-    module.distributionLicense?.trim() || null
-  ])
-}
-
 function acknowledged(module: IndexModule, preference: SharedPreference | undefined): boolean {
   if (preference?.enabled !== 1) return false
   if (module.aiEligibility === 'public-domain') return true
-  return sourceIdentity(module) === preference.source_identity
+  return corpusSourceIdentity(module) === preference.source_identity
+}
+
+function confirmation(identity: string, epoch: number): string {
+  return epoch === 0 ? identity : JSON.stringify([identity, epoch])
 }
 
 interface LegacyCorpusAcknowledgement {
@@ -76,7 +71,7 @@ export class SharedSemanticCorpus {
     for (const acknowledgement of acknowledgements) {
       const module = catalog.get(acknowledgement.module)
       if (module && supportsIndex(module)) {
-        insert.run(module.name, acknowledgement.license_acknowledged_at, sourceIdentity(module), acknowledgement.updated_at)
+        insert.run(module.name, acknowledgement.license_acknowledged_at, corpusSourceIdentity(module), acknowledgement.updated_at)
       }
     }
   }
@@ -96,15 +91,45 @@ export class SharedSemanticCorpus {
     }))
   }
 
+  catalogForConsent<T extends IndexModule & { corpusSourceIdentity?: string }>(installed: readonly T[]): T[] {
+    const rows = this.db.prepare(`
+      SELECT module, source_epoch FROM shared_corpus_module_preferences WHERE source_epoch > 0
+    `).all() as { module: string; source_epoch: number }[]
+    const epochs = new Map(rows.map(row => [row.module, row.source_epoch]))
+    return installed.map(module => {
+      const epoch = epochs.get(module.name)
+      return epoch && module.corpusSourceIdentity
+        ? { ...module, corpusSourceIdentity: confirmation(module.corpusSourceIdentity, epoch) }
+        : module
+    })
+  }
+
+  disableRemovedModule(module: string): void {
+    // Retain historical acknowledgement and invalidate any drawer opened
+    // before this removal, even if a later local install has the same metadata.
+    this.db.prepare(`
+      INSERT INTO shared_corpus_module_preferences (module, ai_enabled, source_epoch, updated_at)
+      VALUES (?, 0, 1, ?)
+      ON CONFLICT(module) DO UPDATE SET
+        ai_enabled = 0, source_epoch = source_epoch + 1, updated_at = excluded.updated_at
+    `).run(module, Date.now())
+  }
+
   setPreference(input: unknown, installed: readonly IndexModule[]): { module: string; enabled: boolean } {
-    const preference = parseCorpusPreference(input)
+    const { module: name, enabled, sourceIdentity } = parseCorpusPreference(input)
     let identity: string | null = null
-    if (preference.enabled) {
-      const module = uniqueInstalledModules(installed).get(preference.module)
+    if (enabled) {
+      const module = uniqueInstalledModules(installed).get(name)
       if (!module || !supportsIndex(module)) {
         throw new SemanticInputError('The installed module is unavailable or ambiguous')
       }
-      identity = sourceIdentity(module)
+      identity = corpusSourceIdentity(module)
+      const record = this.db.prepare(`
+        SELECT source_epoch FROM shared_corpus_module_preferences WHERE module = ?
+      `).get(name) as { source_epoch: number } | undefined
+      if (sourceIdentity !== confirmation(identity, record?.source_epoch ?? 0)) {
+        throw new SemanticInputError('Refresh the Library and review the license for this installed edition again')
+      }
     }
     const now = Date.now()
     this.db.prepare(`
@@ -121,8 +146,8 @@ export class SharedSemanticCorpus {
           ELSE shared_corpus_module_preferences.source_identity
         END,
         updated_at = excluded.updated_at
-    `).run(preference.module, preference.enabled ? 1 : 0, preference.enabled ? now : null, identity, now)
-    return preference
+    `).run(name, enabled ? 1 : 0, enabled ? now : null, identity, now)
+    return { module: name, enabled }
   }
 
   eligibleModules<T extends IndexModule>(installed: readonly T[]): T[] {

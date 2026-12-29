@@ -113,9 +113,10 @@ who configured one, and carries over their enabled, acknowledged opt-ins for
 installed, eligible modules. Without a saved embedder, the earliest-created
 administrator supplies the opt-ins. Existing per-user records are retained.
 
-A compatible ready index may carry over. If any indexed module falls outside
-the shared eligible set, the whole index stays in the legacy tables and an
-administrator must rebuild it. A compatible promoted subset can serve its
+A compatible ready index may carry over after its cached text is checked
+against the installed content. If the check cannot verify it or any indexed
+module falls outside the shared eligible set, the whole index stays in the
+legacy tables and an administrator must rebuild it. A compatible promoted subset can serve its
 existing modules. Rebuild to include any eligible modules it did not index.
 Changes to the eligible set after promotion mark the index stale.
 

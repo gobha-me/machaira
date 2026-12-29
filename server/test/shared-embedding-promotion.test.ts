@@ -51,7 +51,7 @@ function fixture(t: TestContext) {
 
 test('promotion copies a proven compatible subset into shared storage independent of the original admin', (t) => {
   const { db, secrets } = fixture(t)
-  migrateSharedEmbeddingProvider(db, secrets, { modules: [c, b, a] })
+  migrateSharedEmbeddingProvider(db, secrets, { verifiedRunId: 'legacy', modules: [c, b, a] })
   assert.deepEqual(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), { run_id: 'legacy' })
   assert.deepEqual(db.prepare('SELECT module, content FROM shared_semantic_chunks ORDER BY id').all(), [
     { module: 'A', content: 'A text' }, { module: 'B', content: 'B text' }
@@ -61,7 +61,7 @@ test('promotion copies a proven compatible subset into shared storage independen
   ])
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks').get(), { count: 2 })
   db.exec("DELETE FROM users WHERE id = 'admin'")
-  migrateSharedEmbeddingProvider(db, secrets, { modules: [a, b] })
+  migrateSharedEmbeddingProvider(db, secrets, { verifiedRunId: 'legacy', modules: [a, b] })
   assert.deepEqual(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), { run_id: 'legacy' })
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM shared_semantic_chunks').get(), { count: 2 })
 })
@@ -74,7 +74,7 @@ test('unlicensed, stale, incompatible or incomplete ready runs stay legacy-only'
       if (reason === 'provider') db.exec("UPDATE embedding_provider_configs SET model = 'different'")
       if (reason === 'vector') db.exec('DELETE FROM semantic_vectors_d2 WHERE chunk_id = 2')
       if (reason === 'vector-module') db.exec("UPDATE semantic_vectors_d2 SET module = 'A' WHERE chunk_id = 2")
-      migrateSharedEmbeddingProvider(db, secrets, { modules: [a, reason === 'version' ? { ...b, version: '2' } : reason === 'license' ? restrictedB : b] })
+      migrateSharedEmbeddingProvider(db, secrets, { verifiedRunId: 'legacy', modules: [a, reason === 'version' ? { ...b, version: '2' } : reason === 'license' ? restrictedB : b] })
       assert.equal(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), undefined)
       assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks').get(), { count: 2 })
     })
@@ -87,7 +87,7 @@ test('a failed promotion leaves no shared run, chunks, or carry-over receipt', (
     CREATE TRIGGER reject_promotion BEFORE INSERT ON shared_semantic_active_index
       BEGIN SELECT RAISE(ABORT, 'fixture promotion failure'); END;
   `)
-  assert.throws(() => migrateSharedEmbeddingProvider(db, secrets, { modules: [a, b] }), /fixture promotion failure/)
+  assert.throws(() => migrateSharedEmbeddingProvider(db, secrets, { verifiedRunId: 'legacy', modules: [a, b] }), /fixture promotion failure/)
   assert.equal(db.prepare('SELECT id FROM shared_embedding_provider').get(), undefined)
   assert.equal(db.prepare('SELECT id FROM shared_semantic_index_runs').get(), undefined)
   assert.equal(db.prepare('SELECT id FROM shared_semantic_chunks').get(), undefined)
@@ -99,7 +99,7 @@ test('a keyless deployment default can carry over the earliest admin index witho
   db.exec("DELETE FROM embedding_provider_configs WHERE user_id = 'admin'")
   assert.equal(needsSharedEmbeddingCatalog(db), true)
   migrateSharedEmbeddingProvider(db, secrets, {
-    modules: [a, b],
+    verifiedRunId: 'legacy', modules: [a, b],
     defaultProvider: { kind: 'local', baseUrl: 'http://example.invalid/v1', model: 'tiny' }
   })
   assert.equal(needsSharedEmbeddingCatalog(db), false)
@@ -112,7 +112,7 @@ test('recorded module names alone cannot verify a legacy index with missing vers
   const unknown = { ...b, version: undefined }
   const unversioned = signature([a, unknown].map(({ name, version, kind }) => ({ name, version: version ?? null, kind })))
   db.prepare("UPDATE semantic_index_runs SET module_signature = ? WHERE id = 'legacy'").run(unversioned)
-  migrateSharedEmbeddingProvider(db, secrets, { modules: [a, unknown] })
+  migrateSharedEmbeddingProvider(db, secrets, { verifiedRunId: 'legacy', modules: [a, unknown] })
   assert.equal(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), undefined)
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks').get(), { count: 2 })
 })
@@ -124,7 +124,7 @@ test('an explicitly disconnected legacy provider does not promote its retained i
   assert.equal(needsSharedEmbeddingCatalog(db), true, 'acknowledged consent still needs the installed catalog')
 
   migrateSharedEmbeddingProvider(db, secrets, {
-    modules: [a, b],
+    verifiedRunId: 'legacy', modules: [a, b],
     defaultProvider: { kind: 'local', baseUrl: 'http://example.invalid/v1', model: 'tiny' }
   })
   assert.deepEqual(db.prepare('SELECT kind FROM shared_embedding_provider').get(), { kind: null })
@@ -134,10 +134,18 @@ test('an explicitly disconnected legacy provider does not promote its retained i
 
 test('historical administrator consent is bound to an installed source before index promotion', (t) => {
   const { db, secrets } = fixture(t)
-  migrateSharedEmbeddingProvider(db, secrets, { modules: [a, restrictedB] })
+  migrateSharedEmbeddingProvider(db, secrets, { verifiedRunId: 'legacy', modules: [a, restrictedB] })
   assert.deepEqual(db.prepare("SELECT license_acknowledged_at, source_identity FROM shared_corpus_module_preferences WHERE module = 'B'").get(),
     { license_acknowledged_at: 1, source_identity: JSON.stringify(['current', 'B', '1', 'scripture', 'Restricted']) })
   assert.deepEqual(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), { run_id: 'legacy' })
   assert.deepEqual(db.prepare('SELECT module FROM shared_semantic_chunks ORDER BY id').all(), [{ module: 'A' }, { module: 'B' }])
+  assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks').get(), { count: 2 })
+})
+
+test('a compatible legacy run stays private when its current source cannot be verified', (t) => {
+  const { db, secrets } = fixture(t)
+  migrateSharedEmbeddingProvider(db, secrets, { modules: [a, b] })
+  assert.equal(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), undefined)
+  assert.deepEqual(db.prepare("SELECT run_id FROM semantic_active_indexes WHERE user_id = 'admin'").get(), { run_id: 'legacy' })
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks').get(), { count: 2 })
 })

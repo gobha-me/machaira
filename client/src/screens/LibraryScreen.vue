@@ -112,6 +112,12 @@ function aiEnabled(module: ModuleInfo): boolean {
   return module.aiEligibility === 'public-domain' || library.preferences[module.name] === true
 }
 
+function aiIndexingHelp(module: ModuleInfo): string {
+  if (module.aiEligibility === 'public-domain') return 'Automatically eligible: repository marks this public domain.'
+  if (!module.corpusSourceIdentity) return 'Refresh Library to review this source before enabling shared indexing.'
+  return 'Off until you review the license and opt in.'
+}
+
 async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<void> {
   const enabled = input.checked
   // Keep the native checkbox at the committed value until the save succeeds.
@@ -120,7 +126,14 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
 
   indexingError.value = ''
   if (enabled && module.aiEligibility === 'review-required') {
-    const accepted = window.confirm(`Allow ${module.name} to be sent to the shared embedding provider? Review its license first: ${module.distributionLicense || 'license not specified'}.`)
+    if (!module.corpusSourceIdentity) return
+    const source = [
+      'Repository: ' + (module.repository || 'not specified'),
+      'Version: ' + (module.version || 'not specified'),
+      'License: ' + (module.distributionLicense || 'not specified')
+    ].join('\n')
+    const accepted = window.confirm('Allow ' + module.name
+      + ' to be sent to the shared embedding provider? Review the installed source and its license first.\n\n' + source)
     if (!accepted) return
   }
   const generation = library.generation
@@ -388,14 +401,14 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
             aria-labelledby="library-ai-indexing-label"
             aria-describedby="library-ai-indexing-help"
             :checked="aiEnabled(selected)"
-            :disabled="selected.aiEligibility === 'public-domain'"
+            :disabled="selected.aiEligibility === 'public-domain' || (!aiEnabled(selected) && !selected.corpusSourceIdentity)"
             :aria-disabled="savingIndexPreference.has(selected.name) || undefined"
             :aria-busy="savingIndexPreference.has(selected.name)"
             @change="toggleAi(selected, $event.target as HTMLInputElement)"
           >
           <span>
             <strong id="library-ai-indexing-label">Allow AI and semantic indexing for everyone</strong>
-            <small id="library-ai-indexing-help">{{ selected.aiEligibility === 'public-domain' ? 'Automatically eligible: repository marks this public domain.' : 'Off until you review the license and opt in.' }}</small>
+            <small id="library-ai-indexing-help">{{ aiIndexingHelp(selected) }}</small>
           </span>
         </label>
         <p

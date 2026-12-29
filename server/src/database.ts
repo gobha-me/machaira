@@ -497,6 +497,7 @@ export function openDatabase(filename: string): MachairaDatabase {
           ai_enabled INTEGER NOT NULL CHECK (ai_enabled IN (0, 1)),
           license_acknowledged_at INTEGER,
           source_identity TEXT,
+          source_epoch INTEGER NOT NULL DEFAULT 0,
           updated_at INTEGER NOT NULL,
           CHECK (ai_enabled = 0 OR license_acknowledged_at IS NOT NULL)
         );

@@ -70,6 +70,24 @@ describe('API request content type', () => {
   })
 })
 
+describe('shared corpus preferences', () => {
+  it.each([
+    { enabled: true, expected: { module: 'WEB', enabled: true, licenseAcknowledged: true, sourceIdentity: 'repository:fixture|v1-local' } },
+    { enabled: false, expected: { module: 'WEB', enabled: false, licenseAcknowledged: false } }
+  ])('binds only enabled consent to the reviewed source ($enabled)', async ({ enabled, expected }) => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({ preference: { module: 'WEB', enabled } })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.setCorpusPreference('WEB', enabled, 'repository:fixture|v1-local')
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/corpus/preferences', expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify(expected)
+    }))
+  })
+})
+
 describe('TTS downloads', () => {
   it.each([502, 503])('rejects an ingress HTTP %s HTML response instead of treating it as audio', async (status) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('<html>upstream unavailable</html>', {

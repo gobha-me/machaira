@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { openDatabase } from '../src/database.ts'
 import { SharedSemanticCorpus } from '../src/semantic-corpus.ts'
-import type { IndexModule } from '../src/semantic-index-signatures.ts'
+import { corpusSourceIdentity, type IndexModule } from '../src/semantic-index-signatures.ts'
 
 const publicText: IndexModule = {
   name: 'Public', kind: 'scripture', version: '1', locked: false, aiEligibility: 'public-domain'
@@ -10,6 +10,10 @@ const publicText: IndexModule = {
 const restricted = {
   ...publicText, name: 'Restricted', repository: 'first', distributionLicense: 'Restricted edition',
   aiEligibility: 'review-required' as const
+}
+
+function allow(module: IndexModule) {
+  return { module: module.name, enabled: true, licenseAcknowledged: true, sourceIdentity: corpusSourceIdentity(module) }
 }
 
 function fixture(t: TestContext) {
@@ -30,7 +34,7 @@ test('only current deployment permission admits a licensed module and old member
   assert.deepEqual(corpus.eligibleModules(installed), [publicText])
   assert.throws(() => corpus.setPreference({ module: 'Restricted', enabled: true }, installed), /Acknowledge/)
   assert.deepEqual(corpus.preferences(installed), {})
-  assert.deepEqual(corpus.setPreference({ module: ' Restricted ', enabled: true, licenseAcknowledged: true }, installed), {
+  assert.deepEqual(corpus.setPreference({ ...allow(restricted), module: ' Restricted ' }, installed), {
     module: 'Restricted', enabled: true
   })
   assert.deepEqual(corpus.eligibleModules(installed), [publicText, restricted])
@@ -53,7 +57,7 @@ test('locked or unsupported catalog entries are excluded even with explicit cons
   for (const module of [locked, dictionary]) {
     assert.throws(() => corpus.setPreference({ module: module.name, enabled: true, licenseAcknowledged: true }, installed), /unavailable/)
   }
-  corpus.setPreference({ module: general.name, enabled: true, licenseAcknowledged: true }, installed)
+  corpus.setPreference(allow(general), installed)
   assert.deepEqual(corpus.eligibleModules(installed), [general, publicText])
   assert.throws(() => corpus.setPreference(null, installed), /preference is required/)
   assert.throws(() => corpus.setPreference({ module: 'Public', enabled: 'yes' }, installed), /boolean/)
@@ -64,11 +68,14 @@ test('a same-name replacement from another repository needs its own license ackn
   const { corpus } = fixture(t)
   const original = restricted
   const replacement = { ...original, repository: 'other' }
-  corpus.setPreference({ module: original.name, enabled: true, licenseAcknowledged: true }, [original])
+  corpus.setPreference(allow(original), [original])
   assert.deepEqual(corpus.eligibleModules([original]), [original])
   assert.deepEqual(corpus.eligibleModules([replacement]), [])
   assert.deepEqual(corpus.preferences([replacement]), { Restricted: false })
-  corpus.setPreference({ module: replacement.name, enabled: true, licenseAcknowledged: true }, [replacement])
+  assert.throws(() => corpus.setPreference(allow(original), [replacement]), /Refresh the Library/)
+  assert.throws(() => corpus.setPreference({ module: replacement.name, enabled: true, licenseAcknowledged: true }, [replacement]), /Refresh the Library/)
+  assert.deepEqual(corpus.eligibleModules([replacement]), [])
+  corpus.setPreference(allow(replacement), [replacement])
   assert.deepEqual(corpus.eligibleModules([replacement]), [replacement])
   assert.deepEqual(corpus.eligibleModules([original]), [])
 })
@@ -78,7 +85,7 @@ test('binds explicit consent for local modules with missing catalog fields', (t)
   const local = {
     ...restricted, repository: undefined, distributionLicense: undefined, version: undefined
   }
-  const request = { module: local.name, enabled: true, licenseAcknowledged: true }
+  const request = allow(local)
   assert.deepEqual(corpus.eligibleModules([local]), [])
   corpus.setPreference(request, [local])
   assert.deepEqual(corpus.eligibleModules([local]), [local])
@@ -87,11 +94,18 @@ test('binds explicit consent for local modules with missing catalog fields', (t)
   assert.deepEqual(corpus.eligibleModules([{ ...local, distributionLicense: 'Specified later' }]), [])
   assert.deepEqual(corpus.eligibleModules([{ ...local, version: '1' }]), [])
   assert.deepEqual(corpus.eligibleModules([local, { ...local }]), [])
+  corpus.disableRemovedModule(local.name)
+  assert.deepEqual(corpus.eligibleModules([local]), [], 'an identical-metadata re-import needs another acknowledgement')
+  assert.throws(() => corpus.setPreference(request, [local]), /Refresh the Library/)
+  const [reimported] = corpus.catalogForConsent([{ ...local, corpusSourceIdentity: corpusSourceIdentity(local) }])
+  assert.notEqual(reimported.corpusSourceIdentity, request.sourceIdentity)
+  corpus.setPreference({ ...request, sourceIdentity: reimported.corpusSourceIdentity }, [reimported])
+  assert.deepEqual(corpus.eligibleModules([local]), [local])
 })
 
 test('duplicate catalog entries cannot be enabled or inherit existing consent', (t) => {
   const { corpus } = fixture(t)
-  const preference = { module: restricted.name, enabled: true, licenseAcknowledged: true }
+  const preference = allow(restricted)
   assert.throws(() => corpus.setPreference(preference, [restricted, { ...restricted, repository: 'other' }]), /ambiguous/)
   corpus.setPreference(preference, [restricted])
   assert.deepEqual(corpus.eligibleModules([restricted, restricted]), [])

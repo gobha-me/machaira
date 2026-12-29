@@ -8,6 +8,7 @@ import type { ChapterVerseMapping } from '@machaira/scripture'
 import { stripMarkup, parseVerseMarkup, parseCommentaryMarkup, type VerseNote, type VerseSegment } from './text.js'
 import { parseOsisTargets, type ScriptureTarget } from './scripture-reference.js'
 import { auditedCoverage } from './catalog-audit.js'
+import { corpusSourceIdentity } from './semantic-index-signatures.js'
 import { scopeIncludesKind, scopedScriptureHits, type SearchScope } from './search-scope.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -52,6 +53,7 @@ export interface RepoModuleInfo {
   format: 'bundled' | 'standalone' | 'reference'
   coverageSummary: string
   aiEligibility: 'public-domain' | 'review-required'
+  corpusSourceIdentity?: string
 }
 
 export interface RepositoryDiagnostic {
@@ -301,35 +303,15 @@ export function repositoryDiagnostics(): Promise<RepositoryRefreshResult> {
 export function listCatalog(): Promise<RepoModuleInfo[]> {
   return withSword(() => {
     const nsi = sword()
-    const installed = installedModulesSync()
-    const modules: RepoModuleInfo[] = []
+    const modules = installedCatalogModulesSync()
+    const localIds = new Set(modules.map(module => module.id))
+    const availableOnly = new Map<string, string | undefined>()
     for (const repository of nsi.getRepoNames()) {
       for (const type of LOCAL_TYPES) {
         for (const raw of nsi.getAllRepoModules(repository, type)) {
-          raw.type = type
-          const module = mapModule(raw, repository, installed)
-          if (module.installed && module.kind === 'scripture') {
-            module.coverage = (nsi.getBookList(module.name) ?? []).filter((code) => bookInfo(code).section === 'apocrypha')
-            module.coverageSource = 'live'
-            module.coverageSummary = `${module.coverage.length} separately keyed additional books · bundled with a Bible`
-            if (module.coverage.some((code) => bookInfo(code).section === 'apocrypha')) module.collection = 'deuterocanon'
-          }
-          modules.push(module)
+          const module = mapModule({ ...raw, type }, repository, availableOnly)
+          if (!localIds.has(module.id)) modules.push(module)
         }
-      }
-    }
-    for (const raw of allLocalModulesSync()) {
-      const name = String(raw.name)
-      if (!modules.some((module) => module.name === name)) {
-        const module = mapModule(raw, raw.repository ? String(raw.repository) : 'Local import', installed)
-        if (module.kind === 'scripture') {
-          const codes = (nsi.getBookList(name) ?? []).filter((code) => bookInfo(code).section === 'apocrypha')
-          module.coverage = codes
-          module.coverageSource = 'live'
-          module.coverageSummary = `${codes.length} separately keyed additional books · bundled with a Bible`
-          if (codes.some((code) => bookInfo(code).section === 'apocrypha')) module.collection = 'deuterocanon'
-        }
-        modules.push(module)
       }
     }
     return modules
@@ -351,20 +333,35 @@ export function listAvailableModules(type: ModuleType): Promise<RepoModuleInfo[]
   })
 }
 
-export function listInstalledModules(): Promise<RepoModuleInfo[]> {
-  return withSword(() => {
-    const installed = installedModulesSync()
-    return allLocalModulesSync().map((m) => {
-      const module = mapModule(m, m.repository ? String(m.repository) : undefined, installed)
-      if (module.kind === 'scripture') {
-        module.coverage = (sword().getBookList(module.name) ?? []).filter((code) => bookInfo(code).section === 'apocrypha')
-        module.coverageSource = 'live'
-        module.coverageSummary = `${module.coverage.length} separately keyed additional books · bundled with a Bible`
-        if (module.coverage.some((code) => bookInfo(code).section === 'apocrypha')) module.collection = 'deuterocanon'
-      }
-      return module
-    })
+function installedCatalogModulesSync(): RepoModuleInfo[] {
+  const locals = allLocalModulesSync()
+  const installed = new Map(locals.map(module => [
+    String(module.name), module.repository ? String(module.repository) : undefined
+  ]))
+  const seen = new Set<string>()
+  const ambiguous = new Set<string>()
+  for (const local of locals) {
+    const name = String(local.name)
+    if (seen.has(name)) ambiguous.add(name)
+    seen.add(name)
+  }
+  return locals.map(raw => {
+    const module = mapModule(raw, raw.repository ? String(raw.repository) : undefined, installed)
+    if (module.kind === 'scripture') {
+      module.coverage = (sword().getBookList(module.name) ?? []).filter(code => bookInfo(code).section === 'apocrypha')
+      module.coverageSource = 'live'
+      module.coverageSummary = `${module.coverage.length} separately keyed additional books · bundled with a Bible`
+      if (module.coverage.some(code => bookInfo(code).section === 'apocrypha')) module.collection = 'deuterocanon'
+    }
+    if (!module.locked && !ambiguous.has(module.name) && (module.kind === 'scripture' || module.kind === 'general-book')) {
+      module.corpusSourceIdentity = corpusSourceIdentity(module)
+    }
+    return module
   })
+}
+
+export function listInstalledModules(): Promise<RepoModuleInfo[]> {
+  return withSword(installedCatalogModulesSync)
 }
 
 interface InstallProgress {

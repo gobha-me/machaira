@@ -18,6 +18,7 @@ interface LegacyEmbeddingProvider {
 interface PromotionOptions {
   modules: readonly IndexModule[]
   defaultProvider?: IndexProvider
+  verifiedRunId?: string
 }
 
 function selectedAdmin(db: MachairaDatabase) {
@@ -38,6 +39,11 @@ function selectedAdmin(db: MachairaDatabase) {
 
 function carryOverComplete(db: MachairaDatabase): boolean {
   return db.prepare('SELECT 1 FROM shared_embedding_provider WHERE id = 1').get() !== undefined
+}
+
+export function pendingLegacyEmbeddingRunId(db: MachairaDatabase): string | undefined {
+  if (carryOverComplete(db)) return undefined
+  return legacyReadyRun(db, selectedAdmin(db).owner)?.id
 }
 
 export function needsSharedEmbeddingCatalog(db: MachairaDatabase): boolean {
@@ -73,7 +79,7 @@ export function migrateSharedEmbeddingProvider(
       const expected = provider
         ? { kind: provider.kind, baseUrl: provider.base_url, model: provider.model }
         : promotion.defaultProvider
-      if (run && expected) promoteSharedEmbeddingRun(db, run, expected, promotion.modules)
+      if (run && expected && run.id === promotion.verifiedRunId) promoteSharedEmbeddingRun(db, run, expected, promotion.modules)
     }
   }).immediate()
 }

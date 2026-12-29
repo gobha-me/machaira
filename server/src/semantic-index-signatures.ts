@@ -6,6 +6,16 @@ export type IndexProvider = { kind: string; baseUrl: string; model: string }
 export type IndexModule = Pick<RepoModuleInfo,
   'name' | 'version' | 'kind' | 'locked' | 'aiEligibility' | 'repository' | 'distributionLicense'>
 
+export function corpusSourceIdentity(module: IndexModule): string {
+  return JSON.stringify([
+    module.repository?.trim() || null,
+    module.name,
+    module.version?.trim() || null,
+    module.kind,
+    module.distributionLicense?.trim() || null
+  ])
+}
+
 function signature(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }

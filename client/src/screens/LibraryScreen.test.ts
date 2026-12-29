@@ -555,6 +555,11 @@ describe('library removal while a request is pending', () => {
 })
 
 describe('shared semantic indexing control', () => {
+  const restrictedModule = {
+    ...pathologicalModule, installed: true,
+    aiEligibility: 'review-required' as const, corpusSourceIdentity: 'installed-repository:reviewed-source'
+  }
+
   it('limits the indexing control to administrators', async () => {
     setLibraryRole('member')
     await nextTick()
@@ -571,7 +576,7 @@ describe('shared semantic indexing control', () => {
   })
 
   it('asks an administrator to confirm the shared use of restricted content', async () => {
-    const module = { ...pathologicalModule, installed: true, aiEligibility: 'review-required' as const }
+    const module = { ...restrictedModule, repository: 'Installed archive', version: '1.2', distributionLicense: 'Fixture license' }
     useLibrary().modules = [module]
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
     vi.stubGlobal('confirm', confirm)
@@ -582,24 +587,27 @@ describe('shared semantic indexing control', () => {
     const toggle = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Allow AI and semantic indexing for everyone' })
     await userEvent.click(toggle)
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('shared embedding provider'))
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('Installed archive'))
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('1.2'))
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('Fixture license'))
     expect(save).not.toHaveBeenCalled()
     expect(toggle.checked).toBe(false)
     expect(dialog.queryByRole('alert')).toBeNull()
 
     await userEvent.click(toggle)
     await flushPromises()
-    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true)
+    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true, module.corpusSourceIdentity)
     expect(toggle.checked).toBe(true)
   })
 
   it.each([false, true])('restores the committed indexing preference when a save is rejected (%s)', async (committed) => {
-    const module = { ...pathologicalModule, installed: true, aiEligibility: 'review-required' as const }
+    const module = restrictedModule
     const library = useLibrary()
     library.modules = [module]
     library.preferences = { [module.name]: committed }
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const save = vi.spyOn(api, 'setCorpusPreference')
-      .mockRejectedValueOnce(new ApiError(400, { error: 'This source cannot be indexed yet.' }))
+      .mockRejectedValueOnce(new ApiError(400, { error: 'Refresh Library and review the installed source again.' }))
       .mockResolvedValueOnce(undefined)
     await nextTick()
     await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
@@ -609,23 +617,48 @@ describe('shared semantic indexing control', () => {
 
     await userEvent.click(toggle)
     await flushPromises()
-    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, !committed)
+    const expected = committed ? [module.name, false] : [module.name, true, module.corpusSourceIdentity]
+    expect(save.mock.calls).toEqual([expected])
     expect(library.preferences[module.name]).toBe(committed)
     expect(toggle.checked).toBe(committed)
     expect(dialog.getByRole('alert').textContent?.trim())
-      .toBe('Could not save shared indexing preference. This source cannot be indexed yet.')
+      .toBe('Could not save shared indexing preference. Refresh Library and review the installed source again.')
     expect(document.activeElement).toBe(toggle)
 
     await userEvent.click(toggle)
     await flushPromises()
-    expect(save.mock.calls).toEqual([[module.name, !committed], [module.name, !committed]])
+    expect(save.mock.calls).toEqual([expected, expected])
     expect(library.preferences[module.name]).toBe(!committed)
     expect(toggle.checked).toBe(!committed)
     expect(dialog.queryByRole('alert')).toBeNull()
   })
 
+  it.each([false, true])('blocks unbound consent while allowing revocation (%s)', async (committed) => {
+    const module = { ...restrictedModule, corpusSourceIdentity: undefined }
+    const library = useLibrary()
+    library.modules = [module]
+    library.preferences = { [module.name]: committed }
+    const confirm = vi.fn().mockReturnValue(true)
+    vi.stubGlobal('confirm', confirm)
+    const save = vi.spyOn(api, 'setCorpusPreference').mockResolvedValue(undefined)
+    await nextTick()
+    await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
+    const toggle = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Allow AI and semantic indexing for everyone' })
+    expect(toggle.checked).toBe(committed)
+    expect(toggle.disabled).toBe(!committed)
+    expect(dialog.getByText('Refresh Library to review this source before enabling shared indexing.')).toBeDefined()
+
+    await userEvent.click(toggle)
+    await flushPromises()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(save.mock.calls).toEqual(committed ? [[module.name, false]] : [])
+    expect(toggle.checked).toBe(false)
+    expect(toggle.disabled).toBe(true)
+  })
+
   it('keeps the committed value and prevents another save while an indexing update is pending', async () => {
-    const module = { ...pathologicalModule, installed: true, aiEligibility: 'review-required' as const }
+    const module = restrictedModule
     useLibrary().modules = [module]
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     const held = deferred<void>()
@@ -640,7 +673,7 @@ describe('shared semantic indexing control', () => {
     expect(toggle.getAttribute('aria-busy')).toBe('true')
     await userEvent.click(toggle)
     expect(toggle.checked).toBe(false)
-    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true)
+    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true, module.corpusSourceIdentity)
 
     held.resolve()
     await flushPromises()

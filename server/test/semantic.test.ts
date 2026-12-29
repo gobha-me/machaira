@@ -14,6 +14,7 @@ import { AuthService, SESSION_COOKIE } from '../src/auth.ts'
 import NodeSwordInterface from 'node-sword-interface'
 import { readPlainChapter, readPlainChapterWithSummary, type RepoModuleInfo } from '../src/sword.ts'
 import { registerSemantic } from '../src/routes/semantic.ts'
+import { corpusSourceIdentity } from '../src/semantic-index-signatures.ts'
 import { openDatabase } from '../src/database.ts'
 import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 import { SecretStore } from '../src/secrets.ts'
@@ -2068,7 +2069,9 @@ describe('shared promoted semantic search', () => {
     let catalog = installed
     const secrets = new SecretStore(fixture.db, randomBytes(32))
     const { migrateSharedEmbeddingProvider } = await import('../src/shared-embedding-provider.ts')
-    migrateSharedEmbeddingProvider(fixture.db, secrets, { modules: installed })
+    const { verifyLegacyEmbeddingSource } = await import('../src/shared-embedding-source-check.ts')
+    assert.equal(await verifyLegacyEmbeddingSource(fixture.db, previous, installed, { chapter: sources.chapter }), true)
+    migrateSharedEmbeddingProvider(fixture.db, secrets, { modules: installed, verifiedRunId: previous })
     assert.deepEqual(fixture.db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), { run_id: previous })
     fixture.db.exec(`
       INSERT INTO users (id,username,username_normalized,password_hash,role,created_at)
@@ -2095,7 +2098,10 @@ describe('shared promoted semantic search', () => {
         catalog = [...catalog, { ...web, id: 'Local:New', name: 'New' }]
       },
       async enableUnindexed() {
-        await sharedIndex.writeCorpusPreference('user-1', { module: 'Extra', enabled: true, licenseAcknowledged: true })
+        const extra = catalog.find(module => module.name === 'Extra')!
+        await sharedIndex.writeCorpusPreference('user-1', {
+          module: 'Extra', enabled: true, licenseAcknowledged: true, sourceIdentity: corpusSourceIdentity(extra)
+        })
       },
       replaceWeb() {
         catalog = installed.map((module) =>
