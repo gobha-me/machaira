@@ -24,22 +24,20 @@ export function legacyReadyRun(db: MachairaDatabase, owner: string | null): Lega
 }
 
 function compatibleIndexedModules(
-  db: MachairaDatabase, run: LegacyReadyRun, catalog: readonly IndexModule[]
-): IndexModule[] | null {
-  const eligible = new SharedSemanticCorpus(db).eligibleModules(catalog)
+  db: MachairaDatabase, run: LegacyReadyRun, eligible: readonly IndexModule[]
+): boolean {
   const allowed = new Map(eligible.map(module => [module.name, module]))
-  if (allowed.size !== eligible.length) return null
 
   const chunks = db.prepare('SELECT DISTINCT module, kind FROM semantic_chunks WHERE run_id = ?').all(run.id) as
     { module: string; kind: string }[]
   if (chunks.some(chunk => {
     const module = allowed.get(chunk.module)
     return !module?.version?.trim() || module.kind !== chunk.kind
-  })) return null
+  })) return false
   const indexed = new Set(chunks.map(({ module }) => module))
   const members = eligible.filter(module => indexed.has(module.name))
   return run.module_signature === moduleSignature(eligible) ||
-    run.module_signature === moduleSignature(members) ? members : null
+    run.module_signature === moduleSignature(members)
 }
 
 function completeVectors(db: MachairaDatabase, run: LegacyReadyRun, source: string): boolean {
@@ -61,8 +59,8 @@ export function promoteSharedEmbeddingRun(
   db: MachairaDatabase, run: LegacyReadyRun, provider: IndexProvider, catalog: readonly IndexModule[]
 ): void {
   if (run.provider_signature !== providerSignature(provider)) return
-  const members = compatibleIndexedModules(db, run, catalog)
-  if (!members) return
+  const eligible = new SharedSemanticCorpus(db).eligibleModules(catalog)
+  if (!compatibleIndexedModules(db, run, eligible)) return
   const { count } = db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks WHERE run_id = ?').get(run.id) as { count: number }
   if (count !== run.chunk_count) return
   const dimension = run.dimension
@@ -74,7 +72,7 @@ export function promoteSharedEmbeddingRun(
     INSERT INTO shared_semantic_index_runs (id, provider_signature, module_signature, dimension, chunk_count, created_at, completed_at)
     SELECT id, provider_signature, ?, dimension, chunk_count, created_at, completed_at
     FROM semantic_index_runs WHERE id = ?
-  `).run(sharedModuleSignature(members), run.id)
+  `).run(sharedModuleSignature(eligible), run.id)
   db.prepare(`
     INSERT INTO shared_semantic_chunks (id, run_id, module, book, book_name, chapter, verse, content, kind, locator, part)
     SELECT id, run_id, module, book, book_name, chapter, verse, content, kind, locator, part

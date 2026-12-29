@@ -121,7 +121,7 @@ test('an explicitly disconnected legacy provider does not promote its retained i
   const { db, secrets } = fixture(t)
   db.exec(`DELETE FROM embedding_provider_configs WHERE user_id = 'admin';
     INSERT INTO embedding_provider_opt_outs (user_id) VALUES ('admin');`)
-  assert.equal(needsSharedEmbeddingCatalog(db), false)
+  assert.equal(needsSharedEmbeddingCatalog(db), true, 'acknowledged consent still needs the installed catalog')
 
   migrateSharedEmbeddingProvider(db, secrets, {
     modules: [a, b],
@@ -132,11 +132,12 @@ test('an explicitly disconnected legacy provider does not promote its retained i
   assert.deepEqual(db.prepare("SELECT run_id FROM semantic_active_indexes WHERE user_id = 'admin'").get(), { run_id: 'legacy' })
 })
 
-test('historical restricted consent is retained without authorizing promotion on a name-only match', (t) => {
+test('historical administrator consent is bound to an installed source before index promotion', (t) => {
   const { db, secrets } = fixture(t)
   migrateSharedEmbeddingProvider(db, secrets, { modules: [a, restrictedB] })
   assert.deepEqual(db.prepare("SELECT license_acknowledged_at, source_identity FROM shared_corpus_module_preferences WHERE module = 'B'").get(),
-    { license_acknowledged_at: 1, source_identity: null })
-  assert.equal(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), undefined)
+    { license_acknowledged_at: 1, source_identity: JSON.stringify(['current', 'B', '1', 'scripture', 'Restricted']) })
+  assert.deepEqual(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), { run_id: 'legacy' })
+  assert.deepEqual(db.prepare('SELECT module FROM shared_semantic_chunks ORDER BY id').all(), [{ module: 'A' }, { module: 'B' }])
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks').get(), { count: 2 })
 })

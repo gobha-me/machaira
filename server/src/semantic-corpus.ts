@@ -33,24 +33,53 @@ function supportsIndex(module: IndexModule): boolean {
   return !module.locked && (module.kind === 'scripture' || module.kind === 'general-book')
 }
 
-function sourceIdentity(module: IndexModule): string | null {
-  const repository = module.repository?.trim()
-  const version = module.version?.trim()
-  const license = module.distributionLicense?.trim()
-  if (!repository || !version || !license) return null
-  return JSON.stringify([repository, module.name, version, module.kind, license])
+function sourceIdentity(module: IndexModule): string {
+  return JSON.stringify([
+    module.repository?.trim() || null,
+    module.name,
+    module.version?.trim() || null,
+    module.kind,
+    module.distributionLicense?.trim() || null
+  ])
 }
 
 function acknowledged(module: IndexModule, preference: SharedPreference | undefined): boolean {
   if (preference?.enabled !== 1) return false
   if (module.aiEligibility === 'public-domain') return true
-  const currentSource = sourceIdentity(module)
-  return currentSource !== null && currentSource === preference.source_identity
+  return sourceIdentity(module) === preference.source_identity
+}
+
+interface LegacyCorpusAcknowledgement {
+  module: string
+  license_acknowledged_at: number
+  updated_at: number
+}
+
+export function legacyCorpusAcknowledgements(db: MachairaDatabase, owner: string | null): LegacyCorpusAcknowledgement[] {
+  return db.prepare(`
+    SELECT module, license_acknowledged_at, updated_at
+    FROM corpus_module_preferences
+    WHERE user_id = ? AND ai_enabled = 1 AND license_acknowledged_at IS NOT NULL
+  `).all(owner) as LegacyCorpusAcknowledgement[]
 }
 
 /** Deployment corpus preferences. Callers authorize writes with the administrator route. */
 export class SharedSemanticCorpus {
   constructor(private readonly db: MachairaDatabase) {}
+
+  carryOver(acknowledgements: readonly LegacyCorpusAcknowledgement[], installed: readonly IndexModule[]): void {
+    const catalog = uniqueInstalledModules(installed)
+    const insert = this.db.prepare(`
+      INSERT INTO shared_corpus_module_preferences (module, ai_enabled, license_acknowledged_at, source_identity, updated_at)
+      VALUES (?, 1, ?, ?, ?)
+    `)
+    for (const acknowledgement of acknowledgements) {
+      const module = catalog.get(acknowledgement.module)
+      if (module && supportsIndex(module)) {
+        insert.run(module.name, acknowledgement.license_acknowledged_at, sourceIdentity(module), acknowledgement.updated_at)
+      }
+    }
+  }
 
   private preferenceRows(): SharedPreference[] {
     return this.db.prepare(`
@@ -76,9 +105,6 @@ export class SharedSemanticCorpus {
         throw new SemanticInputError('The installed module is unavailable or ambiguous')
       }
       identity = sourceIdentity(module)
-      if (module.aiEligibility !== 'public-domain' && identity === null) {
-        throw new SemanticInputError('The installed module source or license could not be verified')
-      }
     }
     const now = Date.now()
     this.db.prepare(`

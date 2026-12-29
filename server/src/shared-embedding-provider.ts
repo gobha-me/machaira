@@ -2,6 +2,7 @@ import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
 import type { IndexModule, IndexProvider } from './semantic-index-signatures.js'
 import { legacyReadyRun, promoteSharedEmbeddingRun } from './shared-embedding-promotion.js'
+import { legacyCorpusAcknowledgements, SharedSemanticCorpus } from './semantic-corpus.js'
 
 const LEGACY_EMBEDDING_KEY = 'embedding-provider-api-key'
 export const SHARED_EMBEDDING_KEY = 'shared-embedding-api-key'
@@ -40,7 +41,9 @@ function carryOverComplete(db: MachairaDatabase): boolean {
 }
 
 export function needsSharedEmbeddingCatalog(db: MachairaDatabase): boolean {
-  return !carryOverComplete(db) && legacyReadyRun(db, selectedAdmin(db).owner) !== undefined
+  if (carryOverComplete(db)) return false
+  const { owner } = selectedAdmin(db)
+  return legacyReadyRun(db, owner) !== undefined || legacyCorpusAcknowledgements(db, owner).length > 0
 }
 
 /** The singleton row records the one-time carry-over even without a saved embedder. */
@@ -51,6 +54,10 @@ export function migrateSharedEmbeddingProvider(
     if (carryOverComplete(db)) return
 
     const { provider, owner } = selectedAdmin(db)
+    const acknowledgements = legacyCorpusAcknowledgements(db, owner)
+    if (acknowledgements.length > 0 && !promotion) {
+      throw new Error('Installed corpus catalog is required for shared embedding migration')
+    }
     db.prepare(`
       INSERT INTO shared_embedding_provider (id, kind, base_url, model, batch_size)
       VALUES (1, ?, ?, ?, ?)
@@ -60,16 +67,8 @@ export function migrateSharedEmbeddingProvider(
       const apiKey = secrets.get(provider.user_id, LEGACY_EMBEDDING_KEY)
       if (apiKey !== null) secrets.setDeployment(SHARED_EMBEDDING_KEY, apiKey)
     }
-    // Historical consent has no source identity. Preserve it without authorizing a restricted source.
-    db.prepare(`
-      INSERT INTO shared_corpus_module_preferences (module, ai_enabled, license_acknowledged_at, updated_at)
-      SELECT module, CASE WHEN license_acknowledged_at IS NULL THEN 0 ELSE ai_enabled END,
-        license_acknowledged_at, updated_at
-      FROM corpus_module_preferences
-      WHERE user_id = ?
-    `).run(owner)
-
     if (promotion) {
+      new SharedSemanticCorpus(db).carryOver(acknowledgements, promotion.modules)
       const run = legacyReadyRun(db, owner)
       const expected = provider
         ? { kind: provider.kind, baseUrl: provider.base_url, model: provider.model }

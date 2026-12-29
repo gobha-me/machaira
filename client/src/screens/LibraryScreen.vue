@@ -21,6 +21,8 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const healthOpen = ref(false)
 const importMessage = ref('')
 const removeError = ref('')
+const indexingError = ref('')
+const savingIndexPreference = ref(new Set<string>())
 
 const categories: Array<{ key: LibraryCategory; label: string }> = [
   { key: 'all', label: 'All' }, { key: 'installed', label: 'Installed' },
@@ -45,6 +47,7 @@ onMounted(() => { void library.load() })
 
 function showDetails(module: ModuleInfo): void {
   removeError.value = ''
+  indexingError.value = ''
   selectedId.value = module.id
 }
 
@@ -105,16 +108,33 @@ async function importFile(event: Event): Promise<void> {
   input.value = ''
 }
 
+function aiEnabled(module: ModuleInfo): boolean {
+  return module.aiEligibility === 'public-domain' || library.preferences[module.name] === true
+}
+
 async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<void> {
   const enabled = input.checked
+  // Keep the native checkbox at the committed value until the save succeeds.
+  input.checked = aiEnabled(module)
+  if (savingIndexPreference.value.has(module.name)) return
+
+  indexingError.value = ''
   if (enabled && module.aiEligibility === 'review-required') {
     const accepted = window.confirm(`Allow ${module.name} to be sent to the shared embedding provider? Review its license first: ${module.distributionLicense || 'license not specified'}.`)
-    if (!accepted) {
-      input.checked = false
-      return
-    }
+    if (!accepted) return
   }
-  await library.setAiEnabled(module, enabled)
+  const generation = library.generation
+  savingIndexPreference.value.add(module.name)
+  try {
+    await library.setAiEnabled(module, enabled)
+  } catch (error) {
+    if (selectedId.value === module.id && library.generation === generation) {
+      const message = error instanceof ApiError && error.message ? error.message : 'Please try again.'
+      indexingError.value = `Could not save shared indexing preference. ${message}`
+    }
+  } finally {
+    savingIndexPreference.value.delete(module.name)
+  }
 }
 </script>
 
@@ -367,8 +387,10 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
             type="checkbox"
             aria-labelledby="library-ai-indexing-label"
             aria-describedby="library-ai-indexing-help"
-            :checked="selected.aiEligibility === 'public-domain' || library.preferences[selected.name]"
+            :checked="aiEnabled(selected)"
             :disabled="selected.aiEligibility === 'public-domain'"
+            :aria-disabled="savingIndexPreference.has(selected.name) || undefined"
+            :aria-busy="savingIndexPreference.has(selected.name)"
             @change="toggleAi(selected, $event.target as HTMLInputElement)"
           >
           <span>
@@ -376,6 +398,13 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
             <small id="library-ai-indexing-help">{{ selected.aiEligibility === 'public-domain' ? 'Automatically eligible: repository marks this public domain.' : 'Off until you review the license and opt in.' }}</small>
           </span>
         </label>
+        <p
+          v-if="indexingError"
+          class="error"
+          role="alert"
+        >
+          {{ indexingError }}
+        </p>
         <p v-if="selected.installed && selected.visible === false">
           Hidden from your reader. The translation remains installed for other accounts.
         </p>

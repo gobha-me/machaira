@@ -12,7 +12,7 @@ import Database from 'better-sqlite3'
 import Fastify from 'fastify'
 import { AuthService, SESSION_COOKIE } from '../src/auth.ts'
 import NodeSwordInterface from 'node-sword-interface'
-import { readPlainChapter, readPlainChapterWithSummary } from '../src/sword.ts'
+import { readPlainChapter, readPlainChapterWithSummary, type RepoModuleInfo } from '../src/sword.ts'
 import { registerSemantic } from '../src/routes/semantic.ts'
 import { openDatabase } from '../src/database.ts'
 import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
@@ -2053,7 +2053,7 @@ describe('shared semantic rebuild lifecycle', () => {
 
 describe('shared promoted semantic search', () => {
   async function sharedQueryFixture(
-    t: TestContext, handler: (inputs: string[], response: ServerResponse) => void
+    t: TestContext, handler: (inputs: string[], response: ServerResponse) => void, restrictedExtra = false
   ) {
     const fixture = await jobFixture(t, handler)
     const index = fixture.service()
@@ -2061,7 +2061,10 @@ describe('shared promoted semantic search', () => {
     const previous = fixture.active()
     assert.ok(previous)
     const [web] = await sources.installed()
-    const installed = [web, { ...web, id: 'Local:Extra', name: 'Extra' }]
+    const installed: RepoModuleInfo[] = [web, {
+      ...web, id: 'Local:Extra', name: 'Extra',
+      aiEligibility: restrictedExtra ? 'review-required' : web.aiEligibility
+    }]
     let catalog = installed
     const secrets = new SecretStore(fixture.db, randomBytes(32))
     const { migrateSharedEmbeddingProvider } = await import('../src/shared-embedding-provider.ts')
@@ -2082,10 +2085,18 @@ describe('shared promoted semantic search', () => {
     app.addHook('onRequest', async (request) => {
       request.authUser = { id: member, username: member, role: 'member', mustChangePassword: false, setupCompleted: true }
     })
-    await registerSemantic(app, fixture.providers, index, search)
+    const sharedIndex = new SemanticIndexService(fixture.db, providers, { ...sources, installed: async () => catalog })
+    t.after(() => sharedIndex.stop())
+    await registerSemantic(app, providers, sharedIndex, search)
     return {
       fixture, providers, app,
       selectMember(id: string) { member = id },
+      installAnother() {
+        catalog = [...catalog, { ...web, id: 'Local:New', name: 'New' }]
+      },
+      async enableUnindexed() {
+        await sharedIndex.writeCorpusPreference('user-1', { module: 'Extra', enabled: true, licenseAcknowledged: true })
+      },
       replaceWeb() {
         catalog = installed.map((module) =>
           module.name === 'WEB' ? { ...module, repository: 'Replacement' } : module)
@@ -2124,6 +2135,28 @@ describe('shared promoted semantic search', () => {
     assert.deepEqual(fixture.db.prepare('SELECT COUNT(*) AS count FROM shared_semantic_index_runs').get(), { count: 1 })
     assert.deepEqual(fixture.db.prepare('SELECT COUNT(*) AS count FROM semantic_active_indexes').get(), { count: 0 })
   })
+
+  for (const change of ['installation', 'opt-in'] as const) {
+    it('marks an otherwise reusable promoted subset stale after ' + change, async (t) => {
+      const sent: string[] = []
+      const { app, installAnother, enableUnindexed } = await sharedQueryFixture(t, (inputs, response) => {
+        sent.push(...inputs)
+        sendVectors(response, inputs)
+      }, change === 'opt-in')
+      assert.equal((await app.inject({ url: '/api/semantic-index' })).json().index.state, 'ready')
+      if (change === 'installation') installAnother()
+      else await enableUnindexed()
+
+      const status = await app.inject({ url: '/api/semantic-index' })
+      assert.equal(status.json().index.state, 'stale')
+      assert.equal(status.json().index.staleReason, 'library changed')
+      assert.equal((await app.inject({
+        method: 'POST', url: '/api/semantic-search',
+        payload: { query: 'after addition', modules: ['WEB'] }
+      })).statusCode, 409)
+      assert.ok(!sent.includes('after addition'))
+    })
+  }
 
   for (const change of ['provider', 'corpus eligibility', 'same-version repository'] as const) {
     it('refuses promoted results after a change to ' + change, async (t) => {

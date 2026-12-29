@@ -105,15 +105,24 @@ key with the previous version of the app.
 ### Upgrading to shared semantic search
 
 Before upgrading, follow the database and secret-key backup procedure above.
+To roll back, restore the pre-upgrade database backup and use the same secret
+key with the previous version of the app.
+
 The upgrade uses the saved embedder from the earliest-created administrator
-who configured one. A compatible ready index may carry over with it. Existing
-per-user index and configuration records are retained.
+who configured one, and carries over their enabled, acknowledged opt-ins for
+installed, eligible modules. Without a saved embedder, the earliest-created
+administrator supplies the opt-ins. Existing per-user records are retained.
+
+A compatible ready index may carry over. If any indexed module falls outside
+the shared eligible set, the whole index stays in the legacy tables and an
+administrator must rebuild it. A compatible promoted subset can serve its
+existing modules. Rebuild to include any eligible modules it did not index.
+Changes to the eligible set after promotion mark the index stale.
 
 In **Settings → Administration**, verify the shared embeddings provider and
-check the index status. Rebuild there if no usable index carried over. A
-non-public-domain module needs an administrator’s consent for its current
-source and license. Review the shared indexing choices in the Library if the
-upgrade couldn’t verify an older acknowledgement.
+check the index status. Use the Library to review the shared indexing choices.
+Enabling a review-required module still needs an explicit administrator
+acknowledgement of the installed source and its license.
 
 ## Bring your own models (optional)
 

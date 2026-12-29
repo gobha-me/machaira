@@ -1012,9 +1012,10 @@ function rankSemanticQuery(
   })
 }
 
-type SharedSearchRun = Pick<RunRow, 'id' | 'provider_signature' | 'module_signature' | 'dimension' | 'chunk_count' | 'trigger'>
+type SharedSearchRun = Pick<RunRow, 'id' | 'provider_signature' | 'module_signature' | 'dimension' | 'chunk_count'>
 
 function sharedIndexedModules(db: MachairaDatabase, run: SharedSearchRun, eligible: RepoModuleInfo[]): RepoModuleInfo[] | null {
+  if (run.module_signature !== sharedModuleSignature(eligible)) return null
   const byName = new Map(eligible.map((module) => [module.name, module]))
   const indexed = db.prepare(`
     SELECT DISTINCT module, kind FROM shared_semantic_chunks WHERE run_id = ?
@@ -1025,9 +1026,7 @@ function sharedIndexedModules(db: MachairaDatabase, run: SharedSearchRun, eligib
     if (!current || current.kind !== kind) return null
     members.push(current)
   }
-  // Promotion pins only the sources that supplied reusable chunks.
-  const signedModules = run.trigger === null ? members : eligible
-  return run.module_signature === sharedModuleSignature(signedModules) ? members : null
+  return members
 }
 
 /** Query a published deployment index. This reader never uses personal provider or index state. */
@@ -1048,7 +1047,7 @@ export class SharedSemanticIndexSearch {
     }
     const credentials = this.providers.credentials()
     const active = this.db.prepare(`
-      SELECT run.id, run.provider_signature, run.module_signature, run.dimension, run.chunk_count, run.trigger
+      SELECT run.id, run.provider_signature, run.module_signature, run.dimension, run.chunk_count
       FROM shared_semantic_active_index AS pointer
       JOIN shared_semantic_index_runs AS run ON run.id = pointer.run_id
       WHERE pointer.id = 1 AND run.status = 'ready'

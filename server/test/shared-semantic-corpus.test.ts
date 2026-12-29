@@ -73,10 +73,25 @@ test('a same-name replacement from another repository needs its own license ackn
   assert.deepEqual(corpus.eligibleModules([original]), [])
 })
 
-test('a restricted module with missing provenance or duplicate catalog entries cannot be enabled', (t) => {
+test('binds explicit consent for local modules with missing catalog fields', (t) => {
+  const { corpus } = fixture(t)
+  const local = {
+    ...restricted, repository: undefined, distributionLicense: undefined, version: undefined
+  }
+  const request = { module: local.name, enabled: true, licenseAcknowledged: true }
+  assert.deepEqual(corpus.eligibleModules([local]), [])
+  corpus.setPreference(request, [local])
+  assert.deepEqual(corpus.eligibleModules([local]), [local])
+  assert.deepEqual(corpus.preferences([local]), { Restricted: true })
+  assert.deepEqual(corpus.eligibleModules([{ ...local, repository: 'local' }]), [])
+  assert.deepEqual(corpus.eligibleModules([{ ...local, distributionLicense: 'Specified later' }]), [])
+  assert.deepEqual(corpus.eligibleModules([{ ...local, version: '1' }]), [])
+  assert.deepEqual(corpus.eligibleModules([local, { ...local }]), [])
+})
+
+test('duplicate catalog entries cannot be enabled or inherit existing consent', (t) => {
   const { corpus } = fixture(t)
   const preference = { module: restricted.name, enabled: true, licenseAcknowledged: true }
-  assert.throws(() => corpus.setPreference(preference, [{ ...restricted, repository: undefined }]), /could not be verified/)
   assert.throws(() => corpus.setPreference(preference, [restricted, { ...restricted, repository: 'other' }]), /ambiguous/)
   corpus.setPreference(preference, [restricted])
   assert.deepEqual(corpus.eligibleModules([restricted, restricted]), [])

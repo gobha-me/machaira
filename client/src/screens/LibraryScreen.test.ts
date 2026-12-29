@@ -579,12 +579,72 @@ describe('shared semantic indexing control', () => {
     await nextTick()
     await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
     const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
-    await userEvent.click(dialog.getByRole('checkbox'))
+    const toggle = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Allow AI and semantic indexing for everyone' })
+    await userEvent.click(toggle)
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('shared embedding provider'))
     expect(save).not.toHaveBeenCalled()
+    expect(toggle.checked).toBe(false)
+    expect(dialog.queryByRole('alert')).toBeNull()
 
-    await userEvent.click(dialog.getByRole('checkbox'))
+    await userEvent.click(toggle)
     await flushPromises()
     expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true)
+    expect(toggle.checked).toBe(true)
+  })
+
+  it.each([false, true])('restores the committed indexing preference when a save is rejected (%s)', async (committed) => {
+    const module = { ...pathologicalModule, installed: true, aiEligibility: 'review-required' as const }
+    const library = useLibrary()
+    library.modules = [module]
+    library.preferences = { [module.name]: committed }
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const save = vi.spyOn(api, 'setCorpusPreference')
+      .mockRejectedValueOnce(new ApiError(400, { error: 'This source cannot be indexed yet.' }))
+      .mockResolvedValueOnce(undefined)
+    await nextTick()
+    await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
+    const toggle = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Allow AI and semantic indexing for everyone' })
+    expect(toggle.checked).toBe(committed)
+
+    await userEvent.click(toggle)
+    await flushPromises()
+    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, !committed)
+    expect(library.preferences[module.name]).toBe(committed)
+    expect(toggle.checked).toBe(committed)
+    expect(dialog.getByRole('alert').textContent?.trim())
+      .toBe('Could not save shared indexing preference. This source cannot be indexed yet.')
+    expect(document.activeElement).toBe(toggle)
+
+    await userEvent.click(toggle)
+    await flushPromises()
+    expect(save.mock.calls).toEqual([[module.name, !committed], [module.name, !committed]])
+    expect(library.preferences[module.name]).toBe(!committed)
+    expect(toggle.checked).toBe(!committed)
+    expect(dialog.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps the committed value and prevents another save while an indexing update is pending', async () => {
+    const module = { ...pathologicalModule, installed: true, aiEligibility: 'review-required' as const }
+    useLibrary().modules = [module]
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    const held = deferred<void>()
+    const save = vi.spyOn(api, 'setCorpusPreference').mockReturnValue(held.promise)
+    await nextTick()
+    await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
+    const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
+    const toggle = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Allow AI and semantic indexing for everyone' })
+
+    await userEvent.click(toggle)
+    expect(toggle.checked).toBe(false)
+    expect(toggle.getAttribute('aria-busy')).toBe('true')
+    await userEvent.click(toggle)
+    expect(toggle.checked).toBe(false)
+    expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true)
+
+    held.resolve()
+    await flushPromises()
+    expect(toggle.checked).toBe(true)
+    expect(toggle.getAttribute('aria-busy')).toBe('false')
   })
 })
