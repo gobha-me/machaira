@@ -36,7 +36,7 @@ import { ConnectionsService } from './connections.js'
 import { registerConnections } from './routes/connections.js'
 import { TtsService } from './tts.js'
 import type { TtsAudioCache } from './tts-cache.js'
-import { createTtsAudioCache, type TtsCacheConfig } from './tts-cache-startup.js'
+import { createTtsAudioCache, createTtsCacheCleanup, type TtsCacheConfig } from './tts-cache-startup.js'
 import { registerTts } from './routes/tts.js'
 import { SttService } from './stt.js'
 import { registerStt } from './routes/stt.js'
@@ -202,7 +202,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   if (options.registerFeatureRoutes ?? true) {
     await registerCrossReferenceMap(app, new CrossReferenceMapService(crossReferences!), semanticIndex)
-    await registerSources(app, new SharedSemanticCorpus(db), ttsAudioCache)
+    const ttsCacheCleanup = ttsAudioCache ?? options.ttsAudioCache ?? createTtsCacheCleanup(options.databasePath)
+    await registerSources(app, new SharedSemanticCorpus(db), ttsCacheCleanup)
     await registerRead(app, crossReferences!)
     await registerStudy(app)
     await registerCommentary(app)

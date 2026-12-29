@@ -146,7 +146,7 @@ describe('TTS configuration API', () => {
 })
 
 describe('TTS speech proxy', () => {
-  it('uses an opt-in disk cache for installed translations across app restarts while keeping speech session-only', async (t) => {
+  it('uses a configurable disk cache for installed translations across app restarts while keeping speech session-only', async (t) => {
     const lookup = t.mock.method(NodeSwordInterface.prototype, 'getLocalModule', (name: string) =>
       name === 'WEB' || name === 'KJV' ? { name, type: 'Biblical Texts' } : undefined)
     const dir = await mkdtemp(join(tmpdir(), 'machaira-tts-app-cache-'))
@@ -161,7 +161,8 @@ describe('TTS speech proxy', () => {
     const secretKey = randomBytes(32)
     const open = (withCache = true) => buildApp({
       databasePath: join(dir, 'machaira.sqlite'), secretKey, logger: false, registerFeatureRoutes: false,
-      ttsAudioCache: withCache ? new TtsAudioCache(join(dir, 'audio-cache'), 1024) : undefined,
+      ttsAudioCache: new TtsAudioCache(join(dir, 'audio-cache'), 1024),
+      ttsCache: { enabled: withCache, maxBytes: 1024 },
       deploymentProviders: { tts: {
         source: 'external', engine: 'kokoro', baseUrl: upstream.baseUrl,
         model: 'kokoro', voice: 'af_heart'

@@ -25,6 +25,26 @@ export function parseTtsCacheConfig(env: NodeJS.ProcessEnv): TtsCacheConfig {
   return { enabled: enabled === undefined ? DEFAULT_CONFIG.enabled : enabled === 'true', maxBytes }
 }
 
+function cachePath(databasePath: string): string {
+  return join(dirname(databasePath), 'tts-audio-cache')
+}
+
+export function createTtsCacheCleanup(databasePath: string): Pick<TtsAudioCache, 'removeModule'> | undefined {
+  if (databasePath === ':memory:') return
+  const directory = cachePath(databasePath)
+  return {
+    async removeModule(module: string) {
+      const existing = await lstat(directory).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      })
+      if (!existing) return
+      if (!existing.isDirectory()) throw new Error('Cache path must be a directory')
+      // Playback can be disabled while previous entries still need uninstall cleanup.
+      await new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES).removeModule(module)
+    }
+  }
+}
+
 export async function createTtsAudioCache(
   databasePath: string,
   log: Pick<FastifyBaseLogger, 'warn'>,
@@ -32,7 +52,7 @@ export async function createTtsAudioCache(
 ): Promise<TtsAudioCache | undefined> {
   if (!enabled || databasePath === ':memory:') return
 
-  const directory = join(dirname(databasePath), 'tts-audio-cache')
+  const directory = cachePath(databasePath)
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     if (!(await lstat(directory)).isDirectory()) throw new Error('Cache path must be a directory')

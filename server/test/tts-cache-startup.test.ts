@@ -157,3 +157,42 @@ test('low space and capacity probe failures warn while keeping the bounded cache
     syncBuiltinESMExports()
   }
 })
+
+test('disabled speech playback still purges an uninstalled translation from the earlier cache', async (t) => {
+  const { databasePath, cachePath } = await fixture(t)
+  const translation = { name: 'Fixture', type: 'Biblical Texts' }
+  let installed = true
+  t.mock.method(NodeSwordInterface.prototype, 'getLocalModule', (name: string) => (
+    installed && name === translation.name ? translation : undefined
+  ))
+  t.mock.method(NodeSwordInterface.prototype, 'getAllLocalModules', (kind: string) => (
+    installed && kind === 'BIBLE' ? [translation] : []
+  ))
+  t.mock.method(NodeSwordInterface.prototype, 'uninstallModule', async () => { installed = false })
+  t.mock.method(NodeSwordInterface.prototype, 'refreshLocalModules', () => {})
+  const log = { warn: t.mock.fn() }
+  const cache = await createTtsAudioCache(databasePath, log)
+  assert.ok(cache)
+  const generate = async () => ({ audio: Buffer.from('fixture audio'), contentType: 'audio/mpeg' })
+  await cache.getOrCreate('A'.repeat(43), 'Fixture', undefined, generate)
+  await cache.getOrCreate('B'.repeat(43), 'Another', undefined, generate)
+  assert.equal((await readdir(cachePath)).length, 2)
+
+  const disabled = await buildApp({
+    databasePath, secretKey: Buffer.alloc(32, 5), logger: false,
+    ttsCache: parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_ENABLED: 'false' })
+  })
+  try {
+    const bootstrap = await disabled.inject({ method: 'POST', url: '/api/auth/bootstrap', payload: {
+      username: 'Owner', password: 'fixture password'
+    } })
+    assert.equal(bootstrap.statusCode, 201)
+    const cookie = String(bootstrap.headers['set-cookie']).split(';', 1)[0]
+    const removal = await disabled.inject({ method: 'DELETE', url: '/api/sources/Fixture', headers: { cookie } })
+    assert.equal(removal.statusCode, 200, removal.body)
+    assert.equal(installed, false)
+    assert.deepEqual(await readdir(cachePath), ['B'.repeat(43)])
+  } finally {
+    await disabled.close()
+  }
+})
