@@ -67,49 +67,106 @@ function validLocator(row: LegacyChunk): boolean {
   return row.kind === 'general-book' && row.chapter === 0 && row.locator === row.book
 }
 
-/** Prove that each cached piece still occurs in order at its exact current source location. */
-export async function verifyLegacyEmbeddingSource(
-  db: MachairaDatabase, runId: string, catalog: readonly CatalogEntry[], sources: LegacyEmbeddingSources = localSources
+export interface LegacyEmbeddingSourceReport {
+  verified: boolean
+  indexedModules: ReadonlySet<string>
+  unverifiedModules: ReadonlySet<string>
+}
+
+interface IndexedModule {
+  module: string
+  count: number
+}
+
+function readIndexedModules(db: MachairaDatabase, runId: string): IndexedModule[] {
+  return db.prepare<[string], IndexedModule>(`
+    SELECT module, COUNT(*) AS count FROM semantic_chunks WHERE run_id = ? GROUP BY module ORDER BY module
+  `).all(runId)
+}
+
+function readReadyCount(db: MachairaDatabase, runId: string): number | undefined {
+  return db.prepare<[string], { chunk_count: number }>(`
+    SELECT chunk_count FROM semantic_index_runs WHERE id = ? AND status = 'ready' AND completed_at IS NOT NULL
+  `).get(runId)?.chunk_count
+}
+
+async function checkModule(
+  db: MachairaDatabase, runId: string, group: IndexedModule,
+  module: CatalogEntry | null | undefined, sources: LegacyEmbeddingSources
 ): Promise<boolean> {
-  const modules = uniqueBy(catalog, module => module.name)
-  try {
-    const run = db.prepare<[string], { chunk_count: number }>(`
-      SELECT chunk_count FROM semantic_index_runs WHERE id = ? AND status = 'ready' AND completed_at IS NOT NULL
-    `).get(runId)
-    if (!run || !Number.isSafeInteger(run.chunk_count) || run.chunk_count < 0) return false
+  if (!module || module.installed === false || module.locked || !module.version?.trim()) return false
+  const rows = db.prepare<[string, string], LegacyChunk>(`
+    SELECT module, kind, book, book_name, chapter, verse, locator, part, content FROM semantic_chunks
+    WHERE run_id = ? AND module = ? ORDER BY kind, book, chapter, verse, part
+  `).iterate(runId, group.module)
+  let currentGroup: string | undefined
+  let read: ReadChunk | undefined
+  let previous: LegacyChunk | undefined
+  let offset = 0
+  let checked = 0
+  for (const row of rows) {
+    const piece = row.content.trim()
+    if (module.kind !== row.kind || !validLocator(row) || !piece) return false
 
-    const rows = db.prepare<[string], LegacyChunk>(`
-      SELECT module, kind, book, book_name, chapter, verse, locator, part, content FROM semantic_chunks
-      WHERE run_id = ? ORDER BY module, kind, book, chapter, verse, part
-    `).iterate(runId)
-    let currentGroup: string | undefined
-    let read: ReadChunk | undefined
-    let previous: LegacyChunk | undefined
-    let offset = 0
-    let checked = 0
-    for (const row of rows) {
-      const module = modules.get(row.module)
-      if (!module || module.installed === false || module.locked || !module.version?.trim() || module.kind !== row.kind ||
-          !validLocator(row) || !row.content || row.content !== row.content.trim()) return false
-
-      const group = sourceGroup(row)
-      const sameGroup = read !== undefined && group === currentGroup && previous?.kind === row.kind
-      if (!sameGroup) {
-        read = await readGroup(row, sources)
-        currentGroup = group
-      }
-      const prior = sameGroup && previous?.locator === row.locator ? previous : undefined
-      if (row.part !== (prior ? prior.part + 1 : 0)) return false
-      if (!prior) offset = 0
-      const position = read?.(row)?.indexOf(row.content, offset) ?? -1
-      if (position < 0) return false
-      offset = position + row.content.length
-      previous = row
-      checked += 1
+    const key = sourceGroup(row)
+    const sameGroup = read !== undefined && key === currentGroup
+    if (!sameGroup) {
+      read = await readGroup(row, sources)
+      currentGroup = key
     }
-    return checked === run.chunk_count
-  } catch {
-    // A failed native read or unavailable legacy data cannot prove an exact match.
-    return false
+    const prior = sameGroup && previous?.locator === row.locator ? previous : undefined
+    if (row.part !== (prior ? prior.part + 1 : 0)) return false
+    if (!prior) offset = 0
+    const position = read?.(row)?.indexOf(piece, offset) ?? -1
+    if (position < 0) return false
+    offset = position + piece.length
+    previous = row
+    checked += 1
   }
+  return checked === group.count
+}
+
+/** Check cached pieces against their exact current source locations independently for each module. */
+export async function checkLegacyEmbeddingSources(
+  db: MachairaDatabase, runId: string, catalog: readonly CatalogEntry[], sources: LegacyEmbeddingSources = localSources
+): Promise<LegacyEmbeddingSourceReport> {
+  const indexedModules = new Set<string>()
+  const unverifiedModules = new Set<string>()
+  const unavailable = (): LegacyEmbeddingSourceReport => {
+    for (const name of indexedModules) unverifiedModules.add(name)
+    return { verified: false, indexedModules, unverifiedModules }
+  }
+
+  try {
+    const groups = readIndexedModules(db, runId)
+    for (const group of groups) indexedModules.add(group.module)
+    const expectedCount = readReadyCount(db, runId)
+    if (expectedCount !== groups.reduce((total, group) => total + group.count, 0)) return unavailable()
+
+    const modules = uniqueBy(catalog, module => module.name)
+    for (const group of groups) {
+      try {
+        if (await checkModule(db, runId, group, modules.get(group.module), sources)) continue
+      } catch {
+        // A failed local source read invalidates the affected module only.
+      }
+      unverifiedModules.add(group.module)
+    }
+
+    const currentGroups = readIndexedModules(db, runId)
+    for (const group of currentGroups) indexedModules.add(group.module)
+    if (readReadyCount(db, runId) !== expectedCount || currentGroups.length !== groups.length ||
+        currentGroups.some((group, index) => group.module !== groups[index].module || group.count !== groups[index].count)) {
+      return unavailable()
+    }
+    return { verified: unverifiedModules.size === 0, indexedModules, unverifiedModules }
+  } catch {
+    return unavailable()
+  }
+}
+
+export async function verifyLegacyEmbeddingSource(
+  db: MachairaDatabase, runId: string, catalog: readonly CatalogEntry[], sources?: LegacyEmbeddingSources
+): Promise<boolean> {
+  return (await checkLegacyEmbeddingSources(db, runId, catalog, sources)).verified
 }

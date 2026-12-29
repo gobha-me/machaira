@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { openDatabase } from '../src/database.ts'
-import { verifyLegacyEmbeddingSource } from '../src/shared-embedding-source-check.ts'
+import { checkLegacyEmbeddingSources, verifyLegacyEmbeddingSource } from '../src/shared-embedding-source-check.ts'
 
 const scripture = { name: 'A', version: '1', kind: 'scripture', locked: false, aiEligibility: 'public-domain' } as const
 const generalBook = { ...scripture, kind: 'general-book' } as const
@@ -22,7 +22,7 @@ function fixture(t: TestContext, declaredCount: number) {
   `).run(declaredCount)
   const insert = db.prepare(`
     INSERT INTO semantic_chunks (run_id, module, book, book_name, chapter, verse, kind, locator, part, content)
-    VALUES ('legacy', 'A', @book, @bookName, @chapter, @verse, @kind, @locator, @part, @content)
+    VALUES ('legacy', @module, @book, @bookName, @chapter, @verse, @kind, @locator, @part, @content)
   `)
   return { db, insert }
 }
@@ -30,8 +30,8 @@ function fixture(t: TestContext, declaredCount: number) {
 test('verifies arbitrary ordered pieces and reads each scripture chapter once', async t => {
   const { db, insert } = fixture(t, 3)
   const scriptureRow = { ...firstVerse, kind: 'scripture', locator: 'Gen.1.1' }
-  insert.run({ ...scriptureRow, part: 0, content: 'A phrase with se' })
-  insert.run({ ...scriptureRow, part: 1, content: 'veral pieces.' })
+  insert.run({ ...scriptureRow, part: 0, content: '  A phrase with se ' })
+  insert.run({ ...scriptureRow, part: 1, content: ' veral pieces.  ' })
   insert.run({ ...scriptureRow, verse: 2, locator: 'Gen.1.2', part: 0, content: secondVerse.content })
 
   let reads = 0
@@ -95,7 +95,7 @@ test('verifies general-book key, ordinal, title and text using a single source r
   const second = { key: '/Notes/Second', title: 'Second', content: 'Second entry.', depth: 1 }
   for (const [index, entry] of [first, second].entries()) {
     insert.run({
-      kind: 'general-book', book: entry.key, bookName: entry.title, chapter: 0, verse: index + 1,
+      module: 'A', kind: 'general-book', book: entry.key, bookName: entry.title, chapter: 0, verse: index + 1,
       locator: entry.key, part: 0, content: entry.content
     })
   }
@@ -108,4 +108,44 @@ test('verifies general-book key, ordinal, title and text using a single source r
   assert.equal(reads, 1)
   assert.equal(await verifyLegacyEmbeddingSource(db, 'legacy', [generalBook], { ...sources, generalBookEntries: async () => [second, first] }), false)
   assert.equal(await verifyLegacyEmbeddingSource(db, 'legacy', [generalBook], { ...sources, generalBookEntries: async () => [first, second, second] }), false)
+})
+
+test('reports a changed module without discarding verified evidence from a later module', async t => {
+  const { db, insert } = fixture(t, 2)
+  const secondModule = { ...scripture, name: 'B' }
+  const row = { ...firstVerse, kind: 'scripture', locator: 'Gen.1.1', part: 0 }
+  insert.run(row)
+  insert.run({ ...row, module: 'B' })
+  const reads: string[] = []
+  const report = await checkLegacyEmbeddingSources(db, 'legacy', [scripture, secondModule], {
+    chapter: async module => {
+      reads.push(module)
+      return [{ ...firstVerse, module, content: module === 'A' ? 'Changed at the same version.' : firstVerse.content }]
+    }
+  })
+  assert.equal(report.verified, false)
+  assert.deepEqual(report.indexedModules, new Set(['A', 'B']))
+  assert.deepEqual(report.unverifiedModules, new Set(['A']))
+  assert.deepEqual(reads, ['A', 'B'])
+})
+
+test('marks every indexed module unverified when the run count or state is invalid', async t => {
+  const { db, insert } = fixture(t, 3)
+  const secondModule = { ...scripture, name: 'B' }
+  const row = { ...firstVerse, kind: 'scripture', locator: 'Gen.1.1', part: 0 }
+  insert.run(row)
+  insert.run({ ...row, module: 'B' })
+  const sources = {
+    chapter: async () => { assert.fail('Unusable run must skip source reads') }
+  }
+  for (const invalidate of [
+    "UPDATE semantic_index_runs SET chunk_count = 3, status = 'ready' WHERE id = 'legacy'",
+    "UPDATE semantic_index_runs SET chunk_count = 2, status = 'failed' WHERE id = 'legacy'"
+  ]) {
+    db.exec(invalidate)
+    const report = await checkLegacyEmbeddingSources(db, 'legacy', [scripture, secondModule], sources)
+    assert.equal(report.verified, false)
+    assert.deepEqual(report.indexedModules, new Set(['A', 'B']))
+    assert.deepEqual(report.unverifiedModules, new Set(['A', 'B']))
+  }
 })

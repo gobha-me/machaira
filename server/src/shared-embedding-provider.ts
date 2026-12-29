@@ -19,6 +19,7 @@ interface PromotionOptions {
   modules: readonly IndexModule[]
   defaultProvider?: IndexProvider
   verifiedRunId?: string
+  unverifiedConsentModules?: ReadonlySet<string> | 'all'
 }
 
 function selectedAdmin(db: MachairaDatabase) {
@@ -74,7 +75,13 @@ export function migrateSharedEmbeddingProvider(
       if (apiKey !== null) secrets.setDeployment(SHARED_EMBEDDING_KEY, apiKey)
     }
     if (promotion) {
-      new SharedSemanticCorpus(db).carryOver(acknowledgements, promotion.modules)
+      const unverified = promotion.unverifiedConsentModules
+      if (unverified !== 'all') {
+        new SharedSemanticCorpus(db).carryOver(
+          acknowledgements.filter(acknowledgement => !unverified?.has(acknowledgement.module)),
+          promotion.modules
+        )
+      }
       const run = legacyReadyRun(db, owner)
       const expected = provider
         ? { kind: provider.kind, baseUrl: provider.base_url, model: provider.model }

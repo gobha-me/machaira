@@ -21,7 +21,7 @@ import { registerCommentary } from './routes/commentary.js'
 import { SecretStore } from './secrets.js'
 import { migrateStudyPartnerProvider } from './study-partner-provider.js'
 import { migrateSharedEmbeddingProvider, needsSharedEmbeddingCatalog, pendingLegacyEmbeddingRunId } from './shared-embedding-provider.js'
-import { verifyLegacyEmbeddingSource } from './shared-embedding-source-check.js'
+import { checkLegacyEmbeddingSources } from './shared-embedding-source-check.js'
 import { sharedModuleSignature } from './semantic-index-signatures.js'
 import { SharedSemanticCorpus } from './semantic-corpus.js'
 import { listInstalledModules } from './sword.js'
@@ -110,11 +110,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const modules = await listInstalledModules()
       const provider = defaults.embeddings
       const runId = pendingLegacyEmbeddingRunId(db)
-      const verified = runId !== undefined && await verifyLegacyEmbeddingSource(db, runId, modules)
-      const currentModules = verified ? await listInstalledModules() : modules
-      const verifiedRunId = verified && sharedModuleSignature(modules) === sharedModuleSignature(currentModules) ? runId : undefined
+      const proof = runId === undefined ? undefined : await checkLegacyEmbeddingSources(db, runId, modules)
+      const currentModules = proof ? await listInstalledModules() : modules
+      const catalogStable = sharedModuleSignature(modules) === sharedModuleSignature(currentModules)
+      const verifiedRunId = proof?.verified && catalogStable ? runId : undefined
+      const unverifiedConsentModules = !proof ? undefined
+        : !proof.verified && proof.indexedModules.size === 0 ? 'all'
+          : catalogStable ? proof.unverifiedModules : proof.indexedModules
       migrateSharedEmbeddingProvider(db, secrets, {
-        modules: currentModules, verifiedRunId,
+        modules: currentModules, verifiedRunId, unverifiedConsentModules,
         defaultProvider: provider && { kind: 'local', baseUrl: provider.baseUrl, model: provider.model }
       })
     } else {

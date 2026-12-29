@@ -4,7 +4,7 @@ import type { RepoModuleInfo } from './sword.js'
 export const MAX_DIMENSION = 8192
 export type IndexProvider = { kind: string; baseUrl: string; model: string }
 export type IndexModule = Pick<RepoModuleInfo,
-  'name' | 'version' | 'kind' | 'locked' | 'aiEligibility' | 'repository' | 'distributionLicense'>
+  'name' | 'version' | 'kind' | 'locked' | 'aiEligibility' | 'repository' | 'distributionLicense'> & { sourceEpoch?: number }
 
 export function corpusSourceIdentity(module: IndexModule): string {
   return JSON.stringify([
@@ -39,6 +39,7 @@ export function sharedModuleSignature(modules: readonly IndexModule[]): string {
     kind: module.kind,
     repository: module.repository?.trim() ?? null,
     license: module.distributionLicense?.trim() ?? null,
-    eligibility: module.aiEligibility
+    eligibility: module.aiEligibility,
+    ...(module.sourceEpoch ? { sourceEpoch: module.sourceEpoch } : {})
   })))
 }

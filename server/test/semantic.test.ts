@@ -15,6 +15,7 @@ import NodeSwordInterface from 'node-sword-interface'
 import { readPlainChapter, readPlainChapterWithSummary, type RepoModuleInfo } from '../src/sword.ts'
 import { registerSemantic } from '../src/routes/semantic.ts'
 import { corpusSourceIdentity } from '../src/semantic-index-signatures.ts'
+import { SharedSemanticCorpus } from '../src/semantic-corpus.ts'
 import { openDatabase } from '../src/database.ts'
 import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 import { SecretStore } from '../src/secrets.ts'
@@ -2097,6 +2098,9 @@ describe('shared promoted semantic search', () => {
       installAnother() {
         catalog = [...catalog, { ...web, id: 'Local:New', name: 'New' }]
       },
+      reimportWithSameMetadata() {
+        new SharedSemanticCorpus(fixture.db).disableRemovedModule('WEB')
+      },
       async enableUnindexed() {
         const extra = catalog.find(module => module.name === 'Extra')!
         await sharedIndex.writeCorpusPreference('user-1', {
@@ -2142,15 +2146,16 @@ describe('shared promoted semantic search', () => {
     assert.deepEqual(fixture.db.prepare('SELECT COUNT(*) AS count FROM semantic_active_indexes').get(), { count: 0 })
   })
 
-  for (const change of ['installation', 'opt-in'] as const) {
+  for (const change of ['installation', 'opt-in', 'same-metadata re-import'] as const) {
     it('marks an otherwise reusable promoted subset stale after ' + change, async (t) => {
       const sent: string[] = []
-      const { app, installAnother, enableUnindexed } = await sharedQueryFixture(t, (inputs, response) => {
+      const { app, installAnother, reimportWithSameMetadata, enableUnindexed } = await sharedQueryFixture(t, (inputs, response) => {
         sent.push(...inputs)
         sendVectors(response, inputs)
       }, change === 'opt-in')
       assert.equal((await app.inject({ url: '/api/semantic-index' })).json().index.state, 'ready')
       if (change === 'installation') installAnother()
+      else if (change === 'same-metadata re-import') reimportWithSameMetadata()
       else await enableUnindexed()
 
       const status = await app.inject({ url: '/api/semantic-index' })

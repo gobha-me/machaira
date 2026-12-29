@@ -100,7 +100,7 @@ test('binds explicit consent for local modules with missing catalog fields', (t)
   const [reimported] = corpus.catalogForConsent([{ ...local, corpusSourceIdentity: corpusSourceIdentity(local) }])
   assert.notEqual(reimported.corpusSourceIdentity, request.sourceIdentity)
   corpus.setPreference({ ...request, sourceIdentity: reimported.corpusSourceIdentity }, [reimported])
-  assert.deepEqual(corpus.eligibleModules([local]), [local])
+  assert.deepEqual(corpus.eligibleModules([local]), [{ ...local, sourceEpoch: 1 }])
 })
 
 test('duplicate catalog entries cannot be enabled or inherit existing consent', (t) => {

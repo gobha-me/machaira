@@ -116,8 +116,9 @@ administrator supplies the opt-ins. Existing per-user records are retained.
 A compatible ready index may carry over after its cached text is checked
 against the installed content. If the check cannot verify it or any indexed
 module falls outside the shared eligible set, the whole index stays in the
-legacy tables and an administrator must rebuild it. A compatible promoted subset can serve its
-existing modules. Rebuild to include any eligible modules it did not index.
+legacy tables and an administrator must rebuild it. If a module's cached text
+does not match the installed edition, an administrator must also confirm its
+new consent. A compatible promoted subset can serve its existing modules. Rebuild to include any eligible modules it did not index.
 Changes to the eligible set after promotion mark the index stale.
 
 In **Settings → Administration**, verify the shared embeddings provider and

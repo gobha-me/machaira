@@ -20,6 +20,7 @@ interface SharedPreference {
   module: string
   enabled: number
   source_identity: string | null
+  source_epoch: number
 }
 
 function uniqueInstalledModules<T extends IndexModule>(installed: readonly T[]): Map<string, T | null> {
@@ -78,7 +79,7 @@ export class SharedSemanticCorpus {
 
   private preferenceRows(): SharedPreference[] {
     return this.db.prepare(`
-      SELECT module, ai_enabled AND license_acknowledged_at IS NOT NULL AS enabled, source_identity
+      SELECT module, ai_enabled AND license_acknowledged_at IS NOT NULL AS enabled, source_identity, source_epoch
       FROM shared_corpus_module_preferences
     `).all() as SharedPreference[]
   }
@@ -156,6 +157,10 @@ export class SharedSemanticCorpus {
     return installed
       .filter(module => catalog.get(module.name) === module && supportsIndex(module))
       .filter(module => module.aiEligibility === 'public-domain' || acknowledged(module, preferences.get(module.name)))
+      .map(module => {
+        const sourceEpoch = preferences.get(module.name)?.source_epoch
+        return sourceEpoch ? { ...module, sourceEpoch } : module
+      })
       .sort((left, right) => left.name.localeCompare(right.name))
   }
 }

@@ -149,3 +149,18 @@ test('a compatible legacy run stays private when its current source cannot be ve
   assert.deepEqual(db.prepare("SELECT run_id FROM semantic_active_indexes WHERE user_id = 'admin'").get(), { run_id: 'legacy' })
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS count FROM semantic_chunks').get(), { count: 2 })
 })
+
+test('withholds consent for a changed cached module while retaining unaffected acknowledged consent', (t) => {
+  const { db, secrets } = fixture(t)
+  db.prepare(`
+    INSERT INTO corpus_module_preferences (user_id, module, ai_enabled, license_acknowledged_at, updated_at)
+    VALUES ('admin', 'A', 1, 1, 1)
+  `).run()
+  const verifiedA = { ...restrictedB, name: 'A' }
+  migrateSharedEmbeddingProvider(db, secrets, {
+    modules: [verifiedA, restrictedB], unverifiedConsentModules: new Set(['B'])
+  })
+  assert.deepEqual(db.prepare('SELECT module FROM shared_corpus_module_preferences').all(), [{ module: 'A' }])
+  assert.deepEqual(db.prepare("SELECT module FROM corpus_module_preferences ORDER BY module").all(), [{ module: 'A' }, { module: 'B' }])
+  assert.equal(db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), undefined)
+})
