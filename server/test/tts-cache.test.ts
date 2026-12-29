@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import fs, { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import fs, { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,9 +28,14 @@ async function readCacheEntry(directory: string) {
   return { file, metadata }
 }
 
-async function fixture(t: TestContext) {
+async function cacheDirectory(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'machaira-tts-cache-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+async function fixture(t: TestContext) {
+  const directory = await cacheDirectory(t)
   const db = openDatabase(':memory:')
   t.after(() => db.close())
   for (const id of ['first', 'second']) {
@@ -243,4 +248,222 @@ test('failed association persistence regenerates on one flight without cancellin
     rename.mock.restore()
     syncBuiltinESMExports()
   }
+})
+
+const key = (letter: string) => letter.repeat(43)
+const cachedAudio = (text: string) => ({ audio: Buffer.from(text), contentType: 'audio/mpeg' })
+
+function put(cache: TtsAudioCache, letter: string, text = letter.repeat(8)) {
+  return cache.getOrCreate(key(letter), 'WEB', undefined, async () => cachedAudio(text))
+}
+
+async function hit(cache: TtsAudioCache, letter: string) {
+  const result = await cache.getOrCreate(key(letter), 'WEB', undefined, async () => {
+    assert.fail('expected a disk cache hit')
+  })
+  assert.deepEqual(result, cachedAudio(letter.repeat(8)))
+  return result
+}
+
+test('trims to the serialized byte cap at startup and retains hit recency across restart', async (t) => {
+  const directory = await cacheDirectory(t)
+  const seed = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  for (const letter of ['A', 'B', 'C']) {
+    await put(seed, letter)
+    await utimes(join(directory, key(letter)), 1, 1)
+  }
+  const bytes = (await lstat(join(directory, key('A')))).size
+  const restart = () => new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: 2 * bytes })
+  const cache = restart()
+
+  await hit(cache, 'B')
+  assert.deepEqual((await readdir(directory)).sort(), [key('B'), key('C')])
+  await put(cache, 'D')
+  assert.deepEqual((await readdir(directory)).sort(), [key('B'), key('D')])
+  await hit(cache, 'B')
+
+  await put(restart(), 'E')
+  assert.deepEqual((await readdir(directory)).sort(), [key('B'), key('E')])
+})
+
+test('serves audio whose serialized record cannot fit without displacing cached audio', async (t) => {
+  const directory = await cacheDirectory(t)
+  const seed = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await put(seed, 'A')
+  const { size } = await lstat(join(directory, key('A')))
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: size })
+  const generate = t.mock.fn(async () => cachedAudio('oversized'))
+  const request = () => cache.getOrCreate(key('B'), 'WEB', undefined, generate)
+
+  const results = await Promise.all([request(), request()])
+  assert.deepEqual(results, [cachedAudio('oversized'), cachedAudio('oversized')])
+  assert.equal(generate.mock.callCount(), 1)
+  await request()
+  assert.equal(generate.mock.callCount(), 2)
+  await hit(cache, 'A')
+  assert.deepEqual(await readdir(directory), [key('A')])
+})
+
+test('charges a metadata rewrite for the replacement size', async (t) => {
+  const directory = await cacheDirectory(t)
+  const seed = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await put(seed, 'A')
+  await put(seed, 'B')
+  const { size } = await lstat(join(directory, key('A')))
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: 2 * size })
+
+  const rewritten = await cache.getOrCreate(key('A'), 'KJV', undefined, async () => {
+    assert.fail('expected to reuse buffered audio for the rewrite')
+  })
+  assert.deepEqual(rewritten, cachedAudio('AAAAAAAA'))
+  const { file, metadata } = await readCacheEntry(directory)
+  assert.ok(file.length > size && file.length <= 2 * size)
+  assert.deepEqual(metadata.modules, ['KJV', 'WEB'])
+  await hit(cache, 'A')
+})
+
+test('cleans only regular staging files with owned names even with the cap omitted', async (t) => {
+  const directory = await cacheDirectory(t)
+  const leftover = '.01234567-0123-4123-8123-0123456789ab'
+  const stagingDirectory = '.01234567-0123-4123-8123-0123456789ac'
+  const stagingLink = '.01234567-0123-4123-8123-0123456789ad'
+  const unrelated = '.01234567-0123-3123-8123-0123456789ab'
+  await writeFile(join(directory, leftover), 'partial record')
+  await writeFile(join(directory, unrelated), 'unrelated file')
+  await mkdir(join(directory, stagingDirectory))
+  await symlink(unrelated, join(directory, stagingLink))
+
+  await put(new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES), 'A')
+  assert.deepEqual((await readdir(directory)).sort(), [unrelated, stagingDirectory, stagingLink, key('A')])
+  assert.equal((await lstat(join(directory, stagingDirectory))).isDirectory(), true)
+  assert.equal((await lstat(join(directory, stagingLink))).isSymbolicLink(), true)
+  assert.equal(await readFile(join(directory, unrelated), 'utf8'), 'unrelated file')
+})
+
+test('accounts for missing and replaced records and ignores unrelated names and nonregular entries', async (t) => {
+  const directory = await cacheDirectory(t)
+  const seed = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await put(seed, 'A')
+  await put(seed, 'B')
+  const { size } = await lstat(join(directory, key('A')))
+  const unrelated = key('A') + 'x'
+  await writeFile(join(directory, unrelated), Buffer.alloc(3 * size))
+  await mkdir(join(directory, key('C')))
+  await symlink(unrelated, join(directory, key('D')))
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: 2 * size })
+
+  await hit(cache, 'A')
+  await rm(join(directory, key('B')))
+  await put(cache, 'E')
+  await writeFile(join(directory, key('E')), Buffer.alloc(size + 9))
+  assert.deepEqual(await put(cache, 'E'), cachedAudio('EEEEEEEE'))
+  await hit(cache, 'E')
+  assert.equal((await lstat(join(directory, key('E')))).size, size)
+  assert.deepEqual(await put(cache, 'C'), cachedAudio('CCCCCCCC'))
+  assert.deepEqual(await put(cache, 'D'), cachedAudio('DDDDDDDD'))
+  await hit(cache, 'A')
+  assert.equal((await lstat(join(directory, key('C')))).isDirectory(), true)
+  assert.equal((await lstat(join(directory, key('D')))).isSymbolicLink(), true)
+  assert.equal((await lstat(join(directory, unrelated))).size, 3 * size)
+})
+
+test('keeps the cap when separate misses finish synthesis together', { timeout: 10_000 }, async (t) => {
+  const directory = await cacheDirectory(t)
+  const seed = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await put(seed, 'A')
+  const { size } = await lstat(join(directory, key('A')))
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: 2 * size })
+
+  let start!: () => void
+  let deliver!: () => void
+  const bothStarted = new Promise<void>((resolve) => { start = resolve })
+  const delivery = new Promise<void>((resolve) => { deliver = resolve })
+  let calls = 0
+  const request = (letter: string) => cache.getOrCreate(key(letter), 'WEB', undefined, async () => {
+    if (++calls === 2) start()
+    await delivery
+    return cachedAudio(letter.repeat(8))
+  })
+
+  const first = request('B')
+  const second = request('C')
+  await bothStarted
+  deliver()
+  assert.deepEqual(await Promise.all([first, second]), [cachedAudio('BBBBBBBB'), cachedAudio('CCCCCCCC')])
+  assert.deepEqual((await readdir(directory)).sort(), [key('B'), key('C')])
+  await hit(cache, 'B')
+  await hit(cache, 'C')
+})
+
+test('coordinates concurrent publications and startup cleanup while buffered audio remains usable', { timeout: 10_000 }, async (t) => {
+  const directory = await cacheDirectory(t)
+  const seed = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await put(seed, 'A')
+  const { size } = await lstat(join(directory, key('A')))
+  const restart = () => new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: size })
+  const cache = restart()
+  const buffered = await hit(cache, 'A')
+
+  let enter!: () => void
+  let resume!: () => void
+  const entered = new Promise<void>((resolve) => { enter = resolve })
+  const paused = new Promise<void>((resolve) => { resume = resolve })
+  const committed: Array<Parameters<typeof fs.rename>[1]> = []
+  const originalRename = fs.rename
+  const rename = t.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
+    if (args[1] === join(directory, key('B'))) {
+      enter()
+      await paused
+    }
+    await originalRename(...args)
+    committed.push(args[1])
+  })
+  syncBuiltinESMExports()
+  try {
+    const generate = t.mock.fn(async () => cachedAudio('BBBBBBBB'))
+    const first = cache.getOrCreate(key('B'), 'WEB', undefined, generate)
+    await entered
+    const duplicate = cache.getOrCreate(key('B'), 'WEB', undefined, generate)
+    const next = put(restart(), 'C')
+    resume()
+
+    assert.deepEqual(await Promise.all([first, duplicate, next]), [
+      cachedAudio('BBBBBBBB'), cachedAudio('BBBBBBBB'), cachedAudio('CCCCCCCC')
+    ])
+    assert.equal(generate.mock.callCount(), 1)
+    assert.deepEqual(committed, [join(directory, key('B')), join(directory, key('C'))])
+    assert.deepEqual(await readdir(directory), [key('C')])
+    assert.deepEqual(buffered, cachedAudio('AAAAAAAA'))
+  } finally {
+    resume()
+    rename.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('returns generated audio on a failed eviction, cleans its stage, and retries the write', async (t) => {
+  const directory = await cacheDirectory(t)
+  const seed = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await put(seed, 'A')
+  const { size } = await lstat(join(directory, key('A')))
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: size })
+  await hit(cache, 'A')
+
+  const originalUnlink = fs.unlink
+  const unlink = t.mock.method(fs, 'unlink', async (...args: Parameters<typeof fs.unlink>) => {
+    if (args[0] === join(directory, key('A'))) throw new Error('synthetic eviction failure')
+    await originalUnlink(...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.deepEqual(await put(cache, 'B', 'uncached'), cachedAudio('uncached'))
+    assert.deepEqual(await readdir(directory), [key('A')])
+    assert.equal(unlink.mock.calls.filter(({ arguments: [path] }) => path === join(directory, key('A'))).length, 1)
+  } finally {
+    unlink.mock.restore()
+    syncBuiltinESMExports()
+  }
+  await put(cache, 'B')
+  await hit(cache, 'B')
+  assert.deepEqual(await readdir(directory), [key('B')])
 })

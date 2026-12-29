@@ -1,14 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 
 const DIGEST_BYTES = 32
 const HEADER_BYTES = DIGEST_BYTES + 4
 const MAX_METADATA_BYTES = 256 * 1024
 const MAX_MODULES = 256
 const CACHE_KEY = /^[A-Za-z0-9_-]{43}$/
+const STAGING_FILE = /^\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const AUDIO_CONTENT_TYPE = /^audio\/[a-z0-9!#$&^_.+-]+$/
+const directoryOperations = new Map<string, Promise<void>>()
+let lastAccessMs = 0
+
+interface CacheFile {
+  key: string
+  size: number
+  mtimeMs: number
+}
 
 export interface TtsAudio {
   audio: Buffer
@@ -46,15 +55,48 @@ function associate(associations: Associations, module: string | undefined): void
   modules.add(module)
 }
 
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+async function fileInfo(path: string) {
+  return lstat(path).catch((error: unknown) => {
+    if (!isMissing(error)) throw error
+  })
+}
+
+async function removeFile(path: string): Promise<void> {
+  await unlink(path).catch((error: unknown) => {
+    if (!isMissing(error)) throw error
+  })
+}
+
+function nextAccessTime(): number {
+  // Distinguish accesses in the same clock tick and keep ordering through restarts.
+  lastAccessMs = Math.max(Date.now(), Math.ceil(lastAccessMs) + 1)
+  return lastAccessMs / 1000
+}
+
 // One instance per service. The supplied directory belongs to the app data
 // volume. Callers must resolve and authorize the effective provider first.
 export class TtsAudioCache {
   private readonly flights = new Map<string, Flight>()
+  private readonly directory: string
+  private readonly maxTotalBytes?: number
+  private readonly ready: Promise<void>
 
   constructor(
-    private readonly directory: string,
-    private readonly maxAudioBytes: number
-  ) {}
+    directory: string,
+    private readonly maxAudioBytes: number,
+    { maxTotalBytes }: { maxTotalBytes?: number } = {}
+  ) {
+    if (maxTotalBytes !== undefined && (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0)) {
+      throw new RangeError('maxTotalBytes must be a non-negative safe integer')
+    }
+    this.directory = resolve(directory)
+    this.maxTotalBytes = maxTotalBytes
+    this.ready = this.withDirectory(() => this.initialize()).catch(() => undefined)
+  }
 
   getOrCreate(
     key: string,
@@ -117,7 +159,10 @@ export class TtsAudioCache {
     const signal = flight.controller.signal
     try {
       signal.throwIfAborted()
-      const stored = await this.read(key)
+      await this.ready
+      signal.throwIfAborted()
+      const read = () => this.read(key, signal)
+      const stored = this.maxTotalBytes === undefined ? await read() : await this.withDirectory(read)
       signal.throwIfAborted()
       const { audio, contentType } = stored ?? await generate(signal)
       signal.throwIfAborted()
@@ -146,9 +191,60 @@ export class TtsAudioCache {
     }
   }
 
-  private async read(key: string): Promise<StoredAudio | undefined> {
+  private withDirectory<T>(run: () => Promise<T>): Promise<T> {
+    const result = (directoryOperations.get(this.directory) ?? Promise.resolve()).then(run)
+    const settled = result.then(() => undefined, () => undefined)
+    directoryOperations.set(this.directory, settled)
+    void settled.then(() => {
+      if (directoryOperations.get(this.directory) === settled) directoryOperations.delete(this.directory)
+    })
+    return result
+  }
+
+  private async initialize(): Promise<void> {
+    const names = await readdir(this.directory)
+    for (const name of names) {
+      if (!STAGING_FILE.test(name)) continue
+      const path = join(this.directory, name)
+      if ((await fileInfo(path).catch(() => undefined))?.isFile()) {
+        await removeFile(path).catch(() => undefined)
+      }
+    }
+    if (this.maxTotalBytes !== undefined) {
+      await this.evict(await this.scanFiles(names), this.maxTotalBytes)
+    }
+  }
+
+  private async scanFiles(names: string[]): Promise<CacheFile[]> {
+    const files: CacheFile[] = []
+    for (const key of names) {
+      if (!CACHE_KEY.test(key)) continue
+      const info = await fileInfo(join(this.directory, key))
+      if (!info?.isFile()) continue
+      // Unreadable records still occupy disk space until replaced or evicted.
+      files.push({ key, size: info.size, mtimeMs: info.mtimeMs })
+      lastAccessMs = Math.max(lastAccessMs, info.mtimeMs)
+    }
+    return files
+  }
+
+  private async evict(files: CacheFile[], limit: number): Promise<void> {
+    let bytes = files.reduce((sum, file) => sum + file.size, 0)
+    if (bytes <= limit) return
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.key < b.key ? -1 : Number(a.key > b.key)))
+    for (const file of files) {
+      await removeFile(join(this.directory, file.key))
+      bytes -= file.size
+      if (bytes <= limit) return
+    }
+  }
+
+  private async read(key: string, signal: AbortSignal): Promise<StoredAudio | undefined> {
+    signal.throwIfAborted()
+    const path = join(this.directory, key)
     try {
-      const file = await open(join(this.directory, key), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      if (this.maxTotalBytes !== undefined && !(await fileInfo(path))?.isFile()) return undefined
+      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       try {
         const info = await file.stat()
         if (!info.isFile() || info.size <= HEADER_BYTES || info.size > HEADER_BYTES + MAX_METADATA_BYTES + this.maxAudioBytes) {
@@ -175,6 +271,9 @@ export class TtsAudioCache {
           || typeof meta.associationsIncomplete !== 'boolean') {
           return undefined
         }
+        if (this.maxTotalBytes !== undefined && !signal.aborted) {
+          await file.utimes(info.atimeMs / 1000, nextAccessTime()).catch(() => undefined)
+        }
         return {
           contentType: meta.contentType, audio: raw.subarray(start),
           associations: { modules: new Set(meta.modules), incomplete: meta.associationsIncomplete }
@@ -196,30 +295,46 @@ export class TtsAudioCache {
       associationsIncomplete: entry.associations.incomplete
     }))
     if (metadata.length > MAX_METADATA_BYTES) return false
+    const limit = this.maxTotalBytes
+    if (limit !== undefined && HEADER_BYTES + metadata.length + entry.audio.length > limit) return false
     const header = Buffer.alloc(HEADER_BYTES)
     header.writeUInt32BE(metadata.length, DIGEST_BYTES)
     const digest = createHash('sha256')
       .update(header.subarray(DIGEST_BYTES)).update(metadata).update(entry.audio).digest()
     digest.copy(header)
+    return this.withDirectory(() => this.publish(key, Buffer.concat([header, metadata, entry.audio]), limit))
+  }
+
+  private async publish(key: string, record: Buffer, limit: number | undefined): Promise<boolean> {
+    const target = join(this.directory, key)
     const stage = join(this.directory, '.' + randomUUID())
     let staged = false
     try {
       await mkdir(this.directory, { recursive: true, mode: 0o700 })
+      const existing = limit === undefined ? undefined : await fileInfo(target)
+      if (existing && !existing.isFile()) return false
       const file = await open(stage, 'wx', 0o600)
       staged = true
+      let others: CacheFile[] = []
       try {
-        await file.writeFile(Buffer.concat([header, metadata, entry.audio]))
+        await file.writeFile(record)
+        if (limit !== undefined) {
+          others = (await this.scanFiles(await readdir(this.directory))).filter((entry) => entry.key !== key)
+          const accessed = nextAccessTime()
+          await file.utimes(accessed, accessed)
+        }
         await file.sync()
       } finally {
         await file.close()
       }
-      await rename(stage, join(this.directory, key))
+      if (limit !== undefined) await this.evict(others, limit - record.length)
+      await rename(stage, target)
       staged = false
       return true
     } catch {
       return false
     } finally {
-      if (staged) await rm(stage, { force: true }).catch(() => undefined)
+      if (staged) await removeFile(stage).catch(() => undefined)
     }
   }
 }
