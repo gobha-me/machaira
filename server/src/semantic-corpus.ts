@@ -107,7 +107,7 @@ export class SharedSemanticCorpus {
 
   invalidateModuleSource(module: string): void {
     // Retain historical acknowledgement and invalidate any drawer opened
-    // before this removal, even if a later local install has the same metadata.
+    // before changing the source, even when the next install has the same metadata.
     this.db.prepare(`
       INSERT INTO shared_corpus_module_preferences (module, ai_enabled, source_epoch, updated_at)
       VALUES (?, 0, 1, ?)

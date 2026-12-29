@@ -32,7 +32,7 @@ test('Library consent uses installed metadata when the repository lists a newer 
   assert.equal(remoteMatch.corpusSourceIdentity, undefined)
 })
 
-test('successful replacement and removal invalidate the installed source before another catalogue read', async t => {
+test('replacement and removal invalidate the installed source before native mutation', async t => {
   const sequence: string[] = []
   let installed = true
   t.mock.method(NodeSwordInterface.prototype, 'getAllLocalModules', (type: string) => installed && type === 'BIBLE'
@@ -47,8 +47,23 @@ test('successful replacement and removal invalidate the installed source before 
   await uninstallModule('Edition', () => sequence.push('removal invalidated'))
   await installModule('CrossWire', 'Edition', () => {}, () => sequence.push('unexpected invalidation'))
   assert.deepEqual(sequence, [
-    'installed', 'refreshed', 'replacement invalidated',
-    'removed', 'refreshed', 'removal invalidated',
+    'replacement invalidated', 'installed', 'refreshed',
+    'removal invalidated', 'removed', 'refreshed',
     'installed', 'refreshed'
   ])
+})
+
+test('failed invalidation prevents replacing or removing the installed source', async t => {
+  const edition = { name: 'Edition', repository: 'CrossWire', version: '1' }
+  t.mock.method(NodeSwordInterface.prototype, 'getAllLocalModules', (type: string) => type === 'BIBLE' ? [edition] : [])
+  t.mock.method(NodeSwordInterface.prototype, 'getRepoNames', () => ['CrossWire'])
+  t.mock.method(NodeSwordInterface.prototype, 'isModuleAvailableInRepo', () => true)
+  const install = t.mock.method(NodeSwordInterface.prototype, 'installModule', async () => {})
+  const uninstall = t.mock.method(NodeSwordInterface.prototype, 'uninstallModule', async () => {})
+  const invalidate = () => { throw new Error('fixture storage failure') }
+
+  await assert.rejects(installModule('CrossWire', 'Edition', () => {}, invalidate), /fixture storage failure/)
+  await assert.rejects(uninstallModule('Edition', invalidate), /fixture storage failure/)
+  assert.equal(install.mock.callCount(), 0)
+  assert.equal(uninstall.mock.callCount(), 0)
 })

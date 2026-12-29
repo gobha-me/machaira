@@ -374,31 +374,30 @@ export function installModule(
   repository: string,
   moduleName: string,
   onProgress: (pct: number) => void,
-  onReplace?: () => void
+  beforeReplace?: () => void
 ): Promise<void> {
   return withSword(async () => {
     const nsi = sword()
     if (!nsi.getRepoNames().includes(repository) || !nsi.isModuleAvailableInRepo(moduleName, repository)) {
       throw new Error(`Module ${moduleName} is not available from ${repository}`)
     }
-    const replacing = onReplace && installedModulesSync().has(moduleName)
+    if (beforeReplace && installedModulesSync().has(moduleName)) beforeReplace()
     await nsi.installModule(repository, moduleName, (progress: InstallProgress) => {
       onProgress(Math.max(0, Math.min(100, Math.round(progress?.totalPercent ?? 0))))
     })
     nsi.refreshLocalModules()
-    if (replacing) onReplace()
   })
 }
 
-export function uninstallModule(moduleName: string, onRemove?: () => void): Promise<boolean> {
+export function uninstallModule(moduleName: string, beforeRemove?: () => void): Promise<boolean> {
   return withSword(async () => {
     // Check presence under the same native lock as removal, so concurrent
     // uninstall requests cannot both observe the module as installed.
     if (!installedModulesSync().has(moduleName)) return false
     const nsi = sword()
+    beforeRemove?.()
     await nsi.uninstallModule(moduleName)
     nsi.refreshLocalModules()
-    onRemove?.()
     return true
   })
 }
