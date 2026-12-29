@@ -357,7 +357,7 @@ function browserEnvironment(): ReadAloudEnvironment {
         }
       }
     } : null,
-    fetchAudio: (provider, text, signal, module) => api.ttsSpeech(provider, text, signal, module)
+    fetchAudio: (...args) => api.ttsSpeech(...args)
   }
 }
 
