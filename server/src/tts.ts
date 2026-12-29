@@ -499,25 +499,26 @@ export class TtsService {
       }
     }
     const module = body.module
-    if (!this.audioCache || !isTtsCacheModule(module) || signal?.aborted) return generate(signal)
-    // An uninstall can complete before this installation check returns.
-    const generation = this.audioCache.cache.moduleGeneration(module)
-    const installed = this.audioCache.isInstalledBible(module).catch(() => false)
-    const cacheable = await waitForTranslationLookup(installed, signal)
-    if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
-    if (!cacheable) return generate(signal)
-
-    const shared = tier === 'local' && apiKey === null && sameProvider(selected, this.deploymentEndpoint())
-    const key = this.secrets.versionToken('tts-audio-cache-v1', [
-      shared ? 'shared' : 'private', shared ? '' : userId, apiKey ?? '', tier,
-      selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
-    ])
-    try {
-      return await this.audioCache.cache.getOrCreate(key, module, signal, generate, generation)
-    } catch (error) {
+    const audioCache = this.audioCache
+    if (!audioCache || !isTtsCacheModule(module) || signal?.aborted) return generate(signal)
+    return audioCache.cache.withModuleAdmission(module, async current => {
+      const installed = audioCache.isInstalledBible(module).catch(() => false)
+      const cacheable = await waitForTranslationLookup(installed, signal)
       if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
-      throw error
-    }
+      if (!cacheable || !current()) return generate(signal)
+
+      const shared = tier === 'local' && apiKey === null && sameProvider(selected, this.deploymentEndpoint())
+      const key = this.secrets.versionToken('tts-audio-cache-v1', [
+        shared ? 'shared' : 'private', shared ? '' : userId, apiKey ?? '', tier,
+        selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
+      ])
+      try {
+        return await audioCache.cache.getOrCreate(key, module, signal, generate)
+      } catch (error) {
+        if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
+        throw error
+      }
+    })
   }
 
   private async requestSpeech(

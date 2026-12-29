@@ -11,8 +11,9 @@ const CACHE_KEY = /^[A-Za-z0-9_-]{43}$/
 const STAGING_FILE = /^\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const AUDIO_CONTENT_TYPE = /^audio\/[a-z0-9!#$&^_.+-]+$/
 const directoryOperations = new Map<string, Promise<void>>()
-// Cache instances sharing a directory must see the same successful removals.
-const directoryModuleGenerations = new Map<string, Map<string, number>>()
+// Only active lookups and flights are tracked. Instances sharing a directory
+// see the same removals without retaining old translation names.
+const directoryModuleAccess = new Map<string, Map<string, Set<ModuleAccess>>>()
 let lastAccessMs = 0
 
 interface CacheFile {
@@ -35,9 +36,14 @@ interface StoredAudio extends TtsAudio {
   associations: Associations
 }
 
+interface ModuleAccess {
+  current: boolean
+  release(): void
+}
+
 interface Flight {
   controller: AbortController
-  modules: Map<string, number>
+  modules: Map<string, ModuleAccess>
   associationsIncomplete: boolean
   subscribers: number
   persisting: boolean
@@ -105,12 +111,10 @@ export class TtsAudioCache {
     key: string,
     module: string | undefined,
     signal: AbortSignal | undefined,
-    generate: (signal?: AbortSignal) => Promise<TtsAudio>,
-    generation = module === undefined ? 0 : this.moduleGeneration(module)
+    generate: (signal?: AbortSignal) => Promise<TtsAudio>
   ): Promise<TtsAudio> {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (!CACHE_KEY.test(key)) return generate(signal)
-    if (module !== undefined && generation !== this.moduleGeneration(module)) return generate(signal)
     let flight = this.flights.get(key)
     if (!flight) {
       const controller = new AbortController()
@@ -126,30 +130,56 @@ export class TtsAudioCache {
     }
     const knownModule = isTtsCacheModule(module)
     if (knownModule && flight.modules.size === MAX_MODULES && !flight.modules.has(module)) {
-      for (const [name, admitted] of flight.modules) {
-        if (admitted !== this.moduleGeneration(name)) flight.modules.delete(name)
+      for (const [name, access] of flight.modules) {
+        if (access.current) continue
+        access.release()
+        flight.modules.delete(name)
       }
     }
     if (knownModule && (flight.modules.size < MAX_MODULES || flight.modules.has(module))) {
-      flight.modules.set(module, generation)
+      const previous = flight.modules.get(module)
+      if (!previous?.current) {
+        previous?.release()
+        flight.modules.set(module, this.trackModule(module))
+      }
     } else {
       flight.associationsIncomplete = true
     }
     return this.subscribe(key, flight, signal)
   }
 
-  moduleGeneration(module: string): number {
-    return directoryModuleGenerations.get(this.directory)?.get(module) ?? 0
+  async withModuleAdmission<T>(module: string, run: (current: () => boolean) => Promise<T>): Promise<T> {
+    const access = this.trackModule(module)
+    try {
+      return await run(() => access.current)
+    } finally {
+      access.release()
+    }
+  }
+
+  private trackModule(module: string): ModuleAccess {
+    const modules = directoryModuleAccess.get(this.directory) ?? new Map<string, Set<ModuleAccess>>()
+    const requests = modules.get(module) ?? new Set<ModuleAccess>()
+    const access: ModuleAccess = {
+      current: true,
+      release: () => {
+        if (!requests.delete(access) || requests.size) return
+        modules.delete(module)
+        if (!modules.size) directoryModuleAccess.delete(this.directory)
+      }
+    }
+    requests.add(access)
+    modules.set(module, requests)
+    directoryModuleAccess.set(this.directory, modules)
+    return access
   }
 
   removeModule(module: string): Promise<void> {
     return this.withDirectory(async () => {
-      let generations = directoryModuleGenerations.get(this.directory)
-      if (!generations) {
-        generations = new Map()
-        directoryModuleGenerations.set(this.directory, generations)
+      const requests = directoryModuleAccess.get(this.directory)?.get(module)
+      if (requests) {
+        for (const access of requests) access.current = false
       }
-      generations.set(module, this.moduleGeneration(module) + 1)
 
       const names = await readdir(this.directory).catch((error: unknown) => {
         if (isMissing(error)) return []
@@ -236,6 +266,7 @@ export class TtsAudioCache {
       }).catch(() => undefined)
       return audio
     } finally {
+      for (const access of flight.modules.values()) access.release()
       if (this.flights.get(key) === flight) this.flights.delete(key)
     }
   }
@@ -246,8 +277,8 @@ export class TtsAudioCache {
       const members = associations.modules.size
       const incomplete = associations.incomplete
       let hasCurrentModule = false
-      for (const [module, generation] of flight.modules) {
-        if (generation !== this.moduleGeneration(module)) continue
+      for (const [module, access] of flight.modules) {
+        if (!access.current) continue
         hasCurrentModule = true
         associate(associations, module)
       }

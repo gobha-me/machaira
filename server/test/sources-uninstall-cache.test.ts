@@ -147,24 +147,22 @@ test('only an admin can clean stale links and a failed uninstall preserves insta
 
 test('retries cache cleanup after a translation was removed before storage recovered', async (t) => {
   const { cache, calls, put, drop, record } = await fixture(t, false, true)
-  const generationBeforeRemoval = cache.moduleGeneration('WEB')
   await put('A', 'WEB')
   await put('A', 'KJV')
   await put('B', 'WEB')
   const shared = await record('A')
   const sole = await record('B')
 
-  const first = await drop('WEB')
-  assert.equal(first.statusCode, 500)
-  assert.deepEqual(await record('A'), shared)
-  assert.deepEqual(await record('B'), sole)
+  await cache.withModuleAdmission('WEB', async current => {
+    const first = await drop('WEB')
+    assert.equal(first.statusCode, 500)
+    assert.deepEqual(await record('A'), shared)
+    assert.deepEqual(await record('B'), sole)
 
-  assert.equal((await drop('WEB')).statusCode, 404)
+    assert.equal((await drop('WEB')).statusCode, 404)
+    assert.equal(current(), false)
+  })
   assert.deepEqual(calls, ['invalidate WEB', 'removed WEB', 'clean up WEB', 'clean up WEB'])
-  await assert.rejects(record('B'), { code: 'ENOENT' })
-  await cache.getOrCreate(key('B'), 'WEB', undefined, async () => ({
-    audio: Buffer.from('stale audio'), contentType: 'audio/mpeg'
-  }), generationBeforeRemoval)
   await assert.rejects(record('B'), { code: 'ENOENT' })
   const retained = await record('A')
   const metadataEnd = 36 + retained.readUInt32BE(32)
