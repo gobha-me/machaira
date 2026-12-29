@@ -146,8 +146,10 @@ export class TtsAudioCache {
     const knownModule = isTtsCacheModule(module)
     let flight = this.flights.get(key)
     const previousAccess = knownModule ? flight?.modules.get(module) : undefined
-    // A new request for a cleared translation must start past the clear boundary.
-    if (!flight?.access.current || previousAccess?.current === false) {
+    const lastTranslationCleared = flight && flight.modules.size > 0
+      && Array.from(flight.modules.values()).every(access => !access.current)
+    // Keep existing subscribers playable without admitting new requests to cleared synthesis.
+    if (!flight?.access.current || previousAccess?.current === false || lastTranslationCleared) {
       const controller = new AbortController()
       // The microtask runs after the flight is registered and the first
       // subscriber has recorded its translation.
