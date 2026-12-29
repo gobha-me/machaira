@@ -142,18 +142,14 @@ export class TtsAudioCache {
     return directoryModuleGenerations.get(this.directory)?.get(module) ?? 0
   }
 
-  removeModule(module: string, invalidateFlights = true): Promise<void> {
+  removeModule(module: string): Promise<void> {
     return this.withDirectory(async () => {
-      // A retry on an already absent module can remove old disk links without
-      // creating generations for arbitrary absent names.
-      if (invalidateFlights) {
-        let generations = directoryModuleGenerations.get(this.directory)
-        if (!generations) {
-          generations = new Map()
-          directoryModuleGenerations.set(this.directory, generations)
-        }
-        generations.set(module, this.moduleGeneration(module) + 1)
+      let generations = directoryModuleGenerations.get(this.directory)
+      if (!generations) {
+        generations = new Map()
+        directoryModuleGenerations.set(this.directory, generations)
       }
+      generations.set(module, this.moduleGeneration(module) + 1)
 
       const names = await readdir(this.directory).catch((error: unknown) => {
         if (isMissing(error)) return []

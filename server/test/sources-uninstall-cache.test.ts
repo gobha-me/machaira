@@ -25,7 +25,7 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   export const SWORD_DATA_DIR = ''
 `)}`
 let uninstallModule: Mock<(
-  module: string, invalidate?: () => void, cleanup?: (removed: boolean) => Promise<void>
+  module: string, invalidate?: () => void, cleanup?: () => Promise<void>
 ) => Promise<boolean>>
 let registerSources: typeof import('../src/routes/sources.js').registerSources
 
@@ -52,14 +52,14 @@ async function fixture(t: TestContext, fail = false, cleanupFailsFirst = false) 
   const removed = new Set<string>()
   uninstallModule.mock.mockImplementation(async (module, invalidate, cleanup) => {
     if (module === 'MissingFixture' || removed.has(module)) {
-      await cleanup?.(false)
+      await cleanup?.()
       return false
     }
     invalidate?.()
     if (fail) throw new Error('Fixture uninstall failure')
     removed.add(module)
     calls.push(`removed ${module}`)
-    await cleanup?.(true)
+    await cleanup?.()
     return true
   })
 
@@ -76,13 +76,13 @@ async function fixture(t: TestContext, fail = false, cleanupFailsFirst = false) 
     catalogForConsent: (modules) => modules,
     invalidateModuleSource: (module) => { calls.push(`invalidate ${module}`) }
   }, {
-    removeModule: (module, invalidateFlights) => {
+    removeModule: (module) => {
       calls.push(`clean up ${module}`)
       if (cleanupFailsFirst) {
         cleanupFailsFirst = false
         return Promise.reject(new Error('Fixture cleanup failure'))
       }
-      return cache.removeModule(module, invalidateFlights)
+      return cache.removeModule(module)
     }
   })
   const put = (letter: string, module?: string) => cache.getOrCreate(key(letter), module, undefined, async () => ({
@@ -146,7 +146,8 @@ test('only an admin can clean stale links and a failed uninstall preserves insta
 
 
 test('retries cache cleanup after a translation was removed before storage recovered', async (t) => {
-  const { calls, put, drop, record } = await fixture(t, false, true)
+  const { cache, calls, put, drop, record } = await fixture(t, false, true)
+  const generationBeforeRemoval = cache.moduleGeneration('WEB')
   await put('A', 'WEB')
   await put('A', 'KJV')
   await put('B', 'WEB')
@@ -160,6 +161,10 @@ test('retries cache cleanup after a translation was removed before storage recov
 
   assert.equal((await drop('WEB')).statusCode, 404)
   assert.deepEqual(calls, ['invalidate WEB', 'removed WEB', 'clean up WEB', 'clean up WEB'])
+  await assert.rejects(record('B'), { code: 'ENOENT' })
+  await cache.getOrCreate(key('B'), 'WEB', undefined, async () => ({
+    audio: Buffer.from('stale audio'), contentType: 'audio/mpeg'
+  }), generationBeforeRemoval)
   await assert.rejects(record('B'), { code: 'ENOENT' })
   const retained = await record('A')
   const metadataEnd = 36 + retained.readUInt32BE(32)

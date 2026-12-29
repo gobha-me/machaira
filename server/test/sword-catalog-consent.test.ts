@@ -107,8 +107,7 @@ test('holds native installation until cached audio cleanup observes the absent m
   t.mock.method(NodeSwordInterface.prototype, 'refreshLocalModules', () => {})
   const started = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
-  const removal = uninstallModule('Edition', undefined, async removed => {
-    assert.equal(removed, true)
+  const removal = uninstallModule('Edition', undefined, async () => {
     assert.equal(installed, false)
     started.resolve()
     await finish.promise
@@ -124,4 +123,18 @@ test('holds native installation until cached audio cleanup observes the absent m
   assert.equal(await removal, true)
   await replacement
   assert.equal(installed, true)
+})
+
+test('runs audio cleanup after native removal even if catalog refresh fails', async t => {
+  const module = { name: 'Edition', type: 'Biblical Texts' }
+  let installed = true
+  t.mock.method(NodeSwordInterface.prototype, 'getAllLocalModules', (type: string) => (
+    installed && type === 'BIBLE' ? [module] : []
+  ))
+  t.mock.method(NodeSwordInterface.prototype, 'uninstallModule', async () => { installed = false })
+  t.mock.method(NodeSwordInterface.prototype, 'refreshLocalModules', () => { throw new Error('Fixture refresh failure') })
+  const cleanup = t.mock.fn(async () => { assert.equal(installed, false) })
+
+  await assert.rejects(uninstallModule('Edition', undefined, cleanup), /Fixture refresh failure/)
+  assert.equal(cleanup.mock.callCount(), 1)
 })

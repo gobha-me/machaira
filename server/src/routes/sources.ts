@@ -103,9 +103,9 @@ export async function registerSources(
       return reply.code(400).send({ error: 'Invalid module' })
     }
     let cleanupFailed = false
-    const cleanup = audioCache && (async (removed: boolean) => {
+    const cleanup = audioCache && (async () => {
       try {
-        await audioCache.removeModule(moduleName, removed)
+        await audioCache.removeModule(moduleName)
       } catch (error) {
         cleanupFailed = true
         req.log.error({ err: error }, 'Speech cache cleanup failed')
