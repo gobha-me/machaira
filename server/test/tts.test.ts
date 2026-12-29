@@ -9,6 +9,7 @@ import Database from 'better-sqlite3'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { provisionMemberSession } from './fixtures/member-session.ts'
+import { TtsAudioCache } from '../src/tts-cache.ts'
 
 function cookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const header = response.headers['set-cookie']
@@ -144,6 +145,60 @@ describe('TTS configuration API', () => {
 })
 
 describe('TTS speech proxy', () => {
+  it('uses an opt-in disk cache across app restarts while keeping speech session-only', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'machaira-tts-app-cache-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const calls: Record<string, unknown>[] = []
+    const upstream = await listen(async (request, response) => {
+      calls.push(await requestBody(request))
+      response.writeHead(200, { 'content-type': 'audio/mpeg' }).end('fake-mp3')
+    })
+    t.after(upstream.close)
+
+    const secretKey = randomBytes(32)
+    const open = () => buildApp({
+      databasePath: join(dir, 'machaira.sqlite'), secretKey, logger: false, registerFeatureRoutes: false,
+      ttsAudioCache: new TtsAudioCache(join(dir, 'audio-cache'), 1024),
+      deploymentProviders: { tts: {
+        source: 'external', engine: 'kokoro', baseUrl: upstream.baseUrl,
+        model: 'kokoro', voice: 'af_heart'
+      } }
+    })
+    const payload = { provider: 'local', text: 'Synthetic verse', module: 'WEB' }
+    const url = '/api/tts/speech'
+    const first = await open()
+    let reader: string
+    try {
+      assert.equal((await first.inject({ method: 'POST', url, payload })).statusCode, 401)
+      assert.equal(calls.length, 0)
+      const owner = cookie(await first.inject({
+        method: 'POST', url: '/api/auth/bootstrap',
+        payload: { username: 'Owner', password: 'correct horse battery staple' }
+      }))
+      reader = await provisionMemberSession(first, owner)
+      const response = await first.inject({ method: 'POST', url, headers: { cookie: reader }, payload })
+      assert.equal(response.statusCode, 200)
+      assert.equal(response.body, 'fake-mp3')
+      assert.equal(response.headers['cache-control'], 'no-store')
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0]?.module, undefined)
+    } finally {
+      await first.close()
+    }
+    const second = await open()
+    try {
+      const response = await second.inject({
+        method: 'POST', url, headers: { cookie: reader }, payload: { ...payload, module: 'KJV' }
+      })
+      assert.equal(response.statusCode, 200)
+      assert.equal(response.body, 'fake-mp3')
+      assert.equal(response.headers['cache-control'], 'no-store')
+      assert.equal(calls.length, 1, 'the restarted app should serve the cached audio')
+    } finally {
+      await second.close()
+    }
+  })
+
   it('uses the deployment default and keeps approved voice, priority and word tap preferences per account', async () => {
     const voices: unknown[] = []
     const upstream = await listen(async (request, response) => {

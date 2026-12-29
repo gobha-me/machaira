@@ -30,6 +30,7 @@ import { registerSemantic } from './routes/semantic.js'
 import { ConnectionsService } from './connections.js'
 import { registerConnections } from './routes/connections.js'
 import { TtsService } from './tts.js'
+import type { TtsAudioCache } from './tts-cache.js'
 import { registerTts } from './routes/tts.js'
 import { SttService } from './stt.js'
 import { registerStt } from './routes/stt.js'
@@ -52,6 +53,7 @@ export interface AppOptions {
   registerFeatureRoutes?: boolean
   clientPath?: string
   deploymentProviders?: DeploymentProviderConfigMap
+  ttsAudioCache?: TtsAudioCache
 }
 
 const PUBLIC_API_PATHS = new Set([
@@ -113,7 +115,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ? new CrossReferenceService(options.databasePath === ':memory:' ? ':memory:' : join(dirname(options.databasePath), 'cross-references.sqlite'))
     : undefined
   const connections = new ConnectionsService(semanticIndex, undefined, crossReferences)
-  const tts = new TtsService(db, secrets, defaults.tts)
+  const tts = new TtsService(db, secrets, defaults.tts, options.ttsAudioCache)
   const stt = new SttService(db, secrets, defaults.stt)
   const providerDiscovery = new ProviderDiscoveryService(db, secrets)
   const deploymentProviders = new DeploymentProviderService(defaults)

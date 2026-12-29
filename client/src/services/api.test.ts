@@ -71,6 +71,22 @@ describe('API request content type', () => {
 })
 
 describe('TTS downloads', () => {
+  it('forwards translation identity to the app and omits it for previews', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('audio'))
+    vi.stubGlobal('fetch', fetchMock)
+    const signal = new AbortController().signal
+
+    await api.ttsSpeech('local', 'Verse text', signal, 'WEB')
+    await api.ttsSpeech('local', 'Voice preview', signal)
+
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/tts/speech', expect.objectContaining({
+      signal, body: JSON.stringify({ provider: 'local', text: 'Verse text', module: 'WEB' })
+    }))
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/tts/speech', expect.objectContaining({
+      signal, body: JSON.stringify({ provider: 'local', text: 'Voice preview' })
+    }))
+  })
+
   it.each([502, 503])('rejects an ingress HTTP %s HTML response instead of treating it as audio', async (status) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('<html>upstream unavailable</html>', {
       status, headers: { 'content-type': 'text/html' }

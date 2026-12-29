@@ -266,7 +266,7 @@ const {
   verses: () => {
     const passage = reader.loadedPassage
     listenedChapter = passage ? { book: passage.book, chapter: passage.chapter } : null
-    return passage?.verses ?? []
+    return passage?.verses.map(verse => ({ ...verse, module: passage.module })) ?? []
   },
   startVerse: () => reader.selectedVerse,
   browserVoice: () => settings.browserVoiceURI ?? null,

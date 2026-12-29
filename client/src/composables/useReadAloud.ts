@@ -6,6 +6,7 @@ import { speechWordAt, splitSpeechText } from '../utils/speechChunks'
 export interface SpokenVerse {
   n: number
   text: string
+  module?: string
 }
 
 interface SpeechBoundaryEventLike {
@@ -65,7 +66,7 @@ export interface ReadAloudEnvironment {
     setSource: (blob: Blob) => () => void
     dispose: () => void
   }) | null
-  fetchAudio: (provider: 'local' | 'cloud', text: string, signal: AbortSignal) => Promise<Blob>
+  fetchAudio: (provider: 'local' | 'cloud', text: string, signal: AbortSignal, module?: string) => Promise<Blob>
 }
 
 export interface ReadAloudOptions {
@@ -186,11 +187,12 @@ class RemoteAudioBuffer {
     try {
       // Race the whole download, not just headers. Abort alone cannot settle a
       // stalled adapter; the race also frees its concurrency slot on cancellation.
-      const blob = await Promise.race([interrupted, this.fetchAudio(
-        entry.tier,
-        this.verses[entry.index]!.text,
-        entry.controller.signal
-      )])
+      const { text, module } = this.verses[entry.index]!
+      const signal = entry.controller.signal
+      const downloading = module === undefined
+        ? this.fetchAudio(entry.tier, text, signal)
+        : this.fetchAudio(entry.tier, text, signal, module)
+      const blob = await Promise.race([interrupted, downloading])
       if (this.entries.get(entry.key) !== entry) return
       entry.ready = true
       this.onReady(entry.index)
@@ -355,7 +357,7 @@ function browserEnvironment(): ReadAloudEnvironment {
         }
       }
     } : null,
-    fetchAudio: (provider, text, signal) => api.ttsSpeech(provider, text, signal)
+    fetchAudio: (provider, text, signal, module) => api.ttsSpeech(provider, text, signal, module)
   }
 }
 

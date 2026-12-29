@@ -884,8 +884,8 @@ export const api = {
     )).config
   },
 
-  async ttsSpeech(provider: 'local' | 'cloud', text: string, signal?: AbortSignal): Promise<Blob> {
-    const response = await request('/api/tts/speech', { ...json('POST', { provider, text }), signal })
+  async ttsSpeech(provider: 'local' | 'cloud', text: string, signal?: AbortSignal, module?: string): Promise<Blob> {
+    const response = await request('/api/tts/speech', { ...json('POST', { provider, text, module }), signal })
     if (!response.ok) {
       throw new ApiError(
         response.status,
