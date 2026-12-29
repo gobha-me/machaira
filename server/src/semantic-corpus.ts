@@ -105,7 +105,7 @@ export class SharedSemanticCorpus {
     })
   }
 
-  disableRemovedModule(module: string): void {
+  invalidateModuleSource(module: string): void {
     // Retain historical acknowledgement and invalidate any drawer opened
     // before this removal, even if a later local install has the same metadata.
     this.db.prepare(`

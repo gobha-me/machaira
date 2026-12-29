@@ -373,21 +373,24 @@ interface InstallProgress {
 export function installModule(
   repository: string,
   moduleName: string,
-  onProgress: (pct: number) => void
+  onProgress: (pct: number) => void,
+  onReplace?: () => void
 ): Promise<void> {
   return withSword(async () => {
     const nsi = sword()
     if (!nsi.getRepoNames().includes(repository) || !nsi.isModuleAvailableInRepo(moduleName, repository)) {
       throw new Error(`Module ${moduleName} is not available from ${repository}`)
     }
+    const replacing = onReplace && installedModulesSync().has(moduleName)
     await nsi.installModule(repository, moduleName, (progress: InstallProgress) => {
       onProgress(Math.max(0, Math.min(100, Math.round(progress?.totalPercent ?? 0))))
     })
     nsi.refreshLocalModules()
+    if (replacing) onReplace()
   })
 }
 
-export function uninstallModule(moduleName: string): Promise<boolean> {
+export function uninstallModule(moduleName: string, onRemove?: () => void): Promise<boolean> {
   return withSword(async () => {
     // Check presence under the same native lock as removal, so concurrent
     // uninstall requests cannot both observe the module as installed.
@@ -395,6 +398,7 @@ export function uninstallModule(moduleName: string): Promise<boolean> {
     const nsi = sword()
     await nsi.uninstallModule(moduleName)
     nsi.refreshLocalModules()
+    onRemove?.()
     return true
   })
 }

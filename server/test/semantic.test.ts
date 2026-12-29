@@ -2099,7 +2099,7 @@ describe('shared promoted semantic search', () => {
         catalog = [...catalog, { ...web, id: 'Local:New', name: 'New' }]
       },
       reimportWithSameMetadata() {
-        new SharedSemanticCorpus(fixture.db).disableRemovedModule('WEB')
+        new SharedSemanticCorpus(fixture.db).invalidateModuleSource('WEB')
       },
       async enableUnindexed() {
         const extra = catalog.find(module => module.name === 'Extra')!
