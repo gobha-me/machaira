@@ -45,6 +45,12 @@ export function createTtsCacheCleanup(databasePath: string): Pick<TtsAudioCache,
   }
 }
 
+export function createTtsCacheMaintenance(databasePath: string): TtsAudioCache | undefined {
+  if (databasePath === ':memory:') return
+  // Saved audio remains available to maintenance when playback caching is off.
+  return new TtsAudioCache(cachePath(databasePath), MAX_TTS_AUDIO_BYTES, { initialize: false })
+}
+
 export async function createTtsAudioCache(
   databasePath: string,
   log: Pick<FastifyBaseLogger, 'warn'>,

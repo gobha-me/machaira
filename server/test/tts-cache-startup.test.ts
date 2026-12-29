@@ -99,6 +99,20 @@ test('app startup creates and reuses the disk cache, applies a new cap, and hono
     assert.equal(response.body, 'fixture audio 2')
     assert.equal(lookup.mock.callCount(), 2)
     assert.deepEqual(await readdir(cachePath), entries)
+
+    const url = '/api/tts/cache'
+    const headers = { cookie }
+    const usage = await off.inject({ method: 'GET', url, headers })
+    const bytes = (await lstat(join(cachePath, entries[0]))).size
+    const voices = [{ voice: 'af_heart', bytes }]
+    assert.equal(usage.statusCode, 200)
+    assert.deepEqual(usage.json(), {
+      enabled: false, totalBytes: bytes, voices, translations: [{ module: 'Fixture', bytes, voices }]
+    })
+    const clear = await off.inject({ method: 'DELETE', url, headers })
+    assert.equal(clear.statusCode, 200)
+    assert.deepEqual(clear.json(), { enabled: false, totalBytes: 0, voices: [], translations: [] })
+    assert.deepEqual(await readdir(cachePath), [])
   } finally {
     await off.close()
   }

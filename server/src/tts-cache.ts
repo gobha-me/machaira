@@ -13,7 +13,7 @@ const AUDIO_CONTENT_TYPE = /^audio\/[a-z0-9!#$&^_.+-]+$/
 const directoryOperations = new Map<string, Promise<void>>()
 // Only active lookups and flights are tracked. Instances sharing a directory
 // see the same removals without retaining old translation names.
-const directoryModuleAccess = new Map<string, Map<string, Set<ModuleAccess>>>()
+const directoryAccess = new Map<string, Map<string | undefined, Set<CacheAccess>>>()
 let lastAccessMs = 0
 
 interface CacheFile {
@@ -27,6 +27,17 @@ export interface TtsAudio {
   contentType: string
 }
 
+interface VoiceUsage {
+  voice: string | null
+  bytes: number
+}
+
+export interface TtsCacheUsage {
+  totalBytes: number
+  voices: VoiceUsage[]
+  translations: { module: string; bytes: number; voices: VoiceUsage[] }[]
+}
+
 interface Associations {
   modules: Set<string>
   incomplete: boolean
@@ -34,16 +45,18 @@ interface Associations {
 
 interface StoredAudio extends TtsAudio {
   associations: Associations
+  voice?: string
 }
 
-interface ModuleAccess {
+interface CacheAccess {
   current: boolean
   release(): void
 }
 
 interface Flight {
   controller: AbortController
-  modules: Map<string, ModuleAccess>
+  access: CacheAccess
+  modules: Map<string, CacheAccess>
   associationsIncomplete: boolean
   subscribers: number
   persisting: boolean
@@ -53,6 +66,20 @@ interface Flight {
 export function isTtsCacheModule(module: unknown): module is string {
   return typeof module === 'string' && module.length > 0 && module.length <= 128
     && module.trim() === module && !Array.from(module).some((char) => (char.codePointAt(0) ?? 0) < 32)
+}
+
+function isVoiceLabel(voice: unknown): voice is string {
+  return typeof voice === 'string' && voice.length > 0 && voice.length <= 200 && voice.trim() === voice
+    && !Array.from(voice).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
+}
+
+function addVoiceBytes(voices: Map<string | null, number>, voice: string | null, size: number): void {
+  voices.set(voice, (voices.get(voice) ?? 0) + size)
+}
+
+function voiceBreakdown(voices: Map<string | null, number>): VoiceUsage[] {
+  return [...voices].sort(([a], [b]) => a === null ? 1 : b === null ? -1 : a.localeCompare(b))
+    .map(([voice, bytes]) => ({ voice, bytes }))
 }
 
 function associate(associations: Associations, module: string | undefined): void {
@@ -97,33 +124,34 @@ export class TtsAudioCache {
   constructor(
     directory: string,
     private readonly maxAudioBytes: number,
-    { maxTotalBytes }: { maxTotalBytes?: number } = {}
+    { maxTotalBytes, initialize = true }: { maxTotalBytes?: number; initialize?: boolean } = {}
   ) {
     if (maxTotalBytes !== undefined && (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0)) {
       throw new RangeError('maxTotalBytes must be a non-negative safe integer')
     }
     this.directory = resolve(directory)
     this.maxTotalBytes = maxTotalBytes
-    this.ready = this.withDirectory(() => this.initialize()).catch(() => undefined)
+    this.ready = initialize ? this.withDirectory(() => this.initialize()).catch(() => undefined) : Promise.resolve()
   }
 
   getOrCreate(
     key: string,
     module: string | undefined,
     signal: AbortSignal | undefined,
-    generate: (signal?: AbortSignal) => Promise<TtsAudio>
+    generate: (signal?: AbortSignal) => Promise<TtsAudio>,
+    voice?: string
   ): Promise<TtsAudio> {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (!CACHE_KEY.test(key)) return generate(signal)
     let flight = this.flights.get(key)
-    if (!flight) {
+    if (!flight?.access.current) {
       const controller = new AbortController()
       // The microtask runs after the flight is registered and the first
       // subscriber has recorded its translation.
       const started: Flight = {
-        controller, modules: new Map(), associationsIncomplete: false,
+        controller, access: this.trackAccess(), modules: new Map(), associationsIncomplete: false,
         subscribers: 0, persisting: false,
-        result: Promise.resolve().then(() => this.loadOrGenerate(key, started, generate))
+        result: Promise.resolve().then(() => this.loadOrGenerate(key, started, generate, voice))
       }
       this.flights.set(key, started)
       flight = started
@@ -140,7 +168,7 @@ export class TtsAudioCache {
       const previous = flight.modules.get(module)
       if (!previous?.current) {
         previous?.release()
-        flight.modules.set(module, this.trackModule(module))
+        flight.modules.set(module, this.trackAccess(module))
       }
     } else {
       flight.associationsIncomplete = true
@@ -149,7 +177,7 @@ export class TtsAudioCache {
   }
 
   async withModuleAdmission<T>(module: string, run: (current: () => boolean) => Promise<T>): Promise<T> {
-    const access = this.trackModule(module)
+    const access = this.trackAccess(module)
     try {
       return await run(() => access.current)
     } finally {
@@ -157,48 +185,106 @@ export class TtsAudioCache {
     }
   }
 
-  private trackModule(module: string): ModuleAccess {
-    const modules = directoryModuleAccess.get(this.directory) ?? new Map<string, Set<ModuleAccess>>()
-    const requests = modules.get(module) ?? new Set<ModuleAccess>()
-    const access: ModuleAccess = {
+  private trackAccess(module?: string): CacheAccess {
+    // The undefined key tracks the lifetime of flights, including those without a module.
+    const modules = directoryAccess.get(this.directory) ?? new Map<string | undefined, Set<CacheAccess>>()
+    const requests = modules.get(module) ?? new Set<CacheAccess>()
+    const access: CacheAccess = {
       current: true,
       release: () => {
         if (!requests.delete(access) || requests.size) return
         modules.delete(module)
-        if (!modules.size) directoryModuleAccess.delete(this.directory)
+        if (!modules.size) directoryAccess.delete(this.directory)
       }
     }
     requests.add(access)
     modules.set(module, requests)
-    directoryModuleAccess.set(this.directory, modules)
+    directoryAccess.set(this.directory, modules)
     return access
   }
 
   removeModule(module: string): Promise<void> {
-    return this.withDirectory(async () => {
-      const requests = directoryModuleAccess.get(this.directory)?.get(module)
-      if (requests) {
-        for (const access of requests) access.current = false
-      }
+    return this.withDirectory(() => this.removeModuleEntries(module))
+  }
 
-      const names = await readdir(this.directory).catch((error: unknown) => {
-        if (isMissing(error)) return []
-        throw error
-      })
-      for (const key of names) {
-        if (!CACHE_KEY.test(key)) continue
-        const path = join(this.directory, key)
-        const info = await fileInfo(path)
-        if (!info?.isFile()) continue
-        const entry = await this.read(key)
-        if (!entry?.associations.modules.delete(module)) continue
-        if (!entry.associations.modules.size) {
-          await removeFile(path)
-        } else if (!(await this.write(key, entry, info))) {
-          throw new Error('Could not update cached audio associations')
-        }
-      }
+  getUsage(): Promise<TtsCacheUsage> {
+    return this.withDirectory(() => this.measureUsage())
+  }
+
+  clear(module?: string): Promise<{ cleared: boolean; usage: TtsCacheUsage | null }> {
+    return this.withDirectory(async () => {
+      const removal = module === undefined ? this.removeAllEntries() : this.removeModuleEntries(module)
+      const cleared = await removal.then(() => true, () => false)
+      // A failed clear can have removed some entries. Read back the state before any queued writes.
+      return { cleared, usage: await this.measureUsage().catch(() => null) }
     })
+  }
+
+  private async listNames(): Promise<string[]> {
+    const info = await fileInfo(this.directory)
+    if (!info) return []
+    if (!info.isDirectory()) throw new Error('Cache path must be a directory')
+    return readdir(this.directory).catch((error: unknown) => {
+      if (isMissing(error)) return []
+      throw error
+    })
+  }
+
+  private async measureUsage(): Promise<TtsCacheUsage> {
+    let totalBytes = 0
+    const voices = new Map<string | null, number>()
+    const translations = new Map<string, { bytes: number; voices: Map<string | null, number> }>()
+    for (const { key, size } of await this.scanFiles(await this.listNames())) {
+      const entry = await this.read(key)
+      const voice = entry?.voice ?? null
+      totalBytes += size
+      addVoiceBytes(voices, voice, size)
+      for (const module of entry?.associations.modules ?? []) {
+        const usage = translations.get(module) ?? { bytes: 0, voices: new Map<string | null, number>() }
+        usage.bytes += size
+        addVoiceBytes(usage.voices, voice, size)
+        translations.set(module, usage)
+      }
+    }
+    return {
+      totalBytes, voices: voiceBreakdown(voices),
+      translations: [...translations].sort(([a], [b]) => a.localeCompare(b))
+        .map(([module, { bytes, voices }]) => ({ module, bytes, voices: voiceBreakdown(voices) }))
+    }
+  }
+
+  private async removeModuleEntries(module: string): Promise<void> {
+    for (const access of directoryAccess.get(this.directory)?.get(module) ?? []) access.current = false
+    for (const key of await this.listNames()) {
+      if (!CACHE_KEY.test(key)) continue
+      const path = join(this.directory, key)
+      const info = await fileInfo(path)
+      if (!info?.isFile()) continue
+      const entry = await this.read(key)
+      if (!entry?.associations.modules.delete(module)) continue
+      if (!entry.associations.modules.size) {
+        await removeFile(path)
+      } else if (!(await this.write(key, entry, info))) {
+        throw new Error('Could not update cached audio associations')
+      }
+    }
+  }
+
+  private async removeAllEntries(): Promise<void> {
+    for (const requests of directoryAccess.get(this.directory)?.values() ?? []) {
+      for (const access of requests) access.current = false
+    }
+    let failed = false
+    for (const name of await this.listNames()) {
+      if (!CACHE_KEY.test(name) && !STAGING_FILE.test(name)) continue
+      const path = join(this.directory, name)
+      try {
+        if ((await fileInfo(path))?.isFile()) await removeFile(path)
+      } catch {
+        failed = true
+      }
+    }
+    if (failed) throw new Error('Could not remove all cached audio')
   }
 
   private subscribe(key: string, flight: Flight, signal?: AbortSignal): Promise<TtsAudio> {
@@ -232,7 +318,8 @@ export class TtsAudioCache {
   private async loadOrGenerate(
     key: string,
     flight: Flight,
-    generate: (signal?: AbortSignal) => Promise<TtsAudio>
+    generate: (signal?: AbortSignal) => Promise<TtsAudio>,
+    voice?: string
   ): Promise<TtsAudio> {
     const signal = flight.controller.signal
     try {
@@ -240,6 +327,7 @@ export class TtsAudioCache {
       await this.ready
       signal.throwIfAborted()
       const hit = await this.withDirectory(async () => {
+        if (!flight.access.current) return
         const entry = await this.read(key, signal).catch(() => undefined)
         signal.throwIfAborted()
         if (!entry) return
@@ -259,13 +347,15 @@ export class TtsAudioCache {
       signal.throwIfAborted()
       flight.persisting = true
       await this.withDirectory(async () => {
+        if (!flight.access.current) return
         // Another cache instance may have published this key during synthesis.
         const current = await this.read(key)
         const associations = current?.associations ?? { modules: new Set<string>(), incomplete: false }
-        await this.persistFlight(key, flight, { ...audio, associations }, true)
+        await this.persistFlight(key, flight, { ...audio, associations, voice }, true)
       }).catch(() => undefined)
       return audio
     } finally {
+      flight.access.release()
       for (const access of flight.modules.values()) access.release()
       if (this.flights.get(key) === flight) this.flights.delete(key)
     }
@@ -307,7 +397,7 @@ export class TtsAudioCache {
   }
 
   private async initialize(): Promise<void> {
-    const names = await readdir(this.directory)
+    const names = await this.listNames()
     for (const name of names) {
       if (!STAGING_FILE.test(name)) continue
       const path = join(this.directory, name)
@@ -369,7 +459,7 @@ export class TtsAudioCache {
           return undefined
         }
         const meta = JSON.parse(raw.toString('utf8', HEADER_BYTES, start)) as {
-          contentType?: unknown; modules?: unknown; associationsIncomplete?: unknown
+          contentType?: unknown; modules?: unknown; associationsIncomplete?: unknown; voice?: unknown
         } | null
         if (!meta || typeof meta.contentType !== 'string' || !AUDIO_CONTENT_TYPE.test(meta.contentType)
           || !Array.isArray(meta.modules) || meta.modules.length > MAX_MODULES || !meta.modules.every(isTtsCacheModule)
@@ -381,7 +471,8 @@ export class TtsAudioCache {
         }
         return {
           contentType: meta.contentType, audio: raw.subarray(start),
-          associations: { modules: new Set(meta.modules), incomplete: meta.associationsIncomplete }
+          associations: { modules: new Set(meta.modules), incomplete: meta.associationsIncomplete },
+          voice: isVoiceLabel(meta.voice) ? meta.voice : undefined
         }
       } finally {
         await file.close()
@@ -398,7 +489,8 @@ export class TtsAudioCache {
     }
     const metadata = Buffer.from(JSON.stringify({
       contentType: entry.contentType, modules: [...entry.associations.modules].sort(),
-      associationsIncomplete: entry.associations.incomplete
+      associationsIncomplete: entry.associations.incomplete,
+      voice: isVoiceLabel(entry.voice) ? entry.voice : undefined
     }))
     if (metadata.length > MAX_METADATA_BYTES) return false
     const limit = times ? undefined : this.maxTotalBytes

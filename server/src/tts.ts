@@ -513,7 +513,7 @@ export class TtsService {
         selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
       ])
       try {
-        return await audioCache.cache.getOrCreate(key, module, signal, generate)
+        return await audioCache.cache.getOrCreate(key, module, signal, generate, voice)
       } catch (error) {
         if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
         throw error
