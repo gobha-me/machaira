@@ -50,6 +50,7 @@ interface StoredAudio extends TtsAudio {
 
 interface CacheAccess {
   current: boolean
+  flight?: CacheAccess
   release(): void
 }
 
@@ -145,11 +146,7 @@ export class TtsAudioCache {
     if (!CACHE_KEY.test(key)) return generate(signal)
     const knownModule = isTtsCacheModule(module)
     let flight = this.flights.get(key)
-    const previousAccess = knownModule ? flight?.modules.get(module) : undefined
-    const lastTranslationCleared = flight && flight.modules.size > 0
-      && Array.from(flight.modules.values()).every(access => !access.current)
-    // Keep existing subscribers playable without admitting new requests to cleared synthesis.
-    if (!flight?.access.current || previousAccess?.current === false || lastTranslationCleared) {
+    if (!flight?.access.current) {
       const controller = new AbortController()
       // The microtask runs after the flight is registered and the first
       // subscriber has recorded its translation.
@@ -172,7 +169,7 @@ export class TtsAudioCache {
       const previous = flight.modules.get(module)
       if (!previous?.current) {
         previous?.release()
-        flight.modules.set(module, this.trackAccess(module))
+        flight.modules.set(module, this.trackAccess(module, flight.access))
       }
     } else {
       flight.associationsIncomplete = true
@@ -189,12 +186,13 @@ export class TtsAudioCache {
     }
   }
 
-  private trackAccess(module?: string): CacheAccess {
+  private trackAccess(module?: string, flight?: CacheAccess): CacheAccess {
     // The undefined key tracks the lifetime of flights, including those without a module.
     const modules = directoryAccess.get(this.directory) ?? new Map<string | undefined, Set<CacheAccess>>()
     const requests = modules.get(module) ?? new Set<CacheAccess>()
     const access: CacheAccess = {
       current: true,
+      flight,
       release: () => {
         if (!requests.delete(access) || requests.size) return
         modules.delete(module)
@@ -217,7 +215,7 @@ export class TtsAudioCache {
 
   clear(module?: string): Promise<{ cleared: boolean; usage: TtsCacheUsage | null }> {
     return this.withDirectory(async () => {
-      const removal = module === undefined ? this.removeAllEntries() : this.removeModuleEntries(module)
+      const removal = module === undefined ? this.removeAllEntries() : this.removeModuleEntries(module, true)
       const cleared = await removal.then(() => true, () => false)
       // A failed clear can have removed some entries. Read back the state before any queued writes.
       return { cleared, usage: await this.measureUsage().catch(() => null) }
@@ -257,8 +255,12 @@ export class TtsAudioCache {
     }
   }
 
-  private async removeModuleEntries(module: string): Promise<void> {
-    for (const access of directoryAccess.get(this.directory)?.get(module) ?? []) access.current = false
+  private async removeModuleEntries(module: string, clearActiveFlights = false): Promise<void> {
+    for (const access of directoryAccess.get(this.directory)?.get(module) ?? []) {
+      access.current = false
+      // A cleared flight can finish playback, but cannot supply or save audio for new requests.
+      if (clearActiveFlights && access.flight) access.flight.current = false
+    }
     for (const key of await this.listNames()) {
       if (!CACHE_KEY.test(key)) continue
       const path = join(this.directory, key)

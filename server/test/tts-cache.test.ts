@@ -358,7 +358,7 @@ test('reuses legacy audio and reports its bytes without assigning the current vo
   })
 })
 
-test('clearing a translation drops its in-flight links and keeps shared synthesis playable', { timeout: 10_000 }, async (t) => {
+test('clearing a translation keeps existing shared playback and discards its in-flight writes', { timeout: 10_000 }, async (t) => {
   const directory = await cacheDirectory(t)
   const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
   let markStarted!: () => void
@@ -385,10 +385,7 @@ test('clearing a translation drops its in-flight links and keeps shared synthesi
     assert.deepEqual(audio, cachedAudio('in-flight audio'))
   }
   assert.equal(calls, 2)
-  assert.deepEqual(await readdir(directory), [key('B')])
-  assert.deepEqual((await readCacheEntry(directory)).metadata, {
-    contentType: 'audio/mpeg', modules: ['KJV'], associationsIncomplete: false
-  })
+  assert.deepEqual(await readdir(directory), [])
 })
 
 test('a new request after clearing its only translation does not join pre-clear synthesis', { timeout: 10_000 }, async (t) => {
@@ -418,6 +415,42 @@ test('a new request after clearing its only translation does not join pre-clear 
       assert.deepEqual(await original, cachedAudio('pre-clear audio'))
       assert.equal(generate.mock.callCount(), 1)
       assert.deepEqual(await cache.getOrCreate(key('A'), nextModule, undefined, generate), cachedAudio('post-clear audio'))
+      assert.equal(generate.mock.callCount(), 1)
+    })
+  }
+})
+
+test('cleared shared flights cannot publish over a fresh listen', { timeout: 10_000 }, async (t) => {
+  for (const oldFinishesFirst of [true, false]) {
+    await t.test(oldFinishesFirst ? 'old flight settles first' : 'new flight settles first', async (t) => {
+      const directory = await cacheDirectory(t)
+      const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+      let markStarted!: () => void
+      let resume!: () => void
+      const started = new Promise<void>(resolve => { markStarted = resolve })
+      const paused = new Promise<void>(resolve => { resume = resolve })
+      const old = async () => {
+        markStarted()
+        await paused
+        return cachedAudio('shared old audio')
+      }
+      const removed = cache.getOrCreate(key('A'), 'WEB', undefined, old)
+      await started
+      const retained = cache.getOrCreate(key('A'), 'KJV', undefined, old)
+      assert.equal((await cache.clear('WEB')).cleared, true)
+
+      const generate = t.mock.fn(async () => cachedAudio('new audio'))
+      try {
+        if (oldFinishesFirst) {
+          resume()
+          await removed
+        }
+        assert.deepEqual(await cache.getOrCreate(key('A'), 'WEB', t.signal, generate), cachedAudio('new audio'))
+      } finally {
+        resume()
+      }
+      assert.deepEqual(await Promise.all([removed, retained]), [cachedAudio('shared old audio'), cachedAudio('shared old audio')])
+      assert.deepEqual(await cache.getOrCreate(key('A'), 'WEB', undefined, generate), cachedAudio('new audio'))
       assert.equal(generate.mock.callCount(), 1)
     })
   }
