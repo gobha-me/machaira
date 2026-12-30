@@ -5,7 +5,7 @@ defineProps<{ module: ModuleInfo; installing: boolean; progress: number; canRemo
 const emit = defineEmits<{
   (event: 'install', module: ModuleInfo): void
   (event: 'refresh'): void
-  (event: 'uninstall', name: string): void
+  (event: 'uninstall', name: string, trigger: MouseEvent): void
   (event: 'visibility', module: ModuleInfo, visible: boolean): void
   (event: 'details', module: ModuleInfo): void
   (event: 'read', name: string): void
@@ -92,7 +92,7 @@ function kindLabel(module: ModuleInfo): string {
           class="secondary"
           :aria-disabled="!!removing"
           :aria-busy="!!removing"
-          @click="!removing && emit('uninstall', module.name)"
+          @click="!removing && emit('uninstall', module.name, $event)"
         >
           Remove
         </button>

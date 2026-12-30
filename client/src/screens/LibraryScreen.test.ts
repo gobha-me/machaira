@@ -8,7 +8,7 @@ import { nextTick } from 'vue'
 import LibraryScreen from './LibraryScreen.vue'
 import { useAuth } from '../stores/auth'
 import { useLibrary } from '../stores/library'
-import { ApiError, api, type UserRole } from '../services/api'
+import { ApiError, api, type TtsCacheUsage, type UserRole } from '../services/api'
 import { pathologicalModule } from '../test/fixtures/moduleInfo'
 import { deferred } from '../test/fixtures/deferred'
 
@@ -20,9 +20,17 @@ function setLibraryRole(role: UserRole | 'signed-out'): void {
   }
 }
 
+const cacheUsage: TtsCacheUsage = {
+  enabled: false, totalBytes: 1_234_567,
+  voices: [{ voice: 'Fixture voice', bytes: 1_234_567 }],
+  translations: [{ module: pathologicalModule.name, bytes: 1_234_567, voices: [{ voice: 'Fixture voice', bytes: 1_234_567 }] }]
+}
+const uninstallTitle = `Uninstall ${pathologicalModule.name}?`
+
 let wrapper: VueWrapper
 beforeEach(() => {
   vi.restoreAllMocks()
+  vi.spyOn(api, 'ttsCacheUsage').mockResolvedValue({ enabled: false, totalBytes: 0, voices: [], translations: [] })
   const pinia = createPinia()
   setActivePinia(pinia)
   setLibraryRole('admin')
@@ -53,10 +61,11 @@ describe('library removal permissions', () => {
     const drawerRemove = dialog.queryByRole('button', { name: 'Remove' })
     expect(Boolean(drawerRemove)).toBe(role === 'admin')
     expect(dialog.queryByRole('button', { name: /^Install from / })).toBeNull()
+    expect(api.ttsCacheUsage).not.toHaveBeenCalled()
   })
 
-  it('hides and re-shows a member translation without uninstalling it', async () => {
-    setLibraryRole('member')
+  it.each(['member', 'admin'] as const)('hides and re-shows a %s translation without reading the cache', async (role) => {
+    setLibraryRole(role)
     const library = useLibrary()
     let visible = true
     const module = { ...pathologicalModule, installed: true, kind: 'scripture' as const, visible }
@@ -73,7 +82,7 @@ describe('library removal permissions', () => {
     await nextTick()
     const row = within(wrapper.get('article').element)
     expect(library.installedBibles.map(item => item.name)).toEqual([module.name])
-    await userEvent.click(row.getByRole('button', { name: 'Remove' }))
+    await userEvent.click(row.getByRole('button', { name: role === 'admin' ? 'Hide from my library' : 'Remove' }))
     await flushPromises()
     expect(setVisibility).toHaveBeenCalledExactlyOnceWith(module.name, false)
     expect(uninstall).not.toHaveBeenCalled()
@@ -87,6 +96,7 @@ describe('library removal permissions', () => {
     expect(setVisibility).toHaveBeenLastCalledWith(module.name, true)
     expect(library.installedBibles.map(item => item.name)).toEqual([module.name])
     expect(uninstall).not.toHaveBeenCalled()
+    expect(api.ttsCacheUsage).not.toHaveBeenCalled()
   })
 
   it('shows counts and pin controls only to admins', async () => {
@@ -132,6 +142,7 @@ describe('library removal permissions', () => {
   })
 
   it('keeps the details drawer open and announces the administrator requirement after a 403', async () => {
+    vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(cacheUsage)
     const uninstall = vi.spyOn(api, 'uninstall')
       .mockRejectedValueOnce(new ApiError(403, { error: 'Administrator access required' }))
     const page = within(document.body)
@@ -139,6 +150,9 @@ describe('library removal permissions', () => {
     const dialog = page.getByRole('dialog', { name: pathologicalModule.description })
 
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    const confirmation = page.getByRole('dialog', { name: uninstallTitle })
+    await userEvent.click(within(confirmation).getByRole('button', { name: 'Uninstall' }))
     await flushPromises()
 
     expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
@@ -166,7 +180,8 @@ describe('library removal permissions', () => {
     expect(page.getByRole('alert').textContent?.trim()).toBe(message)
   })
 
-  it('closes the details drawer and offers Install after a successful uninstall', async () => {
+  it.each(['row', 'details'])('confirms cached audio removal from the %s and offers Install after success', async (entry) => {
+    vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(cacheUsage)
     const uninstall = vi.spyOn(api, 'uninstall').mockResolvedValueOnce(undefined)
     vi.spyOn(api, 'catalog').mockResolvedValueOnce({
       modules: [pathologicalModule],
@@ -174,15 +189,110 @@ describe('library removal permissions', () => {
     })
     vi.spyOn(api, 'corpusPreferences').mockResolvedValueOnce({})
     const page = within(document.body)
-    await userEvent.click(page.getByRole('button', { name: 'Details' }))
-    const dialog = page.getByRole('dialog', { name: pathologicalModule.description })
+    if (entry === 'details') await userEvent.click(page.getByRole('button', { name: 'Details' }))
+    const source = entry === 'details' ? within(page.getByRole('dialog', { name: pathologicalModule.description })) : page
 
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await userEvent.click(source.getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    expect(api.ttsCacheUsage).toHaveBeenCalledTimes(1)
+    expect(uninstall).not.toHaveBeenCalled()
+    const confirmation = page.getByRole('dialog', {
+      name: uninstallTitle,
+      description: 'Its cached audio (1.23 MB) will also be removed. Audio shared with another translation will stay cached.'
+    })
+    await userEvent.click(within(confirmation).getByRole('button', { name: 'Uninstall' }))
     await flushPromises()
 
     expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
     expect(page.queryByRole('dialog')).toBeNull()
     expect(page.getByRole<HTMLButtonElement>('button', { name: 'Install' }).disabled).toBe(false)
+  })
+})
+
+describe('Library cached audio confirmation', () => {
+  it.each(['row', 'details'])('cancels removal from the %s and restores the Remove button focus', async (entry) => {
+    vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(cacheUsage)
+    const uninstall = vi.spyOn(api, 'uninstall')
+    const page = within(document.body)
+    const user = userEvent.setup()
+    if (entry === 'details') await user.click(page.getByRole('button', { name: 'Details' }))
+    const source = entry === 'details' ? within(page.getByRole('dialog', { name: pathologicalModule.description })) : page
+    const opener = source.getByRole('button', { name: 'Remove' })
+    await user.click(opener)
+    await flushPromises()
+    const confirmation = page.getByRole('dialog', { name: uninstallTitle })
+    const cancel = within(confirmation).getByRole('button', { name: 'Cancel' })
+    expect(document.activeElement).toBe(cancel)
+
+    if (entry === 'row') await user.click(cancel)
+    else await user.keyboard('{Escape}')
+
+    expect(page.queryByRole('dialog', { name: uninstallTitle })).toBeNull()
+    expect(source.getByRole('button', { name: 'Remove' })).toBe(opener)
+    expect(document.activeElement).toBe(opener)
+    expect(uninstall).not.toHaveBeenCalled()
+  })
+
+  it('qualifies the reported size when some or all of the audio could be shared', async () => {
+    const usage = { ...cacheUsage, translations: [...cacheUsage.translations, { ...cacheUsage.translations[0], module: 'WEB' }] }
+    vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(usage)
+    const uninstall = vi.spyOn(api, 'uninstall')
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    expect(page.getByRole('dialog', {
+      name: uninstallTitle,
+      description: 'The cache reports 1.23 MB for this translation, including any shared audio. Any audio used only by this translation will be removed. Audio shared with another translation will stay cached.'
+    })).toBeDefined()
+    expect(uninstall).not.toHaveBeenCalled()
+  })
+
+  it.each(['failed', 'missing'])('asks before removing when the usage readback is %s', async (readback) => {
+    const read = vi.mocked(api.ttsCacheUsage)
+    if (readback === 'failed') read.mockRejectedValueOnce(new Error('Offline'))
+    else read.mockResolvedValueOnce(null as unknown as TtsCacheUsage)
+    const uninstall = vi.spyOn(api, 'uninstall').mockRejectedValueOnce(new ApiError(500, {}))
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    const confirmation = page.getByRole('dialog', {
+      name: uninstallTitle,
+      description: 'Could not read the cached audio size for this translation. Any audio used only by this translation will be removed. Audio shared with another translation will stay cached.'
+    })
+    expect(uninstall).not.toHaveBeenCalled()
+
+    await userEvent.click(within(confirmation).getByRole('button', { name: 'Uninstall' }))
+    await flushPromises()
+    expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
+    expect(page.getByRole('alert').textContent?.trim()).toBe('Could not remove this translation. Please try again.')
+  })
+
+  it('uses the existing removal path when usage reports audio only for another translation', async () => {
+    vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce({
+      ...cacheUsage, translations: [{ ...cacheUsage.translations[0], module: 'WEB' }]
+    })
+    const uninstall = vi.spyOn(api, 'uninstall').mockRejectedValueOnce(new ApiError(404, {}))
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Remove' }))
+    await flushPromises()
+    expect(page.queryByRole('dialog')).toBeNull()
+    expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
+  })
+
+  it('drops an outstanding read when administrator access changes', async () => {
+    const pending = deferred<TtsCacheUsage>()
+    const read = vi.mocked(api.ttsCacheUsage).mockReturnValueOnce(pending.promise)
+    const uninstall = vi.spyOn(api, 'uninstall')
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Remove' }))
+    expect(read).toHaveBeenCalledTimes(1)
+
+    setLibraryRole('member')
+    expect(read.mock.calls[0][0]?.aborted).toBe(true)
+    pending.resolve(cacheUsage)
+    await flushPromises()
+    expect(page.queryByRole('dialog')).toBeNull()
+    expect(uninstall).not.toHaveBeenCalled()
   })
 })
 
@@ -447,6 +557,8 @@ describe('library removal while a request is pending', () => {
     // Same render tick: neither click can rely on the pending prop having rendered.
     row.click()
     row.click()
+    expect(api.ttsCacheUsage).toHaveBeenCalledTimes(1)
+    await flushPromises()
     expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
     await nextTick()
     expectPending(row, true)
@@ -486,6 +598,8 @@ describe('library removal while a request is pending', () => {
 
     drawer.click()
     drawer.click()
+    expect(api.ttsCacheUsage).toHaveBeenCalledTimes(1)
+    await flushPromises()
     expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name)
     await nextTick()
     expectPending(drawer, true)
@@ -506,7 +620,7 @@ describe('library removal while a request is pending', () => {
     expect(catalog).not.toHaveBeenCalled()
 
     drawer.click()
-    await nextTick()
+    await flushPromises()
     expect(uninstall.mock.calls).toEqual([[pathologicalModule.name], [pathologicalModule.name]])
     expectPending(row, true)
     expectPending(drawer, true)

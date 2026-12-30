@@ -56,6 +56,7 @@ import {
   providerReadiness,
   providerTitle
 } from '../utils/deploymentProviders'
+import { storageSize } from '../utils/storageSize'
 
 const ui = useUi()
 const semanticSection = ref<HTMLElement | null>(null)
@@ -154,12 +155,6 @@ const storageError = ref('')
 const storageStatus = ref('')
 let storageRequest: AbortController | undefined
 const hasStoredAudio = computed(() => (storageUsage.value?.totalBytes ?? 0) > 0 || !!storageUsage.value?.voices.length)
-const storageNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
-
-function storageSize(bytes: number): string {
-  const mb = bytes / 1_000_000
-  return mb > 0 && mb < 0.01 ? '<0.01 MB' : `${storageNumber.format(mb)} MB`
-}
 
 function canClearStorage({ module }: StorageClearTarget): boolean {
   return auth.isAdmin && activeTab.value === 'administration' && !storageActivity.value

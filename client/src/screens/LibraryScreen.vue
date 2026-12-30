@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useLibrary, type LibraryCategory } from '../stores/library'
 import { useAuth } from '../stores/auth'
 import { useUi } from '../stores/ui'
-import { ApiError, type ModuleInfo } from '../services/api'
+import { api, ApiError, type ModuleInfo } from '../services/api'
 import ModalDialog from '../components/ui/ModalDialog.vue'
 import SourceRow from '../components/ui/SourceRow.vue'
+import { storageSize } from '../utils/storageSize'
 
 const library = useLibrary()
 const auth = useAuth()
@@ -21,6 +22,8 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const healthOpen = ref(false)
 const importMessage = ref('')
 const removeError = ref('')
+const checkingUninstall = shallowRef<{ name: string; controller: AbortController }>()
+const uninstallConfirmation = ref<{ name: string; cacheImpact: string }>()
 const indexingError = ref('')
 const savingIndexPreference = ref(new Set<string>())
 
@@ -44,6 +47,13 @@ function readBook(name: string): void {
 }
 
 onMounted(() => { void library.load() })
+onBeforeUnmount(() => checkingUninstall.value?.controller.abort())
+
+watch(() => auth.isAdmin ? auth.user?.id : undefined, () => {
+  checkingUninstall.value?.controller.abort()
+  checkingUninstall.value = undefined
+  uninstallConfirmation.value = undefined
+}, { flush: 'sync' })
 
 function showDetails(module: ModuleInfo): void {
   removeError.value = ''
@@ -51,8 +61,49 @@ function showDetails(module: ModuleInfo): void {
   selectedId.value = module.id
 }
 
-async function uninstall(name: string): Promise<void> {
+function removalPending(name: string): boolean {
+  return checkingUninstall.value?.name === name || library.removing.has(name)
+}
+
+async function requestUninstall(name: string, trigger: MouseEvent): Promise<void> {
+  if (!auth.isAdmin || checkingUninstall.value || uninstallConfirmation.value || library.removing.has(name)) return
+  // Safari can leave focus on the previous element after a button click.
+  if (trigger.currentTarget instanceof HTMLButtonElement) trigger.currentTarget.focus()
+  const controller = new AbortController()
+  checkingUninstall.value = { name, controller }
+  const usage = await api.ttsCacheUsage(controller.signal).catch(() => undefined)
+  if (controller.signal.aborted) return
+  checkingUninstall.value = undefined
   if (library.removing.has(name)) return
+
+  const translations = Array.isArray(usage?.translations) ? usage.translations : undefined
+  const translation = translations?.find(row => row.module === name)
+  if (translations && !translation) {
+    // A complete usage response lists every recorded translation association.
+    await uninstall(name)
+    return
+  }
+
+  let cacheImpact = 'Could not read the cached audio size for this translation. Any audio used only by this translation will be removed.'
+  if (translation && Number.isFinite(translation.bytes) && translation.bytes > 0) {
+    const size = storageSize(translation.bytes)
+    // A shared entry is counted under every associated translation.
+    cacheImpact = translations?.length === 1
+      ? `Its cached audio (${size}) will also be removed.`
+      : `The cache reports ${size} for this translation, including any shared audio. Any audio used only by this translation will be removed.`
+  }
+  uninstallConfirmation.value = { name, cacheImpact }
+}
+
+function confirmUninstall(): void {
+  const confirmation = uninstallConfirmation.value
+  if (!confirmation) return
+  uninstallConfirmation.value = undefined
+  void uninstall(confirmation.name)
+}
+
+async function uninstall(name: string): Promise<void> {
+  if (!auth.isAdmin || library.removing.has(name)) return
   const fromDetails = selected.value?.name === name
   if (fromDetails) removeError.value = ''
   try {
@@ -314,10 +365,10 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
             :can-remove="auth.isAdmin"
             :can-change-visibility="auth.state === 'authenticated'"
             :changing-visibility="library.changingVisibility.has(module.name)"
-            :removing="library.removing.has(module.name)"
+            :removing="removalPending(module.name)"
             @install="library.install"
             @refresh="library.refreshInstalled"
-            @uninstall="uninstall"
+            @uninstall="requestUninstall"
             @visibility="changeVisibility"
             @details="showDetails"
             @read="readBook"
@@ -476,9 +527,9 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
             <button
               v-if="auth.isAdmin"
               class="secondary"
-              :aria-disabled="library.removing.has(selected.name)"
-              :aria-busy="library.removing.has(selected.name)"
-              @click="uninstall(selected.name)"
+              :aria-disabled="removalPending(selected.name)"
+              :aria-busy="removalPending(selected.name)"
+              @click="requestUninstall(selected.name, $event)"
             >
               Remove
             </button>
@@ -506,10 +557,59 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
         </p>
       </aside>
     </ModalDialog>
+    <ModalDialog
+      v-if="uninstallConfirmation"
+      labelledby="library-uninstall-title"
+      describedby="library-uninstall-description"
+      @close="uninstallConfirmation = undefined"
+    >
+      <div class="uninstall-dialog">
+        <h2 id="library-uninstall-title">
+          Uninstall {{ uninstallConfirmation.name }}?
+        </h2>
+        <p id="library-uninstall-description">
+          {{ uninstallConfirmation.cacheImpact }} Audio shared with another translation will stay cached.
+        </p>
+        <div class="uninstall-dialog-actions">
+          <button
+            class="secondary"
+            type="button"
+            @click="uninstallConfirmation = undefined"
+          >
+            Cancel
+          </button>
+          <button
+            class="primary"
+            type="button"
+            :disabled="removalPending(uninstallConfirmation.name)"
+            @click="confirmUninstall"
+          >
+            Uninstall
+          </button>
+        </div>
+      </div>
+    </ModalDialog>
   </div>
 </template>
 
 <style scoped>
+.uninstall-dialog {
+  box-sizing: border-box;
+  width: min(100%, 440px);
+  min-width: 0;
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.uninstall-dialog h2 { margin: 0; font-size: 1.25rem; }
+.uninstall-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.uninstall-dialog-actions button { min-width: 44px; min-height: 44px; }
+.uninstall-dialog-actions button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .drawer-actions .secondary { min-width: 44px; min-height: 44px; }
 .drawer-actions .secondary[aria-disabled="true"] { opacity: .55; cursor: default; }
 .scroll{flex:1;overflow-y:auto}.wrap{max-width:1080px;margin:0 auto;padding:56px 32px 100px}.header{display:flex;gap:32px;justify-content:space-between;align-items:flex-end}.eyebrow{margin:0 0 8px;color:var(--accent);font-size:1rem;font-weight:700}h1{margin:0;font-size:38px;font-weight:500}.intro{max-width:650px;margin:8px 0 0;color:var(--muted);font-size:1rem;line-height:1.55}.header-actions{display:flex;gap:8px;flex-shrink:0}button,select,input{font:inherit}.primary,.secondary{border-radius:8px;padding:10px 14px;font-size:12px;font-weight:650;cursor:pointer}.primary{border:1px solid var(--accent);background:var(--accent);color:var(--on-accent)}.secondary{border:1px solid var(--line);background:var(--card);color:var(--ink)}button:disabled{opacity:.55;cursor:default}.health{display:flex;width:100%;align-items:center;gap:9px;margin:26px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--muted);cursor:pointer;font-size:11px}.health.warning{color:var(--gold)}.dot{width:7px;height:7px;border-radius:50%;background:#4f9b70}.warning .dot{background:var(--gold)}.chevron{margin-left:auto}.health-detail{padding:8px 12px;border:1px solid var(--line);border-top:0;border-radius:0 0 9px 9px}.health-detail div{display:flex;justify-content:space-between;padding:4px;font-size:11px;color:var(--muted)}.canon-callout{display:grid;grid-template-columns:1fr auto;gap:28px;align-items:center;margin:28px 0;padding:25px;border-radius:16px;background:linear-gradient(120deg,color-mix(in oklab,var(--accent) 12%,var(--card)),var(--card));border:1px solid color-mix(in oklab,var(--accent) 20%,var(--line))}.canon-callout h2{margin:0;font-size:25px}.canon-callout p:not(.eyebrow){max-width:700px;margin:7px 0 0;color:var(--muted);font-size:1rem;line-height:1.55}.canon-callout button{border:0;border-radius:8px;padding:10px 14px;background:var(--ink);color:var(--paper);font-size:11px;font-weight:700;cursor:pointer}.controls{display:grid;grid-template-columns:1fr 210px;gap:10px}.search{position:relative}.search span{position:absolute;left:13px;top:10px;color:var(--muted)}.search input,select{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--ink);padding:10px 12px;font-size:12px}.search input{padding-left:34px}.categories{display:flex;gap:7px;overflow-x:auto;padding:13px 0 25px}.categories button{white-space:nowrap;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--muted);padding:7px 11px;font-size:11px;cursor:pointer}.categories button.active{border-color:var(--accent);background:var(--accent);color:var(--on-accent)}.result-head{display:flex;justify-content:space-between;margin-bottom:10px;color:var(--muted);font-size:11px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.coverage-note{margin:18px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--muted);font-size:1rem;line-height:1.55}.empty{padding:50px 0;text-align:center;color:var(--muted);font-size:13px}.error,.success{padding:10px 12px;border-radius:8px;font-size:12px}.error{color:var(--accent);background:color-mix(in oklab,var(--accent) 8%,transparent)}.success{color:#4f9b70}.drawer{width:min(440px,90vw);height:100%;box-sizing:border-box;overflow:auto;padding:36px 30px;background:var(--paper);color:var(--ink);box-shadow:-12px 0 40px #0003}.close{float:right;border:0;background:none;color:var(--muted);font-size:27px;cursor:pointer}.drawer h2{font-size:28px;margin:0 0 5px}.muted{color:var(--muted);font-size:1rem}.drawer>p:not(.eyebrow,.muted){font-size:1rem;line-height:1.6}dl{margin:25px 0}dl div{display:grid;grid-template-columns:120px 1fr;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:12px}dt{color:var(--muted)}dd{margin:0;font-size:1rem;line-height:1.5;overflow-wrap:anywhere}.coverage{display:flex;flex-wrap:wrap;gap:6px}.coverage span{padding:5px 8px;border-radius:6px;background:var(--soft);font-size:10px}.ai-toggle{display:flex;gap:10px;margin:24px 0;padding:13px;border:1px solid var(--line);border-radius:10px;font-size:12px}.ai-toggle small{display:block;margin-top:4px;color:var(--muted);font-size:1rem;line-height:1.5}.drawer-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:25px}.drawer-actions .primary{flex:1}@media(max-width:850px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.header{align-items:flex-start;flex-direction:column}.canon-callout{grid-template-columns:1fr}}@media(max-width:560px){.wrap{padding:34px 16px 80px}.grid{grid-template-columns:1fr}.controls{grid-template-columns:1fr}.header-actions{width:100%}.header-actions button{flex:1}.health-detail div{gap:20px}.canon-callout{padding:19px}}
