@@ -1306,7 +1306,7 @@ describe('Administration storage', () => {
     await user.click(clearShared)
     const sharedDialog = getByRole(document.body, 'dialog', {
       name: 'Clear audio for KJV?',
-      description: 'Frees 0 MB. Audio shared with other translations stays in the cache.'
+      description: 'Frees 0 MB. Audio will be generated again the next time anyone plays it.'
     })
     expect(getByRole(sharedDialog, 'button', { name: 'Clear 0 MB' })).toBeDefined()
     await user.click(getByRole(sharedDialog, 'button', { name: 'Cancel' }))
@@ -1371,7 +1371,7 @@ describe('Administration storage', () => {
 
   it.each([
     { bytes: 500_000, size: '0.5 MB', impact: 'Audio will be generated again the next time anyone plays it.' },
-    { bytes: 0, size: '0 MB', impact: 'Audio shared with other translations stays in the cache.' }
+    { bytes: 0, size: '0 MB', impact: 'Audio will be generated again the next time anyone plays it.' }
   ])('asks again when a translation clear would free $size', async ({ bytes, size, impact }) => {
     const voices = bytes ? [voice, { ...historical, bytes }] : [voice]
     const updated = {

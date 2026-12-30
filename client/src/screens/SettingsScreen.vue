@@ -3121,9 +3121,7 @@ async function cancelSemanticIndex(): Promise<void> {
             <template v-else>
               Frees {{ storageConfirmation.size }} across {{ storageConfirmation.translationCount }} translations for everyone on this server.
             </template>
-            {{ storageConfirmation.bytes === 0 && storageConfirmation.module
-              ? 'Audio shared with other translations stays in the cache.'
-              : 'Audio will be generated again the next time anyone plays it.' }}
+            Audio will be generated again the next time anyone plays it.
           </p>
           <div class="storage-dialog-actions">
             <button

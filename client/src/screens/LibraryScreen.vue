@@ -109,7 +109,7 @@ async function requestUninstall(name: string, trigger: MouseEvent): Promise<void
 
 function openUninstallConfirmation(name: string, bytes: number | 'unknown', opener: HTMLButtonElement): void {
   const cacheImpact = bytes === 'unknown' ? 'Its cached audio will also be removed.'
-    : bytes === 0 ? 'No cache space will be freed.'
+    : bytes === 0 ? ''
       : `Its cached audio (${storageSize(bytes)}) will also be removed.`
   uninstallConfirmation.value = { name, bytes, cacheImpact, opener }
 }
@@ -597,8 +597,10 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
           Uninstall {{ uninstallConfirmation.name }} for everyone?
         </h2>
         <p id="library-uninstall-description">
-          Every account loses access until it's installed again.<br>
-          {{ uninstallConfirmation.cacheImpact }}
+          Every account loses access until it's installed again.
+          <template v-if="uninstallConfirmation.cacheImpact">
+            <br>{{ uninstallConfirmation.cacheImpact }}
+          </template>
         </p>
         <div class="uninstall-dialog-actions">
           <button

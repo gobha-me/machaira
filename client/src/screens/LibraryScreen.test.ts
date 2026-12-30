@@ -406,7 +406,7 @@ describe('Library cached audio confirmation', () => {
 
   it.each([
     { bytes: 500_000, impact: 'Its cached audio (0.5 MB) will also be removed.' },
-    { bytes: 0, impact: 'No cache space will be freed.' },
+    { bytes: 0, impact: '' },
     { bytes: null, impact: 'Its cached audio will also be removed.' }
   ])('asks again with the updated uninstall impact when reclaimable bytes are $bytes', async ({ bytes, impact }) => {
     vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(cacheUsage)
@@ -428,7 +428,7 @@ describe('Library cached audio confirmation', () => {
     expect(uninstall).toHaveBeenCalledExactlyOnceWith(pathologicalModule.name, 1_234_567)
     expect(useLibrary().isInstalled(pathologicalModule.name)).toBe(true)
 
-    const updated = page.getByRole('dialog', { name: uninstallTitle, description: `${uninstallDescription} ${impact}` })
+    const updated = page.getByRole('dialog', { name: uninstallTitle, description: impact ? `${uninstallDescription} ${impact}` : uninstallDescription })
     const confirm = within(updated)
     expect(document.activeElement).toBe(confirm.getByRole('button', { name: 'Cancel' }))
     await user.click(confirm.getByRole('button', { name: 'Uninstall' }))
