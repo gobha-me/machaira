@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { api, type ModuleInfo, type RepositoryDiagnostic, type TranslationAccess } from '../services/api'
+import { api, ApiError, type ModuleInfo, type RepositoryDiagnostic, type TranslationAccess } from '../services/api'
 
 const latestCatalogLoads = new WeakMap<object, { generation: number; promise: Promise<boolean>; error: string | null }>()
 
@@ -198,9 +198,19 @@ export const useLibrary = defineStore('library', {
       const generation = this.generation
       this.removing.add(name)
       try {
-        await api.uninstall(name)
+        const cacheCleanupFailed = await api.uninstall(name).then(() => false, (error: unknown) => {
+          if (error instanceof ApiError && error.status === 500
+            && error.body?.error === 'Module is not installed. Speech cache cleanup failed.') return true
+          throw error
+        })
         if (generation !== this.generation) return
-        await this.load(true, false)
+        const refreshed = await this.load(true, false)
+        if (cacheCleanupFailed && generation === this.generation) {
+          // The DELETE response confirms absence even if the catalog reload fails.
+          if (!refreshed) this.modules = this.modules.filter(module => module.name !== name || !module.installed)
+          const message = `${name} is no longer installed. Speech cache cleanup failed.`
+          this.error = refreshed ? message : `${message} Refresh sources to update the catalog.`
+        }
       } finally {
         this.removing.delete(name)
       }

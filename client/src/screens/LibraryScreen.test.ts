@@ -198,7 +198,7 @@ describe('library removal permissions', () => {
     expect(uninstall).not.toHaveBeenCalled()
     const confirmation = page.getByRole('dialog', {
       name: uninstallTitle,
-      description: 'Its cached audio (1.23 MB) will also be removed. Audio shared with another translation will stay cached.'
+      description: 'Its cached audio (1.23 MB) will also be removed.'
     })
     await userEvent.click(within(confirmation).getByRole('button', { name: 'Uninstall' }))
     await flushPromises()
@@ -211,14 +211,19 @@ describe('library removal permissions', () => {
 
 describe('Library cached audio confirmation', () => {
   it.each(['row', 'details'])('cancels removal from the %s and restores the Remove button focus', async (entry) => {
-    vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(cacheUsage)
-    const uninstall = vi.spyOn(api, 'uninstall')
+    const pending = deferred<TtsCacheUsage>()
+    vi.mocked(api.ttsCacheUsage).mockReturnValueOnce(pending.promise)
+    const uninstall = vi.spyOn(api, 'uninstall').mockRejectedValue(new Error('Unexpected uninstall'))
     const page = within(document.body)
     const user = userEvent.setup()
     if (entry === 'details') await user.click(page.getByRole('button', { name: 'Details' }))
     const source = entry === 'details' ? within(page.getByRole('dialog', { name: pathologicalModule.description })) : page
     const opener = source.getByRole('button', { name: 'Remove' })
     await user.click(opener)
+    const other = source.getByRole('button', { name: entry === 'row' ? 'Details' : 'Close details' })
+    await user.tab()
+    expect(document.activeElement).toBe(other)
+    pending.resolve(cacheUsage)
     await flushPromises()
     const confirmation = page.getByRole('dialog', { name: uninstallTitle })
     const cancel = within(confirmation).getByRole('button', { name: 'Cancel' })
@@ -233,6 +238,27 @@ describe('Library cached audio confirmation', () => {
     expect(uninstall).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])('ignores a late usage result after closing Details (cached audio: %s)', async (hasCachedAudio) => {
+    const pending = deferred<TtsCacheUsage>()
+    const read = vi.mocked(api.ttsCacheUsage).mockReturnValueOnce(pending.promise)
+    const uninstall = vi.spyOn(api, 'uninstall').mockRejectedValue(new Error('Unexpected uninstall'))
+    const page = within(document.body)
+    const user = userEvent.setup()
+    const details = page.getByRole('button', { name: 'Details' })
+    await user.click(details)
+    await user.click(within(page.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
+    expect(read).toHaveBeenCalledTimes(1)
+
+    await user.keyboard('{Escape}')
+    expect(read.mock.calls[0][0]?.aborted).toBe(true)
+    expect(document.activeElement).toBe(details)
+    expect(page.getByRole('button', { name: 'Remove' }).getAttribute('aria-busy')).toBe('false')
+    pending.resolve({ ...cacheUsage, translations: hasCachedAudio ? cacheUsage.translations : [] })
+    await flushPromises()
+    expect(page.queryByRole('dialog')).toBeNull()
+    expect(uninstall).not.toHaveBeenCalled()
+  })
+
   it('qualifies the reported size when some or all of the audio could be shared', async () => {
     const usage = { ...cacheUsage, translations: [...cacheUsage.translations, { ...cacheUsage.translations[0], module: 'WEB' }] }
     vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(usage)
@@ -242,7 +268,7 @@ describe('Library cached audio confirmation', () => {
     await flushPromises()
     expect(page.getByRole('dialog', {
       name: uninstallTitle,
-      description: 'The cache reports 1.23 MB for this translation, including any shared audio. Any audio used only by this translation will be removed. Audio shared with another translation will stay cached.'
+      description: 'The cache reports 1.23 MB associated with this translation. This may include shared audio. Audio recorded in the cache only for this translation will be removed. Audio also recorded for other translations will stay cached.'
     })).toBeDefined()
     expect(uninstall).not.toHaveBeenCalled()
   })
@@ -257,7 +283,7 @@ describe('Library cached audio confirmation', () => {
     await flushPromises()
     const confirmation = page.getByRole('dialog', {
       name: uninstallTitle,
-      description: 'Could not read the cached audio size for this translation. Any audio used only by this translation will be removed. Audio shared with another translation will stay cached.'
+      description: 'Could not read the cached audio size for this translation. Audio recorded in the cache only for this translation will be removed. Audio also recorded for other translations will stay cached.'
     })
     expect(uninstall).not.toHaveBeenCalled()
 
@@ -293,6 +319,45 @@ describe('Library cached audio confirmation', () => {
     await flushPromises()
     expect(page.queryByRole('dialog')).toBeNull()
     expect(uninstall).not.toHaveBeenCalled()
+  })
+})
+
+describe('library removal with a speech cache cleanup failure', () => {
+  it.each([true, false])('reconciles from the DELETE response when catalog refresh success is %s', async (refreshSucceeds) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      error: 'Module is not installed. Speech cache cleanup failed.'
+    }), { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const pending = deferred<Awaited<ReturnType<typeof api.catalog>>>()
+    const catalog = vi.spyOn(api, 'catalog').mockReturnValue(pending.promise)
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValue({})
+    const page = within(document.body)
+    await userEvent.click(page.getByRole('button', { name: 'Details' }))
+    const dialog = within(page.getByRole('dialog', { name: pathologicalModule.description }))
+    const remove = dialog.getByRole('button', { name: 'Remove' })
+    await userEvent.click(remove)
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/sources/${encodeURIComponent(pathologicalModule.name)}`,
+      { credentials: 'same-origin', method: 'DELETE' })
+    expect(catalog).toHaveBeenCalledExactlyOnceWith(false)
+    expect(remove.getAttribute('aria-busy')).toBe('true')
+    if (refreshSucceeds) {
+      pending.resolve({
+        modules: [pathologicalModule], diagnostics: { refreshedAt: 0, usedCachedCatalog: false, repositories: [] }
+      })
+    } else {
+      pending.reject(new Error('Catalog unavailable'))
+    }
+    await flushPromises()
+
+    expect(page.queryByRole('dialog')).toBeNull()
+    expect(page.getByRole('alert').textContent?.trim()).toContain(`${pathologicalModule.name} is no longer installed. Speech cache cleanup failed.`)
+    expect(page.queryByRole('button', { name: 'Remove' })).toBeNull()
+    expect(useLibrary().installedCount).toBe(0)
+    expect(useLibrary().removing.size).toBe(0)
+    if (refreshSucceeds) expect(page.getByRole('button', { name: 'Install' })).toBeDefined()
+    else expect(page.getByRole('alert').textContent).toContain('Refresh sources to update the catalog.')
   })
 })
 

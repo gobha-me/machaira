@@ -23,7 +23,7 @@ const healthOpen = ref(false)
 const importMessage = ref('')
 const removeError = ref('')
 const checkingUninstall = shallowRef<{ name: string; controller: AbortController }>()
-const uninstallConfirmation = ref<{ name: string; cacheImpact: string }>()
+const uninstallConfirmation = shallowRef<{ name: string; cacheImpact: string; opener: HTMLButtonElement }>()
 const indexingError = ref('')
 const savingIndexPreference = ref(new Set<string>())
 
@@ -47,13 +47,14 @@ function readBook(name: string): void {
 }
 
 onMounted(() => { void library.load() })
-onBeforeUnmount(() => checkingUninstall.value?.controller.abort())
+onBeforeUnmount(disarmUninstall)
+watch([selectedId, () => auth.isAdmin ? auth.user?.id : undefined], disarmUninstall, { flush: 'sync' })
 
-watch(() => auth.isAdmin ? auth.user?.id : undefined, () => {
+function disarmUninstall(): void {
   checkingUninstall.value?.controller.abort()
   checkingUninstall.value = undefined
   uninstallConfirmation.value = undefined
-}, { flush: 'sync' })
+}
 
 function showDetails(module: ModuleInfo): void {
   removeError.value = ''
@@ -67,14 +68,14 @@ function removalPending(name: string): boolean {
 
 async function requestUninstall(name: string, trigger: MouseEvent): Promise<void> {
   if (!auth.isAdmin || checkingUninstall.value || uninstallConfirmation.value || library.removing.has(name)) return
-  // Safari can leave focus on the previous element after a button click.
-  if (trigger.currentTarget instanceof HTMLButtonElement) trigger.currentTarget.focus()
+  const opener = trigger.currentTarget
+  if (!(opener instanceof HTMLButtonElement)) return
   const controller = new AbortController()
   checkingUninstall.value = { name, controller }
   const usage = await api.ttsCacheUsage(controller.signal).catch(() => undefined)
   if (controller.signal.aborted) return
   checkingUninstall.value = undefined
-  if (library.removing.has(name)) return
+  if (!opener.isConnected || !library.isInstalled(name) || library.removing.has(name)) return
 
   const translations = Array.isArray(usage?.translations) ? usage.translations : undefined
   const translation = translations?.find(row => row.module === name)
@@ -84,15 +85,16 @@ async function requestUninstall(name: string, trigger: MouseEvent): Promise<void
     return
   }
 
-  let cacheImpact = 'Could not read the cached audio size for this translation. Any audio used only by this translation will be removed.'
+  const associationImpact = 'Audio recorded in the cache only for this translation will be removed. Audio also recorded for other translations will stay cached.'
+  let cacheImpact = `Could not read the cached audio size for this translation. ${associationImpact}`
   if (translation && Number.isFinite(translation.bytes) && translation.bytes > 0) {
     const size = storageSize(translation.bytes)
     // A shared entry is counted under every associated translation.
     cacheImpact = translations?.length === 1
       ? `Its cached audio (${size}) will also be removed.`
-      : `The cache reports ${size} for this translation, including any shared audio. Any audio used only by this translation will be removed.`
+      : `The cache reports ${size} associated with this translation. This may include shared audio. ${associationImpact}`
   }
-  uninstallConfirmation.value = { name, cacheImpact }
+  uninstallConfirmation.value = { name, cacheImpact, opener }
 }
 
 function confirmUninstall(): void {
@@ -103,7 +105,7 @@ function confirmUninstall(): void {
 }
 
 async function uninstall(name: string): Promise<void> {
-  if (!auth.isAdmin || library.removing.has(name)) return
+  if (!auth.isAdmin || !library.isInstalled(name) || library.removing.has(name)) return
   const fromDetails = selected.value?.name === name
   if (fromDetails) removeError.value = ''
   try {
@@ -561,6 +563,7 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
       v-if="uninstallConfirmation"
       labelledby="library-uninstall-title"
       describedby="library-uninstall-description"
+      :return-focus="uninstallConfirmation.opener"
       @close="uninstallConfirmation = undefined"
     >
       <div class="uninstall-dialog">
@@ -568,7 +571,7 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
           Uninstall {{ uninstallConfirmation.name }}?
         </h2>
         <p id="library-uninstall-description">
-          {{ uninstallConfirmation.cacheImpact }} Audio shared with another translation will stay cached.
+          {{ uninstallConfirmation.cacheImpact }}
         </p>
         <div class="uninstall-dialog-actions">
           <button

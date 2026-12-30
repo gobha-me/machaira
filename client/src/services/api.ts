@@ -694,9 +694,8 @@ export const api = {
     return requestJson<TranslationAccess>(`/api/sources/${encodeURIComponent(module)}/pin`, json('PUT', { pinned }))
   },
 
-  async uninstall(module: string): Promise<void> {
-    const res = await request(`/api/sources/${encodeURIComponent(module)}`, { method: 'DELETE' })
-    if (!res.ok) throw new ApiError(res.status, {})
+  uninstall(module: string): Promise<void> {
+    return requestVoid(`/api/sources/${encodeURIComponent(module)}`, { method: 'DELETE' })
   },
 
   /** Install a module, streaming progress via SSE. Resolves when done. */
