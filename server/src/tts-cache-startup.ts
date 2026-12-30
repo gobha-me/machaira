@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, statfs } from 'node:fs/promises'
+import { access, lstat, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { FastifyBaseLogger } from 'fastify'
 import { TtsAudioCache } from './tts-cache.js'
@@ -56,9 +56,18 @@ export async function createTtsAudioCache(
   log: Pick<FastifyBaseLogger, 'warn'>,
   { enabled, maxBytes }: TtsCacheConfig = DEFAULT_CONFIG
 ): Promise<TtsAudioCache | undefined> {
-  if (!enabled || databasePath === ':memory:') return
+  if (databasePath === ':memory:') return
 
   const directory = cachePath(databasePath)
+  if (!enabled) {
+    try {
+      await createTtsCacheMaintenance(databasePath)?.removeStaleStagingFiles()
+    } catch (err) {
+      log.warn({ err, directory }, 'Could not clean up TTS disk cache staging files')
+    }
+    return
+  }
+
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     if (!(await lstat(directory)).isDirectory()) throw new Error('Cache path must be a directory')
@@ -68,15 +77,15 @@ export async function createTtsAudioCache(
     return
   }
 
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: maxBytes })
   try {
-    const { bavail, bsize } = await statfs(directory)
-    const availableBytes = bavail * bsize
-    if (maxBytes > availableBytes) {
-      log.warn({ directory, maxBytes, availableBytes }, 'TTS disk cache cap exceeds available volume space')
+    const space = await cache.checkDiskSpace()
+    if (space?.lowSpace) {
+      log.warn({ directory, maxBytes, availableBytes: space.availableBytes }, 'TTS disk cache cap exceeds available volume space')
     }
   } catch (err) {
     log.warn({ err, directory }, 'Could not check available space for the TTS disk cache')
   }
 
-  return new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: maxBytes })
+  return cache
 }

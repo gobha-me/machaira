@@ -1273,6 +1273,16 @@ describe('Administration storage', () => {
     expect(fetchCache.mock.calls[0][1].signal?.aborted).toBe(true)
   })
 
+  it.each([true, false, undefined])('keeps Storage usable with lowSpace=%s', async (lowSpace) => {
+    fetchCache.mockResolvedValueOnce(Response.json({ ...initial, lowSpace }))
+    mountFor('admin')
+    const storage = await openStorage()
+    const warning = 'The speech cache limit exceeds the available disk space.'
+    expect(storage.textContent?.includes(warning)).toBe(lowSpace === true)
+    expect(getByRole(storage, 'alert').textContent).toBe('')
+    expect(getByRole<HTMLButtonElement>(storage, 'button', { name: 'Clear all' }).disabled).toBe(false)
+  })
+
   it('loads physical and translation usage, confirms with keyboard focus, and applies the translation DELETE readback', async () => {
     const cleared = deferred<Response>()
     fetchCache.mockResolvedValueOnce(Response.json(initial)).mockReturnValueOnce(cleared.promise)

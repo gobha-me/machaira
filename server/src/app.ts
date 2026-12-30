@@ -130,9 +130,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     } else {
       migrateSharedEmbeddingProvider(db, secrets)
     }
-    if (options.ttsCache?.enabled !== false) {
-      ttsAudioCache = options.ttsAudioCache ?? await createTtsAudioCache(options.databasePath, app.log, options.ttsCache)
-    }
+    ttsAudioCache = options.ttsCache?.enabled !== false && options.ttsAudioCache
+      ? options.ttsAudioCache
+      : await createTtsAudioCache(options.databasePath, app.log, options.ttsCache)
   } catch (error) {
     db.close()
     throw error

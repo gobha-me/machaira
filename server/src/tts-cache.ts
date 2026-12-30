@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
-import { lstat, mkdir, open, readdir, rename, unlink, type FileHandle } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, rename, statfs, unlink, type FileHandle } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 const DIGEST_BYTES = 32
@@ -229,6 +229,17 @@ export class TtsAudioCache {
     return this.withDirectory(() => this.measureUsage())
   }
 
+  async checkDiskSpace(): Promise<{ lowSpace: boolean; availableBytes: number } | undefined> {
+    if (this.maxTotalBytes === undefined) return
+    const { bavail, bsize } = await statfs(this.directory)
+    const availableBytes = bavail * bsize
+    return { lowSpace: this.maxTotalBytes > availableBytes, availableBytes }
+  }
+
+  removeStaleStagingFiles(): Promise<void> {
+    return this.withDirectory(async () => this.cleanStagingFiles(await this.listNames()))
+  }
+
   clear(module?: string): Promise<{ cleared: boolean; usage: TtsCacheUsage | null }> {
     return this.withDirectory(async () => {
       const removal = module === undefined ? this.removeAllEntries() : this.removeModuleEntries(module, true)
@@ -443,15 +454,19 @@ export class TtsAudioCache {
 
   private async initialize(): Promise<void> {
     const names = await this.listNames()
+    await this.cleanStagingFiles(names)
+    if (this.maxTotalBytes !== undefined) {
+      await this.evict(await this.scanFiles(names), this.maxTotalBytes)
+    }
+  }
+
+  private async cleanStagingFiles(names: string[]): Promise<void> {
     for (const name of names) {
       if (!STAGING_FILE.test(name)) continue
       const path = join(this.directory, name)
       if ((await fileInfo(path).catch(() => undefined))?.isFile()) {
         await removeFile(path).catch(() => undefined)
       }
-    }
-    if (this.maxTotalBytes !== undefined) {
-      await this.evict(await this.scanFiles(names), this.maxTotalBytes)
     }
   }
 

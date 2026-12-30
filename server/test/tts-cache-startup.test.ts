@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import fs, { lstat, mkdtemp, readFile, readdir, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import fs, { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -92,13 +92,23 @@ test('app startup creates and reuses the disk cache, applies a new cap, and hono
     await capped.close()
   }
 
+  const stale = '.01234567-0123-4123-8123-0123456789ab'
+  const stagingDirectory = '.01234567-0123-4123-8123-0123456789ac'
+  const stagingLink = '.01234567-0123-4123-8123-0123456789ad'
+  const unknown = '.01234567-0123-0123-8123-0123456789ab'
+  await writeFile(join(cachePath, stale), 'stale staging file')
+  await mkdir(join(cachePath, stagingDirectory))
+  await writeFile(join(cachePath, unknown), 'unrecognized file')
+  await symlink(unknown, join(cachePath, stagingLink))
+  const retained = [unknown, stagingDirectory, stagingLink]
   const off = await open(parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_ENABLED: 'false' }))
   try {
+    assert.deepEqual((await readdir(cachePath)).sort(), [...entries, ...retained].sort())
     const response = await speech(off, cookie)
     assert.equal(response.statusCode, 200)
     assert.equal(response.body, 'fixture audio 2')
     assert.equal(lookup.mock.callCount(), 2)
-    assert.deepEqual(await readdir(cachePath), entries)
+    assert.deepEqual((await readdir(cachePath)).sort(), [...entries, ...retained].sort())
 
     const url = '/api/tts/cache'
     const headers = { cookie }
@@ -112,13 +122,13 @@ test('app startup creates and reuses the disk cache, applies a new cap, and hono
     const clear = await off.inject({ method: 'DELETE', url, headers })
     assert.equal(clear.statusCode, 200)
     assert.deepEqual(clear.json(), { enabled: false, totalBytes: 0, voices: [], translations: [] })
-    assert.deepEqual(await readdir(cachePath), [])
+    assert.deepEqual((await readdir(cachePath)).sort(), retained.sort())
   } finally {
     await off.close()
   }
 })
 
-test('cache startup skips disabled and in-memory databases and leaves a linked path alone', async (t) => {
+test('cache startup leaves missing disabled caches and linked cache paths alone', async (t) => {
   const { directory, databasePath, cachePath } = await fixture(t)
   const log = { warn: t.mock.fn() }
   const off = parseTtsCacheConfig({ MACHAIRA_TTS_CACHE_ENABLED: 'false' })
@@ -128,8 +138,12 @@ test('cache startup skips disabled and in-memory databases and leaves a linked p
   assert.equal(log.warn.mock.callCount(), 0)
 
   await symlink(directory, cachePath, 'dir')
+  const stage = join(directory, '.01234567-0123-4123-8123-0123456789ab')
+  await writeFile(stage, 'retain file outside the cache')
   assert.equal(await createTtsAudioCache(databasePath, log), undefined)
+  assert.equal(await createTtsAudioCache(databasePath, log, off), undefined)
   assert.ok((await lstat(cachePath)).isSymbolicLink())
+  assert.equal(await readFile(stage, 'utf8'), 'retain file outside the cache')
   assert.equal(log.warn.mock.calls[0].arguments[1], 'TTS disk cache unavailable')
   const app = await buildApp({ databasePath, secretKey: Buffer.alloc(32, 5), logger: false, registerFeatureRoutes: false })
   try {

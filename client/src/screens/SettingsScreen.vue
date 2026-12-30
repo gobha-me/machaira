@@ -2987,6 +2987,12 @@ async function cancelSemanticIndex(): Promise<void> {
                 Playback caching is off.
               </div>
               <div
+                class="row-sub danger"
+                aria-live="polite"
+              >
+                {{ storageUsage?.lowSpace ? 'The speech cache limit exceeds the available disk space.' : '' }}
+              </div>
+              <div
                 v-if="storageUsage && !hasStoredAudio"
                 class="row-sub"
               >

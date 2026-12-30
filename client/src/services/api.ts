@@ -329,6 +329,7 @@ interface TtsCacheVoiceUsage {
 
 export interface TtsCacheUsage {
   enabled: boolean
+  lowSpace?: boolean
   totalBytes: number
   voices: TtsCacheVoiceUsage[]
   translations: { module: string; bytes: number; reclaimableBytes: number; voices: TtsCacheVoiceUsage[] }[]

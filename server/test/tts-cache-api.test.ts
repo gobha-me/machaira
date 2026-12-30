@@ -107,6 +107,47 @@ test('admin cache API measures shared audio and clears one translation across vo
     && event.module === 'WEB' && event.msg === 'Speech cache cleared'))
 })
 
+test('admin cache usage and clear report low space without filesystem details and survive probe failure', async (t) => {
+  const root = await directory(t)
+  const cache = new TtsAudioCache(root, 1024, { maxTotalBytes: 1024 })
+  await cache.getOrCreate(key('A'), 'WEB', undefined, generate, 'alto')
+  const { app, owner, member } = await fixture(t, cache, true)
+  const bytes = (await lstat(join(root, key('A')))).size
+  const voices = [{ voice: 'alto', bytes }]
+  const usage = { enabled: true, totalBytes: bytes, voices, translations: [{ module: 'WEB', bytes, reclaimableBytes: bytes, voices }] }
+  let availableBlocks = 1
+  const statfs = t.mock.method(fs, 'statfs', async () => ({
+    type: 0, bsize: 512, blocks: 1024, bfree: 8, bavail: availableBlocks, files: 0, ffree: 0
+  }))
+  syncBuiltinESMExports()
+  try {
+    const denied = await app.inject({ method: 'GET', url, headers: member })
+    assert.equal(denied.statusCode, 403)
+    assert.equal(statfs.mock.callCount(), 0)
+
+    const get = () => app.inject({ method: 'GET', url, headers: owner })
+    const low = await get()
+    assert.equal(low.statusCode, 200)
+    assert.deepEqual(low.json(), { ...usage, lowSpace: true })
+
+    availableBlocks = 2
+    assert.deepEqual((await get()).json(), { ...usage, lowSpace: false })
+
+    statfs.mock.mockImplementationOnce(async () => { throw new Error('fixture probe failure') })
+    const unchecked = await get()
+    assert.equal(unchecked.statusCode, 200)
+    assert.deepEqual(unchecked.json(), usage)
+
+    availableBlocks = 1
+    const cleared = await app.inject({ method: 'DELETE', url, headers: owner })
+    assert.equal(cleared.statusCode, 200)
+    assert.deepEqual(cleared.json(), { enabled: true, ...emptyUsage, lowSpace: true })
+  } finally {
+    statfs.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
 test('admin clear all can reclaim disabled cache files and leaves unrelated paths alone', async (t) => {
   const root = await directory(t)
   const database = join(root, 'machaira.sqlite')
