@@ -354,7 +354,10 @@ test('reuses legacy audio and reports its bytes without assigning the current vo
   const voices = [{ voice: null, bytes }]
   assert.deepEqual(await restart.getUsage(), {
     totalBytes: bytes, voices,
-    translations: [{ module: 'KJV', bytes, voices }, { module: 'WEB', bytes, voices }]
+    translations: [
+      { module: 'KJV', bytes, reclaimableBytes: 0, voices },
+      { module: 'WEB', bytes, reclaimableBytes: 0, voices }
+    ]
   })
 })
 
@@ -380,7 +383,10 @@ test('usage verifies the tail of large records before attributing their bytes', 
   assert.deepEqual(await cache.getUsage(), {
     totalBytes: valid.size + corrupt.size,
     voices: [...voices, { voice: null, bytes: corrupt.size }],
-    translations: [{ module: 'KJV', bytes: valid.size, voices }, { module: 'WEB', bytes: valid.size, voices }]
+    translations: [
+      { module: 'KJV', bytes: valid.size, reclaimableBytes: 0, voices },
+      { module: 'WEB', bytes: valid.size, reclaimableBytes: 0, voices }
+    ]
   })
   assert.equal((await lstat(join(directory, key('A')))).mtimeMs, valid.mtimeMs)
 })
@@ -470,7 +476,9 @@ test('clear readback sees the serialized removal before a queued disk hit record
 
     const voices = [{ voice: 'alto', bytes: size }]
     assert.deepEqual(await clear, {
-      cleared: true, usage: { totalBytes: size, voices, translations: [{ module: 'KJV', bytes: size, voices }] }
+      cleared: true, usage: {
+        totalBytes: size, voices, translations: [{ module: 'KJV', bytes: size, reclaimableBytes: size, voices }]
+      }
     })
     assert.deepEqual(await hit, buffered)
     const usage = await cache.getUsage()

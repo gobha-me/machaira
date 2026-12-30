@@ -88,11 +88,28 @@ Other ways to run it:
 
 Details for all of these are in [Self-Hosting](https://github.com/gobha-me/machaira/wiki/Self-Hosting).
 
-The server caches generated read-aloud audio in `tts-audio-cache` beside the SQLite database,
-with a default cap of 512 MiB. Set `MACHAIRA_TTS_CACHE_MAX_MIB` to a positive whole number or set
-`MACHAIRA_TTS_CACHE_ENABLED=false` to turn the cache off. For Compose, set these in `.env` or the
-file selected by `MACHAIRA_ENV_FILE`. For Helm, use `ttsCache.maxMiB` and `ttsCache.enabled`.
-The server logs a warning when the cap exceeds available space on the data volume and continues starting.
+### Read-aloud cache storage
+
+The server caches generated read-aloud audio in `tts-audio-cache` beside the SQLite database.
+The default path is `server/data/tts-audio-cache` when running from source and
+`/app/server/data/tts-audio-cache` on the Compose `machaira-data` volume or the Helm persistent volume.
+
+A cold Kokoro run with voice `af_heart` (MP3, 128 kb/s) produced 13,597,768 bytes across 182 verses,
+averaging about 74,713 bytes per verse. At that mean, roughly 31,000 generated verses in one voice
+would take about 2,300 MB before applying the configured cap. Actual usage varies by verse,
+cache cap, and which verses are replayed.
+
+The cache defaults to 512 MiB and evicts least recently used entries to stay within the cap.
+Set `MACHAIRA_TTS_CACHE_MAX_MIB` to a positive whole number or `MACHAIRA_TTS_CACHE_ENABLED=false`
+to turn caching off. For Compose, set these in `.env` or the file selected by `MACHAIRA_ENV_FILE`.
+For Helm, use `ttsCache.maxMiB` and `ttsCache.enabled`. Allow room on the data volume for the
+cache cap, database, and installed modules. The server logs a warning if the cap exceeds
+available volume space and continues starting.
+
+Use **Settings → Administration → Storage** to clear cached audio for a translation or the whole
+server. Uninstalling a translation removes files linked only to that translation. You can exclude
+`tts-audio-cache` from backups because audio is regenerated on playback. Keep backing up the
+SQLite database and its matching deployment secret key.
 
 ### Upgrading to the shared Study Partner provider
 

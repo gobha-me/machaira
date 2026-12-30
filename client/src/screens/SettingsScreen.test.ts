@@ -1211,8 +1211,8 @@ describe('Administration storage', () => {
     totalBytes: 3_000_000,
     voices: [voice, historical],
     translations: [
-      { module: 'WEB+test', bytes: 3_000_000, voices: [voice, historical] },
-      { module: 'KJV', bytes: 2_000_000, voices: [voice] }
+      { module: 'WEB+test', bytes: 3_000_000, reclaimableBytes: 1_000_000, voices: [voice, historical] },
+      { module: 'KJV', bytes: 2_000_000, reclaimableBytes: 0, voices: [voice] }
     ]
   }
   const empty: TtsCacheUsage = { enabled: false, totalBytes: 0, voices: [], translations: [] }
@@ -1287,11 +1287,21 @@ describe('Administration storage', () => {
     expect(storage.textContent).toContain('Unknown voice · 1 MB')
 
     const user = userEvent.setup()
+    const clearShared = getByRole(storage, 'button', { name: 'Clear KJV audio' })
+    await user.click(clearShared)
+    const sharedDialog = getByRole(document.body, 'dialog', {
+      name: 'Clear audio for KJV?',
+      description: 'Frees 0 MB. Audio will be generated again the next time anyone plays it.'
+    })
+    expect(getByRole(sharedDialog, 'button', { name: 'Clear 0 MB' })).toBeDefined()
+    await user.click(getByRole(sharedDialog, 'button', { name: 'Cancel' }))
+    expect(document.activeElement).toBe(clearShared)
+
     const clear = getByRole(storage, 'button', { name: 'Clear WEB+test audio' })
     await user.click(clear)
     const dialog = getByRole(document.body, 'dialog', {
-      name: 'Clear WEB+test audio?',
-      description: 'This removes audio used only by this translation. Audio will be generated again the next time anyone plays it.'
+      name: 'Clear audio for WEB+test?',
+      description: 'Frees 1 MB. Audio will be generated again the next time anyone plays it.'
     })
     expect(document.activeElement).toBe(getByRole(dialog, 'button', { name: 'Cancel' }))
     await user.keyboard('{Escape}')
@@ -1299,14 +1309,17 @@ describe('Administration storage', () => {
     expect(fetchCache).toHaveBeenCalledOnce()
 
     await user.click(clear)
-    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear' }))
+    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear 1 MB' }))
     expect(fetchCache).toHaveBeenNthCalledWith(2, `${url}/WEB%2Btest`, expect.objectContaining({ method: 'DELETE' }))
     const buttons = getAllByRole<HTMLButtonElement>(storage, 'button')
     expect(buttons.every(button => button.disabled)).toBe(true)
     expect(getByRole(storage, 'status').textContent).toContain('Clearing audio…')
     expect(document.activeElement).toBe(getByRole(storage, 'heading', { name: 'Storage' }))
 
-    cleared.resolve(Response.json({ ...initial, totalBytes: 2_000_000, voices: [voice], translations: [initial.translations[1]] }))
+    cleared.resolve(Response.json({
+      ...initial, totalBytes: 2_000_000, voices: [voice],
+      translations: [{ ...initial.translations[1], reclaimableBytes: 2_000_000 }]
+    }))
     await flushPromises()
     expect(storage.textContent).toContain('Speech cache · 2 MB total')
     expect(storage.textContent).toContain('KJV · 2 MB')
@@ -1326,11 +1339,15 @@ describe('Administration storage', () => {
     expect(storage.textContent).toContain('Playback caching is off.')
     expect(clearAll.disabled).toBe(false)
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    const descriptions = [
+      'Frees 3 MB across 2 translations for everyone on this server.',
+      'Frees <0.01 MB across 0 translations for everyone on this server.'
+    ]
+    for (const [attempt, description] of descriptions.entries()) {
       await user.click(clearAll)
       const dialog = getByRole(document.body, 'dialog', {
-        name: 'Clear all cached audio?',
-        description: 'Audio will be generated again the next time anyone plays it.'
+        name: 'Clear all audio cache?',
+        description: `${description} Audio will be generated again the next time anyone plays it.`
       })
       await user.click(getByRole(dialog, 'button', { name: 'Clear all' }))
       await flushPromises()

@@ -331,7 +331,7 @@ export interface TtsCacheUsage {
   enabled: boolean
   totalBytes: number
   voices: TtsCacheVoiceUsage[]
-  translations: { module: string; bytes: number; voices: TtsCacheVoiceUsage[] }[]
+  translations: { module: string; bytes: number; reclaimableBytes: number; voices: TtsCacheVoiceUsage[] }[]
 }
 
 export interface TtsEndpointInput {

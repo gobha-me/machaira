@@ -150,7 +150,7 @@ type StorageClearTarget = { module?: string }
 const storageHeading = ref<HTMLElement | null>(null)
 const storageUsage = ref<TtsCacheUsage>()
 const storageActivity = ref<'loading' | 'clearing'>()
-const storageConfirmation = ref<StorageClearTarget>()
+const storageConfirmation = ref<StorageClearTarget & { size: string; translationCount: number }>()
 const storageError = ref('')
 const storageStatus = ref('')
 let storageRequest: AbortController | undefined
@@ -162,10 +162,16 @@ function canClearStorage({ module }: StorageClearTarget): boolean {
 }
 
 function confirmStorageClear(event: MouseEvent, target: StorageClearTarget): void {
-  if (!canClearStorage(target) || storageConfirmation.value) return
+  const usage = storageUsage.value
+  if (!usage || !canClearStorage(target) || storageConfirmation.value) return
+  const { module } = target
+  const bytes = module === undefined
+    ? usage.totalBytes
+    : usage.translations.find(row => row.module === module)?.reclaimableBytes
+  if (bytes === undefined) return
   // Safari can leave focus on the previous element after a button click.
   if (event.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus()
-  storageConfirmation.value = target
+  storageConfirmation.value = { ...target, size: storageSize(bytes), translationCount: usage.translations.length }
 }
 
 async function readStorage(signal: AbortSignal): Promise<void> {
@@ -3078,14 +3084,17 @@ async function cancelSemanticIndex(): Promise<void> {
       >
         <div class="storage-dialog">
           <h2 id="storage-clear-title">
-            {{ storageConfirmation.module ? `Clear ${storageConfirmation.module} audio?` : 'Clear all cached audio?' }}
+            {{ storageConfirmation.module ? `Clear audio for ${storageConfirmation.module}?` : 'Clear all audio cache?' }}
           </h2>
           <p
             id="storage-clear-description"
             class="row-sub"
           >
             <template v-if="storageConfirmation.module">
-              This removes audio used only by this translation.
+              Frees {{ storageConfirmation.size }}.
+            </template>
+            <template v-else>
+              Frees {{ storageConfirmation.size }} across {{ storageConfirmation.translationCount }} translations for everyone on this server.
             </template>
             Audio will be generated again the next time anyone plays it.
           </p>
@@ -3103,7 +3112,7 @@ async function cancelSemanticIndex(): Promise<void> {
               :disabled="!canClearStorage(storageConfirmation)"
               @click="updateStorage(storageConfirmation)"
             >
-              {{ storageConfirmation.module ? 'Clear' : 'Clear all' }}
+              {{ storageConfirmation.module ? `Clear ${storageConfirmation.size}` : 'Clear all' }}
             </button>
           </div>
         </div>

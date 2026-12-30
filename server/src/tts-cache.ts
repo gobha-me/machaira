@@ -37,7 +37,7 @@ interface VoiceUsage {
 export interface TtsCacheUsage {
   totalBytes: number
   voices: VoiceUsage[]
-  translations: { module: string; bytes: number; voices: VoiceUsage[] }[]
+  translations: { module: string; bytes: number; reclaimableBytes: number; voices: VoiceUsage[] }[]
 }
 
 interface Associations {
@@ -251,7 +251,7 @@ export class TtsAudioCache {
   private async measureUsage(): Promise<TtsCacheUsage> {
     let totalBytes = 0
     const voices = new Map<string | null, number>()
-    const translations = new Map<string, { bytes: number; voices: Map<string | null, number> }>()
+    const translations = new Map<string, { bytes: number; reclaimableBytes: number; voices: Map<string | null, number> }>()
     const keys = (await this.listNames()).filter(key => CACHE_KEY.test(key))
     const buffers = keys.slice(0, USAGE_READERS).map(() => Buffer.allocUnsafe(USAGE_READ_BYTES))
     for (let offset = 0; offset < keys.length; offset += USAGE_READERS) {
@@ -268,9 +268,13 @@ export class TtsAudioCache {
         const voice = entry?.voice ?? null
         totalBytes += size
         addVoiceBytes(voices, voice, size)
-        for (const module of entry?.associations.modules ?? []) {
-          const usage = translations.get(module) ?? { bytes: 0, voices: new Map<string | null, number>() }
+        const modules = entry?.associations.modules
+        if (!modules) continue
+        for (const module of modules) {
+          const usage = translations.get(module) ?? { bytes: 0, reclaimableBytes: 0, voices: new Map<string | null, number>() }
           usage.bytes += size
+          // removeModuleEntries unlinks the file only when it loses its last translation.
+          if (modules.size === 1) usage.reclaimableBytes += size
           addVoiceBytes(usage.voices, voice, size)
           translations.set(module, usage)
         }
@@ -279,7 +283,7 @@ export class TtsAudioCache {
     return {
       totalBytes, voices: voiceBreakdown(voices),
       translations: [...translations].sort(([a], [b]) => a.localeCompare(b))
-        .map(([module, { bytes, voices }]) => ({ module, bytes, voices: voiceBreakdown(voices) }))
+        .map(([module, { bytes, reclaimableBytes, voices }]) => ({ module, bytes, reclaimableBytes, voices: voiceBreakdown(voices) }))
     }
   }
 

@@ -23,9 +23,13 @@ function setLibraryRole(role: UserRole | 'signed-out'): void {
 const cacheUsage: TtsCacheUsage = {
   enabled: false, totalBytes: 1_234_567,
   voices: [{ voice: 'Fixture voice', bytes: 1_234_567 }],
-  translations: [{ module: pathologicalModule.name, bytes: 1_234_567, voices: [{ voice: 'Fixture voice', bytes: 1_234_567 }] }]
+  translations: [{
+    module: pathologicalModule.name, bytes: 1_234_567, reclaimableBytes: 1_234_567,
+    voices: [{ voice: 'Fixture voice', bytes: 1_234_567 }]
+  }]
 }
-const uninstallTitle = `Uninstall ${pathologicalModule.name}?`
+const uninstallTitle = `Uninstall ${pathologicalModule.name} for everyone?`
+const uninstallDescription = "Every account loses access until it's installed again."
 
 let wrapper: VueWrapper
 beforeEach(() => {
@@ -198,7 +202,7 @@ describe('library removal permissions', () => {
     expect(uninstall).not.toHaveBeenCalled()
     const confirmation = page.getByRole('dialog', {
       name: uninstallTitle,
-      description: 'Its cached audio (1.23 MB) will also be removed.'
+      description: `${uninstallDescription} Its cached audio (1.23 MB) will also be removed.`
     })
     await userEvent.click(within(confirmation).getByRole('button', { name: 'Uninstall' }))
     await flushPromises()
@@ -259,8 +263,13 @@ describe('Library cached audio confirmation', () => {
     expect(uninstall).not.toHaveBeenCalled()
   })
 
-  it('qualifies the reported size when some or all of the audio could be shared', async () => {
-    const usage = { ...cacheUsage, translations: [...cacheUsage.translations, { ...cacheUsage.translations[0], module: 'WEB' }] }
+  it('shows only the reclaimable size when some of the audio is shared', async () => {
+    const [translation] = cacheUsage.translations
+    const sharedBytes = 1_000_000
+    const usage = { ...cacheUsage, translations: [
+      { ...translation, reclaimableBytes: translation.bytes - sharedBytes },
+      { module: 'WEB', bytes: sharedBytes, reclaimableBytes: 0, voices: [{ voice: 'Fixture voice', bytes: sharedBytes }] }
+    ] }
     vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce(usage)
     const uninstall = vi.spyOn(api, 'uninstall')
     const page = within(document.body)
@@ -268,7 +277,7 @@ describe('Library cached audio confirmation', () => {
     await flushPromises()
     expect(page.getByRole('dialog', {
       name: uninstallTitle,
-      description: 'The cache reports 1.23 MB associated with this translation. This may include shared audio. Audio recorded in the cache only for this translation will be removed. Audio also recorded for other translations will stay cached.'
+      description: `${uninstallDescription} Its cached audio (0.23 MB) will also be removed.`
     })).toBeDefined()
     expect(uninstall).not.toHaveBeenCalled()
   })
@@ -283,7 +292,7 @@ describe('Library cached audio confirmation', () => {
     await flushPromises()
     const confirmation = page.getByRole('dialog', {
       name: uninstallTitle,
-      description: 'Could not read the cached audio size for this translation. Audio recorded in the cache only for this translation will be removed. Audio also recorded for other translations will stay cached.'
+      description: `${uninstallDescription} Its cached audio will also be removed.`
     })
     expect(uninstall).not.toHaveBeenCalled()
 
@@ -293,9 +302,11 @@ describe('Library cached audio confirmation', () => {
     expect(page.getByRole('alert').textContent?.trim()).toBe('Could not remove this translation. Please try again.')
   })
 
-  it('uses the existing removal path when usage reports audio only for another translation', async () => {
+  it.each(['no linked audio', 'only shared audio'])('uses the existing removal path with %s', async (cacheState) => {
+    const shared = { ...cacheUsage.translations[0], reclaimableBytes: 0 }
+    const other = { ...shared, module: 'WEB' }
     vi.mocked(api.ttsCacheUsage).mockResolvedValueOnce({
-      ...cacheUsage, translations: [{ ...cacheUsage.translations[0], module: 'WEB' }]
+      ...cacheUsage, translations: cacheState === 'only shared audio' ? [shared, other] : [other]
     })
     const uninstall = vi.spyOn(api, 'uninstall').mockRejectedValueOnce(new ApiError(404, {}))
     const page = within(document.body)

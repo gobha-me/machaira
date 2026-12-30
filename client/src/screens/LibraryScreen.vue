@@ -79,21 +79,15 @@ async function requestUninstall(name: string, trigger: MouseEvent): Promise<void
 
   const translations = Array.isArray(usage?.translations) ? usage.translations : undefined
   const translation = translations?.find(row => row.module === name)
-  if (translations && !translation) {
-    // A complete usage response lists every recorded translation association.
+  if (translations && (!translation || translation.reclaimableBytes === 0)) {
     await uninstall(name)
     return
   }
 
-  const associationImpact = 'Audio recorded in the cache only for this translation will be removed. Audio also recorded for other translations will stay cached.'
-  let cacheImpact = `Could not read the cached audio size for this translation. ${associationImpact}`
-  if (translation && Number.isFinite(translation.bytes) && translation.bytes > 0) {
-    const size = storageSize(translation.bytes)
-    // A shared entry is counted under every associated translation.
-    cacheImpact = translations?.length === 1
-      ? `Its cached audio (${size}) will also be removed.`
-      : `The cache reports ${size} associated with this translation. This may include shared audio. ${associationImpact}`
-  }
+  const bytes = translation?.reclaimableBytes
+  const cacheImpact = typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0
+    ? `Its cached audio (${storageSize(bytes)}) will also be removed.`
+    : 'Its cached audio will also be removed.'
   uninstallConfirmation.value = { name, cacheImpact, opener }
 }
 
@@ -568,9 +562,10 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
     >
       <div class="uninstall-dialog">
         <h2 id="library-uninstall-title">
-          Uninstall {{ uninstallConfirmation.name }}?
+          Uninstall {{ uninstallConfirmation.name }} for everyone?
         </h2>
         <p id="library-uninstall-description">
+          Every account loses access until it's installed again.<br>
           {{ uninstallConfirmation.cacheImpact }}
         </p>
         <div class="uninstall-dialog-actions">

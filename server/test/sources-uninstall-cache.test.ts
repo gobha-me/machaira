@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { before, test, type Mock, type TestContext } from 'node:test'
 import Fastify from 'fastify'
-import { TtsAudioCache } from '../src/tts-cache.js'
+import { registerTtsCache } from '../src/routes/tts-cache.js'
+import { TtsAudioCache, type TtsCacheUsage } from '../src/tts-cache.js'
 
 const swordUrl = new URL('../src/sword.ts', import.meta.url).href
 const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
@@ -85,18 +86,20 @@ async function fixture(t: TestContext, fail = false, cleanupFailsFirst = false) 
       return cache.removeModule(module)
     }
   })
+  registerTtsCache(app, cache, true)
   const put = (letter: string, module?: string) => cache.getOrCreate(key(letter), module, undefined, async () => ({
     audio: Buffer.from(`fixture audio ${letter}`), contentType: 'audio/mpeg'
   }))
   const drop = (module: string, role = 'admin') => app.inject({
     method: 'DELETE', url: `/api/sources/${module}`, headers: { 'x-test-role': role }
   })
+  const usage = () => app.inject({ method: 'GET', url: '/api/tts/cache', headers: { 'x-test-role': 'admin' } })
   const record = (letter: string) => readFile(join(directory, key(letter)))
-  return { cache, directory, calls, put, drop, record }
+  return { cache, directory, calls, put, drop, usage, record }
 }
 
-test('a successful admin uninstall removes only the requested cache links', async (t) => {
-  const { cache, directory, calls, put, drop, record } = await fixture(t)
+test('admin usage reports the bytes of the files a mixed shared and exclusive uninstall removes', async (t) => {
+  const { cache, directory, calls, put, drop, usage, record } = await fixture(t)
   const buffered = await put('A', 'WEB')
   await put('B', 'WEB')
   await put('B')
@@ -107,6 +110,12 @@ test('a successful admin uninstall removes only the requested cache links', asyn
   await put('E')
   const unrelated = await record('D')
   const unlinkedLegacy = await record('E')
+  const [a, b, c] = await Promise.all(['A', 'B', 'C'].map(record))
+  const snapshot = await usage()
+  assert.equal(snapshot.statusCode, 200)
+  const web = snapshot.json<TtsCacheUsage>().translations.find(row => row.module === 'WEB')
+  assert.equal(web?.bytes, a.length + b.length + c.length)
+  assert.equal(web?.reclaimableBytes, a.length + b.length)
 
   const response = await drop('WEB')
   assert.equal(response.statusCode, 200)

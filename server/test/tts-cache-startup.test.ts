@@ -107,7 +107,7 @@ test('app startup creates and reuses the disk cache, applies a new cap, and hono
     const voices = [{ voice: 'af_heart', bytes }]
     assert.equal(usage.statusCode, 200)
     assert.deepEqual(usage.json(), {
-      enabled: false, totalBytes: bytes, voices, translations: [{ module: 'Fixture', bytes, voices }]
+      enabled: false, totalBytes: bytes, voices, translations: [{ module: 'Fixture', bytes, reclaimableBytes: bytes, voices }]
     })
     const clear = await off.inject({ method: 'DELETE', url, headers })
     assert.equal(clear.statusCode, 200)

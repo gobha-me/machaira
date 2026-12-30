@@ -74,8 +74,8 @@ test('admin cache API measures shared audio and clears one translation across vo
   assert.equal(initial.headers['cache-control'], 'no-store')
   assert.deepEqual(initial.json(), {
     enabled: true, totalBytes: shared + solo, voices: [alto, soprano], translations: [
-      { module: 'KJV', bytes: shared, voices: [alto] },
-      { module: 'WEB', bytes: shared + solo, voices: [alto, soprano] }
+      { module: 'KJV', bytes: shared, reclaimableBytes: 0, voices: [alto] },
+      { module: 'WEB', bytes: shared + solo, reclaimableBytes: solo, voices: [alto, soprano] }
     ]
   })
 
@@ -97,7 +97,7 @@ test('admin cache API measures shared audio and clears one translation across vo
   const bytes = (await lstat(join(root, key('A')))).size
   const voices = [{ voice: 'alto', bytes }]
   assert.deepEqual(cleared.json(), { enabled: true, totalBytes: bytes, voices, translations: [
-    { module: 'KJV', bytes, voices }
+    { module: 'KJV', bytes, reclaimableBytes: bytes, voices }
   ] })
   assert.deepEqual(await readdir(root), [key('A')])
   assert.equal((await clear()).statusCode, 200)
@@ -132,7 +132,7 @@ test('admin clear all can reclaim disabled cache files and leaves unrelated path
   const bytes = (await lstat(join(cachePath, key('A')))).size
   assert.deepEqual((await get()).json(), {
     enabled: false, totalBytes: bytes + 10, voices: [{ voice: 'alto', bytes }, { voice: null, bytes: 10 }],
-    translations: [{ module: 'WEB', bytes, voices: [{ voice: 'alto', bytes }] }]
+    translations: [{ module: 'WEB', bytes, reclaimableBytes: bytes, voices: [{ voice: 'alto', bytes }] }]
   })
   assert.ok((await lstat(join(cachePath, stage))).isFile())
   const unlink = fs.unlink
