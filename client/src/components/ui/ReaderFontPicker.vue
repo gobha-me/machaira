@@ -11,7 +11,7 @@ const props = defineProps<{
   lineHeight: number
   extraSpacing: boolean
   browserVoice: string | null
-  ttsConfig?: TtsConfig
+  ttsConfig?: TtsConfig | null
 }>()
 defineEmits<{ 'update:modelValue': [value: ReaderFont | null] }>()
 const pickerId = useId()
@@ -22,9 +22,11 @@ const sample = createReadAloudController({
   startVerse: () => 1,
   config: (): TtsConfig => {
     // First setup has only the device voice selected in the wizard.
-    if (!props.ttsConfig) return { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }
+    if (!props.ttsConfig) {
+      return { order: props.ttsConfig === null ? [] : ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 }
+    }
     const config = readAloudConfig(props.ttsConfig, props.browserVoice)
-    if (config.order.includes('browser')) return config
+    if (!config.order.length || config.order.includes('browser')) return config
     return { ...config, order: [...config.order, 'browser'] }
   },
   browserVoice: () => props.browserVoice
@@ -63,7 +65,7 @@ onBeforeUnmount(stopSample)
       v-if="!supported"
       class="sample-status"
     >
-      Read-aloud is unavailable on this device.
+      {{ ttsConfig === null ? 'Read-aloud options have not loaded.' : 'Read-aloud is unavailable on this device.' }}
     </div>
     <div
       v-else-if="error"
@@ -132,7 +134,7 @@ onBeforeUnmount(stopSample)
   min-width: 0;
 }
 .sample-intro, .sample-status {
-  font-size: 14px;
+  font-size: 1rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -201,7 +203,7 @@ onBeforeUnmount(stopSample)
   align-items: baseline;
   gap: 4px 8px;
 }
-.font-name { font-weight: 600; }
+.font-name { font-size: 1rem; font-weight: 600; }
 .selected-badge { font-weight: 700; }
 .font-sample {
   display: block;

@@ -12,8 +12,10 @@ import Database from 'better-sqlite3'
 import Fastify from 'fastify'
 import { AuthService, SESSION_COOKIE } from '../src/auth.ts'
 import NodeSwordInterface from 'node-sword-interface'
-import { readPlainChapter, readPlainChapterWithSummary } from '../src/sword.ts'
+import { readPlainChapter, readPlainChapterWithSummary, type RepoModuleInfo } from '../src/sword.ts'
 import { registerSemantic } from '../src/routes/semantic.ts'
+import { corpusSourceIdentity } from '../src/semantic-index-signatures.ts'
+import { SharedSemanticCorpus } from '../src/semantic-corpus.ts'
 import { openDatabase } from '../src/database.ts'
 import { rollbackSemanticV15 } from './fixtures/semantic-schema.ts'
 import { SecretStore } from '../src/secrets.ts'
@@ -1240,7 +1242,7 @@ describe('semantic provider migration', () => {
       const provider = db.prepare(`
         SELECT batch_size FROM embedding_provider_configs WHERE user_id = 'user-1'
       `).get() as { batch_size: number }
-      assert.equal(version.version, 19)
+      assert.equal(version.version, 21)
       assert.equal(provider.batch_size, 32)
     } finally {
       db.close()
@@ -1418,7 +1420,7 @@ describe('semantic provider error redaction (#349)', () => {
       if (columns.some(column => column.name === 'checkpoint_json')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN checkpoint_json')
       if (columns.some(column => column.name === 'restart_status')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN restart_status')
       if (columns.some(column => column.name === 'error_code')) old.exec('ALTER TABLE semantic_index_runs DROP COLUMN error_code')
-      old.exec('DROP TABLE hidden_scripture_translations; DROP TABLE pinned_scripture_translations; DELETE FROM schema_migrations WHERE version > 16')
+      old.exec('DROP TABLE hidden_scripture_translations; DROP TABLE pinned_scripture_translations; DROP TABLE shared_semantic_active_index; DROP TABLE shared_semantic_chunks; DROP TABLE shared_semantic_index_runs; DROP TABLE shared_semantic_manual_starts; DROP TABLE shared_corpus_module_preferences; DROP TABLE shared_embedding_provider; DROP TABLE study_partner_provider; DROP TABLE deployment_secrets; DELETE FROM schema_migrations WHERE version > 16')
       const insert = old.prepare(`INSERT INTO semantic_index_runs
         (id, user_id, provider_signature, module_signature, status, created_at, completed_at, error)
         VALUES (?, 'user-1', 'provider', 'modules', 'failed', 1, 2, ?)`)
@@ -1885,6 +1887,322 @@ describe('rebuild input limits (#346)', () => {
   }
 })
 
+describe('shared semantic rebuild lifecycle', () => {
+  it('admits one deployment rebuild and lets member search use its vectors', async (t) => {
+    let held: ServerResponse | undefined
+    let firstInputs: string[] | undefined
+    const sent: string[] = []
+    const f = await jobFixture(t, (inputs, response) => {
+      sent.push(...inputs)
+      if (!held) {
+        held = response
+        firstInputs = inputs
+        return
+      }
+      sendVectors(response, inputs)
+    })
+    const secrets = new SecretStore(f.db, randomBytes(32))
+    const { migrateSharedEmbeddingProvider } = await import('../src/shared-embedding-provider.ts')
+    migrateSharedEmbeddingProvider(f.db, secrets)
+    const { SharedEmbeddingProviderService } = await import('../src/semantic.ts')
+    const providers = new SharedEmbeddingProviderService(f.db, secrets)
+    let catalog = await sources.installed()
+    const index = new SemanticIndexService(f.db, providers, { ...sources, installed: async () => catalog })
+    const app = Fastify()
+    t.after(async () => { await index.stop(); await app.close() })
+    f.db.exec(`
+      INSERT INTO users (id,username,username_normalized,password_hash,role,created_at)
+        VALUES ('admin-2','Operator','operator','unused','admin',2),
+               ('member-1','Member','member','unused','member',3);
+    `)
+    app.addHook('onRequest', async (request) => {
+      const id = request.headers['x-fixture-account'] === 'alternate' ? 'admin-2'
+        : request.headers['x-fixture-account'] === 'member' ? 'member-1' : 'user-1'
+      request.authUser = { id, username: id, role: id === 'member-1' ? 'member' : 'admin',
+        mustChangePassword: false, setupCompleted: true }
+    })
+    await registerSemantic(app, providers, index)
+    const path = '/api/semantic-index/rebuild'
+    assert.equal((await app.inject({ method: 'POST', url: path })).statusCode, 202)
+    await until(() => held !== undefined, 'provider did not receive the first shared batch')
+    try {
+      const member = { 'x-fixture-account': 'member' }
+      const state = await app.inject({ url: '/api/semantic-index', headers: member })
+      assert.equal(state.json().index.state, 'building', 'deployment build must be visible to members')
+      assert.equal(state.json().index.model, null)
+      const otherWorker = new SemanticIndexService(f.db, providers, sources)
+      await assert.rejects(otherWorker.rebuild('admin-2'), /already running/)
+      await assert.rejects(otherWorker.cancel('admin-2'), /No index rebuild is running/)
+      assert.equal((await app.inject({
+        method: 'POST', url: path, headers: { 'x-fixture-account': 'alternate' }
+      })).statusCode, 409, 'a second admin must not start a second deployment rebuild')
+      assert.equal((await app.inject({ method: 'POST', url: path, headers: member })).statusCode, 403)
+    } finally {
+      sendVectors(held!, firstInputs!)
+    }
+    assert.equal((await waitForTerminal(index, 'member-1')).state, 'ready')
+    const response = await app.inject({
+      method: 'POST', url: '/api/semantic-search', headers: { 'x-fixture-account': 'member' },
+      payload: { query: 'deployment query', modules: ['WEB'] }
+    })
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.json().results.length, 3)
+    assert.ok(sent.includes('deployment query'))
+    assert.deepEqual(f.db.prepare('SELECT status, chunk_count FROM shared_semantic_index_runs').all(),
+      [{ status: 'ready', chunk_count: 3 }])
+    assert.deepEqual(f.db.prepare('SELECT COUNT(*) AS count FROM shared_semantic_manual_starts').get(), { count: 1 })
+    assert.deepEqual(f.db.prepare('SELECT COUNT(*) AS count FROM semantic_index_runs').get(), { count: 0 })
+    assert.equal(f.providers.get('member-1'), null)
+
+    const [original] = catalog
+    catalog = [{ ...original, repository: 'Replacement' }]
+    assert.equal((await app.inject({ url: '/api/semantic-index' })).json().index.state, 'stale')
+    catalog = [original, { ...original, name: 'Additional', id: 'Local:Additional' }]
+    assert.equal((await app.inject({ url: '/api/semantic-index' })).json().index.state, 'stale')
+    const stale = await app.inject({
+      method: 'POST', url: '/api/semantic-search', headers: { 'x-fixture-account': 'member' },
+      payload: { query: 'stale shared query', modules: ['WEB', 'Additional'] }
+    })
+    assert.equal(stale.statusCode, 409)
+    assert.ok(!sent.includes('stale shared query'))
+  })
+
+  for (const scenario of ['next batch', 'retry'] as const) {
+    it(`stops shared rebuild dispatch after source replacement before the ${scenario}`, async (t) => {
+      let catalog = await sources.installed()
+      const requests: string[][] = []
+      let initialResponse: ServerResponse | undefined
+      const fixture = await jobFixture(t, (inputs, response) => {
+        requests.push(inputs)
+        if (requests.length === 1) {
+          initialResponse = response
+          return
+        }
+        sendVectors(response, inputs)
+      })
+      const secrets = new SecretStore(fixture.db, randomBytes(32))
+      const { migrateSharedEmbeddingProvider } = await import('../src/shared-embedding-provider.ts')
+      migrateSharedEmbeddingProvider(fixture.db, secrets)
+      const { SharedEmbeddingProviderService } = await import('../src/semantic.ts')
+      const providers = new SharedEmbeddingProviderService(fixture.db, secrets)
+      providers.save({ kind: 'local', baseUrl: fixture.upstream.baseUrl, model: 'tiny', batchSize: 2 })
+      const index = new SemanticIndexService(fixture.db, providers, {
+        ...sources, installed: async () => catalog
+      }, { retryBackoffMs: [1] })
+      t.after(() => index.stop())
+
+      assert.equal((await index.rebuild('user-1')).state, 'building')
+      await until(() => initialResponse !== undefined, 'initial shared rebuild request was not sent')
+      catalog = [{ ...catalog[0], repository: 'Replacement' }]
+      if (scenario === 'retry') {
+        initialResponse!.writeHead(503)
+        initialResponse!.end()
+      } else {
+        sendVectors(initialResponse!, requests[0])
+      }
+
+      const status = await waitForTerminal(index, 'user-1')
+      assert.equal(status.state, 'error')
+      assert.equal(requests.length, 1)
+      assert.deepEqual(fixture.db.prepare('SELECT status, error_code FROM shared_semantic_index_runs').all(),
+        [{ status: 'failed', error_code: 'rebuild_corpus_changed' }])
+      assert.equal(fixture.db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), undefined)
+    })
+  }
+
+  it('resumes the deployment checkpoint without re-embedding committed chunks', async (t) => {
+    const requests: string[][] = []
+    let pending: ServerResponse | undefined
+    const f = await jobFixture(t, (inputs, response) => {
+      requests.push(inputs)
+      if (requests.length === 2) {
+        pending = response
+        return
+      }
+      sendVectors(response, inputs)
+    })
+    const secrets = new SecretStore(f.db, randomBytes(32))
+    const { migrateSharedEmbeddingProvider } = await import('../src/shared-embedding-provider.ts')
+    migrateSharedEmbeddingProvider(f.db, secrets)
+    const { SharedEmbeddingProviderService } = await import('../src/semantic.ts')
+    const providers = new SharedEmbeddingProviderService(f.db, secrets)
+    providers.save({ kind: 'local', baseUrl: f.upstream.baseUrl, model: 'tiny', batchSize: 2 })
+    const initial = new SemanticIndexService(f.db, providers, sources)
+    const resumed = new SemanticIndexService(f.db, providers, sources)
+    try {
+      assert.equal((await initial.rebuild('user-1')).state, 'building')
+      await until(() => pending !== undefined, 'second batch was not reached')
+      const paused = f.db.prepare('SELECT id, chunk_count FROM shared_semantic_index_runs WHERE status = ?')
+        .get('building') as { id: string; chunk_count: number }
+      assert.equal(paused.chunk_count, 2)
+      await initial.stop()
+      resumed.startInterruptedJobs()
+      const status = await waitForTerminal(resumed, 'member-1')
+      assert.equal(status.state, 'ready')
+      assert.equal(status.chunkCount, 3)
+      assert.equal(requests.length, 3)
+      assert.deepEqual(requests[2], requests[1])
+      const ready = f.db.prepare('SELECT id, status, restarted, restart_status FROM shared_semantic_index_runs').all()
+      assert.deepEqual(ready, [{ id: paused.id, status: 'ready', restarted: 1, restart_status: 'resumed' }])
+      assert.deepEqual(f.db.prepare('SELECT COUNT(*) AS count FROM shared_semantic_manual_starts').get(), { count: 1 })
+      assert.deepEqual(f.db.prepare('SELECT COUNT(*) AS count FROM semantic_index_runs').get(), { count: 0 })
+    } finally {
+      await initial.stop()
+      await resumed.stop()
+    }
+  })
+})
+
+describe('shared promoted semantic search', () => {
+  async function sharedQueryFixture(
+    t: TestContext, handler: (inputs: string[], response: ServerResponse) => void, restrictedExtra = false
+  ) {
+    const fixture = await jobFixture(t, handler)
+    const index = fixture.service()
+    assert.equal((await rebuild(index)).state, 'ready')
+    const previous = fixture.active()
+    assert.ok(previous)
+    const [web] = await sources.installed()
+    const installed: RepoModuleInfo[] = [web, {
+      ...web, id: 'Local:Extra', name: 'Extra',
+      aiEligibility: restrictedExtra ? 'review-required' : web.aiEligibility
+    }]
+    let catalog = installed
+    const secrets = new SecretStore(fixture.db, randomBytes(32))
+    const { migrateSharedEmbeddingProvider } = await import('../src/shared-embedding-provider.ts')
+    const { verifyLegacyEmbeddingSource } = await import('../src/shared-embedding-source-check.ts')
+    assert.equal(await verifyLegacyEmbeddingSource(fixture.db, previous, installed, { chapter: sources.chapter }), true)
+    migrateSharedEmbeddingProvider(fixture.db, secrets, { modules: installed, verifiedRunId: previous })
+    assert.deepEqual(fixture.db.prepare('SELECT run_id FROM shared_semantic_active_index').get(), { run_id: previous })
+    fixture.db.exec(`
+      INSERT INTO users (id,username,username_normalized,password_hash,role,created_at)
+        VALUES ('member-1','Reader 1','reader 1','unused','member',2),
+               ('member-2','Reader 2','reader 2','unused','member',3);
+      DELETE FROM semantic_active_indexes;
+    `)
+    const { SharedEmbeddingProviderService, SharedSemanticIndexSearch } = await import('../src/semantic.ts')
+    const providers = new SharedEmbeddingProviderService(fixture.db, secrets)
+    const search = new SharedSemanticIndexSearch(fixture.db, providers, { installed: async () => catalog })
+    const app = Fastify()
+    t.after(() => app.close())
+    let member = 'member-1'
+    app.addHook('onRequest', async (request) => {
+      request.authUser = { id: member, username: member, role: 'member', mustChangePassword: false, setupCompleted: true }
+    })
+    const sharedIndex = new SemanticIndexService(fixture.db, providers, { ...sources, installed: async () => catalog })
+    t.after(() => sharedIndex.stop())
+    await registerSemantic(app, providers, sharedIndex, search)
+    return {
+      fixture, providers, app,
+      selectMember(id: string) { member = id },
+      installAnother() {
+        catalog = [...catalog, { ...web, id: 'Local:New', name: 'New' }]
+      },
+      reimportWithSameMetadata() {
+        new SharedSemanticCorpus(fixture.db).invalidateModuleSource('WEB')
+      },
+      async enableUnindexed() {
+        const extra = catalog.find(module => module.name === 'Extra')!
+        await sharedIndex.writeCorpusPreference('user-1', {
+          module: 'Extra', enabled: true, licenseAcknowledged: true, sourceIdentity: corpusSourceIdentity(extra)
+        })
+      },
+      replaceWeb() {
+        catalog = installed.map((module) =>
+          module.name === 'WEB' ? { ...module, repository: 'Replacement' } : module)
+      },
+      restrictWeb() {
+        catalog = installed.map((module) =>
+          module.name === 'WEB' ? { ...module, aiEligibility: 'review-required' } : module)
+      }
+    }
+  }
+
+  it('queries a promoted index once per request for two members with no personal provider', async (t) => {
+    const sent: string[] = []
+    const { fixture, app, selectMember } = await sharedQueryFixture(t, (inputs, response) => {
+      sent.push(...inputs)
+      sendVectors(response, inputs)
+    })
+    for (const id of ['member-1', 'member-2']) {
+      selectMember(id)
+      assert.equal(fixture.providers.get(id), null)
+      const response = await app.inject({
+        method: 'POST', url: '/api/semantic-search', payload: { query: 'shared query', modules: ['WEB', 'Extra'] }
+      })
+      assert.equal(response.statusCode, 200, 'a member must be able to query the promoted index')
+      const results = response.json().results as Array<{ module: string; verse: number }>
+      assert.deepEqual([...new Set(results.map((hit) => hit.module))], ['WEB'])
+      assert.deepEqual(results.map((hit) => hit.verse).sort(), [1, 2, 3])
+    }
+    const notIndexed = await app.inject({
+      method: 'POST', url: '/api/semantic-search', payload: { query: 'unindexed query', modules: ['Extra'] }
+    })
+    assert.equal(notIndexed.statusCode, 200)
+    assert.deepEqual(notIndexed.json(), { results: [] })
+    assert.equal(sent.filter((input) => input === 'shared query').length, 2)
+    assert.ok(!sent.includes('unindexed query'))
+    assert.deepEqual(fixture.db.prepare('SELECT COUNT(*) AS count FROM shared_semantic_index_runs').get(), { count: 1 })
+    assert.deepEqual(fixture.db.prepare('SELECT COUNT(*) AS count FROM semantic_active_indexes').get(), { count: 0 })
+  })
+
+  for (const change of ['installation', 'opt-in', 'same-metadata re-import'] as const) {
+    it('marks an otherwise reusable promoted subset stale after ' + change, async (t) => {
+      const sent: string[] = []
+      const { app, installAnother, reimportWithSameMetadata, enableUnindexed } = await sharedQueryFixture(t, (inputs, response) => {
+        sent.push(...inputs)
+        sendVectors(response, inputs)
+      }, change === 'opt-in')
+      assert.equal((await app.inject({ url: '/api/semantic-index' })).json().index.state, 'ready')
+      if (change === 'installation') installAnother()
+      else if (change === 'same-metadata re-import') reimportWithSameMetadata()
+      else await enableUnindexed()
+
+      const status = await app.inject({ url: '/api/semantic-index' })
+      assert.equal(status.json().index.state, 'stale')
+      assert.equal(status.json().index.staleReason, 'library changed')
+      assert.equal((await app.inject({
+        method: 'POST', url: '/api/semantic-search',
+        payload: { query: 'after addition', modules: ['WEB'] }
+      })).statusCode, 409)
+      assert.ok(!sent.includes('after addition'))
+    })
+  }
+
+  for (const change of ['provider', 'corpus eligibility', 'same-version repository'] as const) {
+    it('refuses promoted results after a change to ' + change, async (t) => {
+      const sent: string[] = []
+      let held: ServerResponse | undefined
+      const { fixture, providers, app, replaceWeb, restrictWeb } = await sharedQueryFixture(t, (inputs, response) => {
+        sent.push(...inputs)
+        if (inputs.includes('pending shared query')) held = response
+        else sendVectors(response, inputs)
+      })
+      const search = app.inject({
+        method: 'POST', url: '/api/semantic-search', payload: { query: 'pending shared query', modules: ['WEB'] }
+      })
+      await until(() => held !== undefined, 'shared query never reached the provider')
+      if (change === 'provider') {
+        providers.save({ kind: 'local', baseUrl: fixture.upstream.baseUrl, model: 'replacement' })
+      } else if (change === 'corpus eligibility') {
+        restrictWeb()
+      } else {
+        replaceWeb()
+      }
+      sendVectors(held!, ['pending shared query'])
+      const interrupted = await search
+      assert.equal(interrupted.statusCode, 409)
+      assert.equal(interrupted.json().results, undefined)
+
+      const next = await app.inject({
+        method: 'POST', url: '/api/semantic-search', payload: { query: 'later shared query', modules: ['WEB'] }
+      })
+      assert.equal(next.statusCode, 409)
+      assert.ok(!sent.includes('later shared query'))
+    })
+  }
+})
+
 describe('durable rebuild regressions', () => {
   it('ranks an in-flight search against a compatible replacement run, preserving account, module and book filters', async (t) => {
     let content = 'Other account'
@@ -1957,6 +2275,102 @@ describe('durable rebuild regressions', () => {
       const rejection = assert.rejects(searching, /stale|dimension changed|retry|try again/i)
       sendVectors(held!, ['held query'])
       await rejection
+    })
+  }
+
+  for (const change of ['provider disconnect', 'corpus revocation'] as const) {
+    it('rechecks ' + change + ' after catalog enumeration before sending a query', async (t) => {
+      let pauseCatalog = false
+      let catalogWaiting = false
+      let releaseCatalog!: () => void
+      const catalogGate = new Promise<void>((resolve) => { releaseCatalog = resolve })
+      const sent: string[] = []
+      const fixture = await jobFixture(t, (inputs, response) => {
+        sent.push(...inputs)
+        sendVectors(response, inputs)
+      }, {
+        ...sources,
+        async installed() {
+          const installed = await sources.installed()
+          if (pauseCatalog) {
+            catalogWaiting = true
+            await catalogGate
+          }
+          return change === 'corpus revocation'
+            ? installed.map((module) => ({ ...module, aiEligibility: 'review-required' }))
+            : installed
+        }
+      })
+      const index = fixture.service()
+      const app = await fixture.routes(index)
+      if (change === 'corpus revocation') {
+        index.setCorpusPreference('user-1', { module: 'WEB', enabled: true, licenseAcknowledged: true })
+      }
+      assert.equal((await rebuild(index)).state, 'ready')
+      const query = 'query during catalog enumeration'
+      pauseCatalog = true
+      const searching = app.inject({ method: 'POST', url: '/api/semantic-search', payload: { query, modules: ['WEB'] } })
+      try {
+        await until(() => catalogWaiting, 'search did not request the installed catalog')
+        if (change === 'provider disconnect') fixture.providers.remove('user-1')
+        else index.setCorpusPreference('user-1', { module: 'WEB', enabled: false })
+      } finally {
+        releaseCatalog()
+      }
+      const response = await searching
+      assert.equal(response.statusCode, 409)
+      assert.ok(!sent.includes(query), 'the query reached the provider after the configuration was revoked')
+    })
+  }
+
+  for (const change of ['provider disconnect before retry', 'corpus revocation before next batch'] as const) {
+    it('stops a rebuild on ' + change, async (t) => {
+      let recordRequests = false
+      let held: ServerResponse | undefined
+      const issued: string[][] = []
+      const fixture = await jobFixture(t, (inputs, response) => {
+        if (recordRequests) {
+          issued.push(inputs)
+          if (issued.length === 1) {
+            held = response
+            return
+          }
+        }
+        sendVectors(response, inputs)
+      }, {
+        ...sources,
+        async installed() {
+          return (await sources.installed()).map((module) => ({ ...module, aiEligibility: 'review-required' }))
+        }
+      })
+      const index = fixture.service()
+      const app = await fixture.routes(index)
+      index.setCorpusPreference('user-1', { module: 'WEB', enabled: true, licenseAcknowledged: true })
+      assert.equal((await rebuild(index)).state, 'ready')
+      const previous = fixture.active()
+      assert.ok(previous)
+      recordRequests = true
+      const response = await app.inject({ method: 'POST', url: '/api/semantic-index/rebuild' })
+      assert.equal(response.statusCode, 202)
+      await until(() => held !== undefined, 'rebuild did not send its first batch')
+      if (change === 'provider disconnect before retry') {
+        fixture.providers.remove('user-1')
+        held!.writeHead(503)
+        held!.end('temporary failure')
+      } else {
+        index.setCorpusPreference('user-1', { module: 'WEB', enabled: false })
+        sendVectors(held!, issued[0])
+      }
+
+      await waitForTerminal(index)
+      assert.equal(issued.length, 1, 'the rebuild sent more text after authorization was revoked')
+      assert.equal(fixture.active(), previous)
+      assert.equal(fixture.count('semantic_chunks', previous), 3)
+      assert.deepEqual(fixture.db.prepare(
+        'SELECT status, chunk_count FROM semantic_index_runs WHERE id <> ?'
+      ).all(previous), [{ status: 'failed', chunk_count: 0 }])
+      const status = await fixture.get(app)
+      assert.match(status.lastError ?? '', /provider was removed|corpus permissions changed/)
     })
   }
 
@@ -2542,7 +2956,7 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     db.close()
     db = openDatabase(filename)
     index = new SemanticIndexService(db, new EmbeddingProviderService(db, new SecretStore(db, key)), sources)
-    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
+    assert.deepEqual(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 21 })
     assert.deepEqual(snapshot(), previous)
     assert.equal((await index.status('user-1')).summary, null)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
@@ -2554,4 +2968,143 @@ it('migrates a v13 published meaning index without deleting its active pointer, 
     await upstream.close()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+it('restricts embedding provider and index model metadata to administrators', async (t) => {
+  const db = openDatabase(':memory:')
+  seedUser(db)
+  const providers = new EmbeddingProviderService(db, new SecretStore(db, randomBytes(32)))
+  const provider = {
+    kind: 'openai-compatible', baseUrl: 'https://embedding.example.invalid/v1',
+    model: 'private-embedding-model', batchSize: 2, apiKey: 'private-embedding-key'
+  }
+  providers.save('user-1', provider)
+  db.exec(`
+    INSERT INTO semantic_index_runs
+      (id,user_id,provider_signature,module_signature,dimension,status,chunk_count,created_at,completed_at)
+      VALUES ('fixture','user-1','old-provider','old-module',2,'ready',1,1,2);
+    INSERT INTO semantic_active_indexes (user_id,run_id) VALUES ('user-1','fixture');
+  `)
+  const index = new SemanticIndexService(db, providers, sources)
+  const app = Fastify()
+  let role: 'admin' | 'member' = 'member'
+  app.addHook('onRequest', async (request) => {
+    request.authUser = { id: 'user-1', username: 'Reader', role, mustChangePassword: false, setupCompleted: true }
+  })
+  t.after(async () => {
+    await app.close()
+    await index.stop()
+    db.close()
+  })
+  await registerSemantic(app, providers, index)
+
+  const [memberProvider, memberIndex] = await Promise.all([
+    app.inject('/api/embeddings/provider'), app.inject('/api/semantic-index')
+  ])
+  assert.equal(memberProvider.statusCode, 200)
+  assert.deepEqual(memberProvider.json(), { provider: null })
+  assert.equal(memberIndex.statusCode, 200)
+  assert.equal(memberIndex.json().index.model, null)
+  assert.equal(memberIndex.json().index.state, 'stale')
+  assert.equal(memberIndex.json().index.chunkCount, 1)
+  for (const secret of [provider.baseUrl, provider.model, provider.apiKey]) {
+    assert.ok(!memberIndex.body.includes(secret))
+  }
+
+  role = 'admin'
+  const [adminProvider, adminIndex] = await Promise.all([
+    app.inject('/api/embeddings/provider'), app.inject('/api/semantic-index')
+  ])
+  assert.equal(adminProvider.statusCode, 200)
+  assert.equal(adminProvider.json().provider.baseUrl, provider.baseUrl)
+  assert.equal(adminProvider.json().provider.model, provider.model)
+  assert.ok(!adminProvider.body.includes(provider.apiKey))
+  assert.equal(adminIndex.statusCode, 200)
+  assert.equal(adminIndex.json().index.model, provider.model)
+})
+
+it('restricts index rebuild and cancel to administrators before invoking the service', async (t) => {
+  const db = openDatabase(':memory:')
+  seedUser(db)
+  const providers = new EmbeddingProviderService(db, new SecretStore(db, randomBytes(32)))
+  const index = new SemanticIndexService(db, providers, sources)
+  const rebuild = t.mock.method(index, 'rebuild', () => index.status('user-1'))
+  const cancel = t.mock.method(index, 'cancel', () => index.status('user-1'))
+  const app = Fastify()
+  let role: 'admin' | 'member' = 'member'
+  app.addHook('onRequest', async (request) => {
+    request.authUser = { id: 'user-1', username: 'Reader', role, mustChangePassword: false, setupCompleted: true }
+  })
+  t.after(async () => {
+    await app.close()
+    await index.stop()
+    db.close()
+  })
+  await registerSemantic(app, providers, index)
+
+  const request = (action: 'rebuild' | 'cancel') => app.inject({
+    method: 'POST', url: '/api/semantic-index/' + action
+  })
+  assert.equal((await request('rebuild')).statusCode, 403)
+  assert.equal((await request('cancel')).statusCode, 403)
+  assert.equal(rebuild.mock.callCount(), 0)
+  assert.equal(cancel.mock.callCount(), 0)
+  assert.equal((await app.inject('/api/semantic-index')).statusCode, 200)
+
+  role = 'admin'
+  assert.equal((await request('rebuild')).statusCode, 202)
+  assert.equal((await request('cancel')).statusCode, 200)
+  assert.equal(rebuild.mock.callCount(), 1)
+  assert.equal(cancel.mock.callCount(), 1)
+})
+
+it('restricts embedding provider and corpus mutations to administrators', async (t) => {
+  const db = openDatabase(':memory:')
+  seedUser(db)
+  const providers = new EmbeddingProviderService(db, new SecretStore(db, randomBytes(32)))
+  const index = new SemanticIndexService(db, providers, sources)
+  const save = t.mock.method(providers, 'save')
+  const remove = t.mock.method(providers, 'remove')
+  const setPreference = t.mock.method(index, 'setCorpusPreference')
+  const app = Fastify()
+  let role: 'admin' | 'member' = 'member'
+  app.addHook('onRequest', async (request) => {
+    request.authUser = { id: 'user-1', username: 'Reader', role, mustChangePassword: false, setupCompleted: true }
+  })
+  t.after(async () => {
+    await app.close()
+    await index.stop()
+    db.close()
+  })
+  await registerSemantic(app, providers, index)
+
+  const provider = {
+    kind: 'openai-compatible', baseUrl: 'https://embedding.example.invalid/v1',
+    model: 'fixture-model', batchSize: 2, apiKey: 'fixture-private-key'
+  }
+  const saveProvider = () => app.inject({ method: 'PUT', url: '/api/embeddings/provider', payload: provider })
+  const removeProvider = () => app.inject({ method: 'DELETE', url: '/api/embeddings/provider' })
+  const enableCorpus = () => app.inject({
+    method: 'PUT', url: '/api/corpus/preferences',
+    payload: { module: 'WEB', enabled: true, licenseAcknowledged: true }
+  })
+
+  const denials = []
+  for (const request of [saveProvider, removeProvider, enableCorpus]) {
+    denials.push((await request()).statusCode)
+  }
+  assert.deepEqual(denials, [403, 403, 403])
+  assert.deepEqual([save.mock.callCount(), remove.mock.callCount(), setPreference.mock.callCount()], [0, 0, 0])
+  assert.equal(providers.get('user-1'), null)
+  assert.deepEqual(index.corpusPreferences('user-1'), {})
+
+  role = 'admin'
+  const saved = await saveProvider()
+  assert.equal(saved.statusCode, 200)
+  assert.equal(saved.json().provider.model, provider.model)
+  assert.ok(!saved.body.includes(provider.apiKey))
+  assert.equal((await removeProvider()).statusCode, 204)
+  assert.equal((await enableCorpus()).statusCode, 200)
+  assert.deepEqual([save.mock.callCount(), remove.mock.callCount(), setPreference.mock.callCount()], [1, 1, 1])
+  assert.deepEqual(index.corpusPreferences('user-1'), { WEB: true })
 })

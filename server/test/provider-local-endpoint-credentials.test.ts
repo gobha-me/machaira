@@ -9,6 +9,7 @@ import { AiInputError, AiProviderService, streamProviderChat } from '../src/ai.t
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
+import { STUDY_PARTNER_KEY } from '../src/study-partner-provider.ts'
 import { EmbeddingProviderService, requestEmbeddings, SemanticInputError } from '../src/semantic.ts'
 import { provisionMemberSession } from './fixtures/member-session.ts'
 
@@ -32,21 +33,27 @@ function fixture(t: TestContext, kind: ServiceKind) {
   const secrets = new SecretStore(db, randomBytes(32))
   const chat = new AiProviderService(db, secrets)
   const embeddings = new EmbeddingProviderService(db, secrets)
-  const service = kind === 'chat' ? chat : embeddings
-  const otherService = kind === 'chat' ? embeddings : chat
-  const secretName = kind === 'chat' ? 'ai-provider-api-key' : 'embedding-provider-api-key'
+  const shared = {
+    save: (_user: string, input: unknown) => chat.save(input),
+    get: (_user: string) => chat.get(),
+    credentials: (_user: string) => chat.credentials()
+  }
+  const service = kind === 'chat' ? shared : embeddings
+  const otherService = kind === 'chat' ? embeddings : shared
   return {
-    db, service, otherService,
-    secretCount: () => (db.prepare(
-      'SELECT count(*) AS total FROM user_secrets WHERE user_id = ? AND name = ?'
-    ).get('owner', secretName) as { total: number }).total,
-    ciphertext: () => (db.prepare(
-      'SELECT ciphertext FROM user_secrets WHERE user_id = ? AND name = ?'
-    ).get('owner', secretName) as { ciphertext: Buffer }).ciphertext,
+    db, secrets, service, otherService,
+    secretCount: () => ((kind === 'chat'
+      ? db.prepare('SELECT count(*) AS total FROM deployment_secrets WHERE name = ?').get(STUDY_PARTNER_KEY)
+      : db.prepare('SELECT count(*) AS total FROM user_secrets WHERE user_id = ? AND name = ?').get('owner', 'embedding-provider-api-key')
+    ) as { total: number }).total,
+    ciphertext: () => ((kind === 'chat'
+      ? db.prepare('SELECT ciphertext FROM deployment_secrets WHERE name = ?').get(STUDY_PARTNER_KEY)
+      : db.prepare('SELECT ciphertext FROM user_secrets WHERE user_id = ? AND name = ?').get('owner', 'embedding-provider-api-key')
+    ) as { ciphertext: Buffer }).ciphertext,
     async request() {
       if (kind === 'chat') {
         let text = ''
-        for await (const delta of streamProviderChat(chat.credentials('owner'), chatInput, new AbortController().signal)) text += delta
+        for await (const delta of streamProviderChat(chat.credentials(), chatInput, new AbortController().signal)) text += delta
         assert.equal(text, 'A safe reply')
       } else {
         assert.deepEqual(await requestEmbeddings(embeddings.credentials('owner'), ['light', 'truth']), [[1, 0], [1, 1]])
@@ -69,6 +76,9 @@ async function upstream(t: TestContext, original: string, replacement: string) {
     if (request.url?.endsWith('/embeddings')) {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ data: [{ index: 1, embedding: [1, 1] }, { index: 0, embedding: [1, 0] }] }))
+    } else if (request.url?.endsWith('/models')) {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ data: [{ id: 'embed-test', type: 'embedding' }] }))
     } else {
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.end('data: {"choices":[{"delta":{"content":"A safe reply"}}]}\n\ndata: [DONE]\n\n')
@@ -148,13 +158,19 @@ describe('local provider endpoint credential isolation', () => {
       const { original } = keys()
       const config = { kind: 'local', baseUrl: 'http://127.0.0.1:11434/v1', model: 'model', apiKey: original }
       f.service.save('owner', config)
-      f.service.save('reader', config)
+      if (kind === 'chat') f.secrets.set('reader', 'ai-provider-api-key', original)
+      else f.service.save('reader', config)
       f.otherService.save('owner', config)
       assert.equal(f.ciphertext().includes(Buffer.from(original)), false)
       f.service.save('owner', { ...config, baseUrl: 'http://127.0.0.1:11435/v1', apiKey: undefined })
       assert.equal(f.secretCount(), 0)
-      assert.equal(f.service.get('reader')?.hasApiKey, true)
-      assert.equal(f.service.credentials('reader').apiKey === original, true)
+      if (kind === 'chat') {
+        assert.equal(f.secrets.get('reader', 'ai-provider-api-key') === original, true)
+        assert.equal(f.service.credentials('reader').apiKey, null)
+      } else {
+        assert.equal(f.service.get('reader')?.hasApiKey, true)
+        assert.equal(f.service.credentials('reader').apiKey === original, true)
+      }
       assert.equal(f.otherService.get('owner')?.hasApiKey, true)
       assert.equal(f.otherService.credentials('owner').apiKey === original, true)
     })
@@ -191,7 +207,12 @@ describe('local provider endpoint credential isolation', () => {
 
       const cloud = { kind: 'openai-compatible', baseUrl: 'https://first.example/v1', model: 'cloud', apiKey: original }
       f.service.save('owner', cloud)
-      const migrated = f.service.save('owner', { ...cloud, baseUrl: 'https://second.example/gateway', apiKey: undefined })
+      const newCloud = { ...cloud, baseUrl: 'https://second.example/gateway', apiKey: undefined }
+      if (kind === 'chat') {
+        assert.throws(() => f.service.save('owner', newCloud), AiInputError)
+        assert.equal(f.service.get('owner')?.baseUrl, cloud.baseUrl)
+      }
+      const migrated = f.service.save('owner', kind === 'chat' ? { ...newCloud, apiKey: original } : newCloud)
       assert.equal(migrated.hasApiKey, true)
       assert.equal(f.service.credentials('owner').apiKey === original, true)
       assert.throws(() => f.service.save('owner', {
@@ -221,8 +242,8 @@ describe('local provider endpoint credential isolation', () => {
       f.service.save('owner', { ...config, apiKey: original })
 
       // Seed the legacy form directly so the initial save cannot normalize it away.
-      const table = kind === 'chat' ? 'ai_provider_configs' : 'embedding_provider_configs'
-      f.db.prepare(`UPDATE ${table} SET base_url = ? WHERE user_id = ?`).run(`${config.baseUrl}#`, 'owner')
+      if (kind === 'chat') f.db.prepare('UPDATE study_partner_provider SET base_url = ? WHERE id = 1').run(`${config.baseUrl}#`)
+      else f.db.prepare('UPDATE embedding_provider_configs SET base_url = ? WHERE user_id = ?').run(`${config.baseUrl}#`, 'owner')
 
       const updated = f.service.save('owner', config)
 
@@ -247,8 +268,9 @@ describe('authenticated local endpoint credential updates', () => {
       const first = await upstream(t, original, replacement)
       const second = await upstream(t, original, replacement)
       const filename = join(dir, 'test.sqlite')
+      const secretKey = randomBytes(32)
       const app = await buildApp({
-        databasePath: filename, secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+        databasePath: filename, secretKey, logger: false, registerFeatureRoutes: false
       })
       const db = openDatabase(filename)
       t.after(async () => {
@@ -264,14 +286,39 @@ describe('authenticated local endpoint credential updates', () => {
       const reader = await provisionMemberSession(app, owner)
       const url = kind === 'chat' ? '/api/ai/provider' : '/api/embeddings/provider'
       const originalConfig = { kind: 'local', baseUrl: first.baseUrl, model: 'model', apiKey: original }
+      if (kind === 'embeddings') {
+        const legacyMember = db.prepare("SELECT id FROM users WHERE role = 'member'").get() as { id: string }
+        new EmbeddingProviderService(db, new SecretStore(db, secretKey)).save(
+          legacyMember.id, { ...originalConfig, apiKey: replacement }
+        )
+      }
       for (const session of [owner, reader]) {
         const saved = await app.inject({ method: 'PUT', url, headers: { cookie: session }, payload: originalConfig })
-        assert.equal(saved.statusCode, 200)
+        assert.equal(saved.statusCode, session === reader ? 403 : 200)
         assert.equal(saved.body.includes(original), false)
       }
-      const rows = db.prepare('SELECT ciphertext FROM user_secrets').all() as { ciphertext: Buffer }[]
-      assert.equal(rows.length, 2)
+      const rows = db.prepare('SELECT ciphertext FROM deployment_secrets').all() as { ciphertext: Buffer }[]
+      assert.equal(rows.length, 1, 'the active provider key must be stored at deployment scope')
       assert.equal(rows.some(row => row.ciphertext.includes(Buffer.from(original))), false)
+      if (kind === 'embeddings') {
+        const legacyCount = db.prepare('SELECT COUNT(*) AS count FROM user_secrets').get() as { count: number }
+        assert.equal(legacyCount.count, 1, 'the existing member key must remain the only legacy secret')
+        const discover = (cookie: string) => app.inject({
+          method: 'POST', url: '/api/providers/discover', headers: { cookie },
+          payload: { target: 'embedding', provider: 'local', baseUrl: first.baseUrl, refresh: true }
+        })
+        assert.equal((await discover(reader)).statusCode, 403)
+        const setRole = db.prepare("UPDATE users SET role = ? WHERE username = 'Reader'")
+        assert.equal(setRole.run('admin').changes, 1)
+        try {
+          const asAdmin = await discover(reader)
+          assert.equal(asAdmin.statusCode, 200)
+          assert.equal(first.requests.at(-1)?.credential, 'original', 'discovery must use the shared key, not that account’s legacy key')
+          assert.equal(asAdmin.body.includes(original) || asAdmin.body.includes(replacement), false)
+        } finally {
+          setRole.run('member')
+        }
+      }
 
       const changed = { kind: 'local', baseUrl: second.baseUrl, model: 'changed' }
       assert.equal((await app.inject({ method: 'PUT', url, payload: changed })).statusCode, 401)
@@ -288,9 +335,22 @@ describe('authenticated local endpoint credential updates', () => {
       assert.equal(persisted.json().provider.baseUrl, second.baseUrl)
       assert.equal(persisted.json().provider.hasApiKey, false)
       const other = await app.inject({ method: 'GET', url, headers: { cookie: reader } })
-      assert.equal(other.json().provider.baseUrl, first.baseUrl)
-      assert.equal(other.json().provider.hasApiKey, true)
-      assert.equal((db.prepare('SELECT count(*) AS total FROM user_secrets').get() as { total: number }).total, 1)
+      if (kind === 'chat') {
+        assert.deepEqual(other.json(), { available: true })
+        assert.equal((db.prepare('SELECT count(*) AS total FROM deployment_secrets').get() as { total: number }).total, 0)
+      } else {
+        assert.deepEqual(other.json(), { provider: null })
+        const legacyReader = db.prepare(`
+          SELECT config.user_id, config.base_url
+          FROM embedding_provider_configs AS config JOIN users ON users.id = config.user_id
+          WHERE users.role = 'member'
+        `).get() as { user_id: string; base_url: string } | undefined
+        assert.ok(legacyReader)
+        assert.equal(legacyReader.base_url, first.baseUrl)
+        assert.equal(new SecretStore(db, secretKey).get(legacyReader.user_id, 'embedding-provider-api-key') === replacement, true)
+        assert.equal((db.prepare('SELECT count(*) AS total FROM user_secrets').get() as { total: number }).total, 1)
+        assert.equal((db.prepare('SELECT count(*) AS total FROM deployment_secrets').get() as { total: number }).total, 0)
+      }
 
       if (kind === 'chat') {
         const conversation = (await app.inject({

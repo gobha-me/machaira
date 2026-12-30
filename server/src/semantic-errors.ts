@@ -11,6 +11,8 @@ export const SEMANTIC_FAILURE_MESSAGES = {
   cancelled_empty: 'Cancelled. No index has been built yet.',
   orphaned: 'Index rebuild stopped unexpectedly',
   rebuild_failed: 'Index rebuild failed. Try again.',
+  rebuild_provider_changed: 'Rebuild stopped because the embedding provider changed. Start a new rebuild.',
+  rebuild_corpus_changed: 'Rebuild stopped because the corpus permissions changed. Start a new rebuild.',
   request_cancelled: 'Embedding request was cancelled',
   request_timeout: 'Embedding request timed out',
   provider_network: 'Could not reach embedding provider. Check the connection and try again.',
@@ -63,3 +65,5 @@ export function storedFailure(code: string | null, message: string | null): Sema
   if (message?.startsWith('Provider returned an unsupported embedding dimension (')) return fixedFailure('response_unsupported_dimension')
   return knownFailure(message)
 }
+
+export class SemanticInputError extends Error {}

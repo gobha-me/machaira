@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { audit } from './audit'
-import { auditBodyText, auditFocus, auditReflow, auditSpacing } from './manualChecks'
+import { auditFocus, auditReflow, auditSpacing } from './manualChecks'
+import { auditBodyText } from './bodyTextChecks'
 import { variantJourneys, variantThemes, visitVariant, zoomViewport } from './fixtures/variantScreens'
 
 test.use({ viewport: zoomViewport, deviceScaleFactor: 2, reducedMotion: 'reduce', serviceWorkers: 'block' })

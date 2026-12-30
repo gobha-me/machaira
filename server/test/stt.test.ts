@@ -147,8 +147,11 @@ describe('STT configuration API', () => {
         { order: ['cloud'], local: null, cloud: { ...cloud, clearApiKey: true } }
       ]) {
         assert.equal((await app.inject({
-          method: 'PUT', url: '/api/stt/config', headers: { cookie: member }, payload
+          method: 'PUT', url: '/api/stt/config', headers: { cookie: owner }, payload
         })).statusCode, 400)
+        assert.equal((await app.inject({
+          method: 'PUT', url: '/api/stt/config', headers: { cookie: member }, payload
+        })).statusCode, 403)
       }
     } finally {
       await app.close()
@@ -557,7 +560,7 @@ describe('STT schema migration', () => {
     const db = openDatabase(filename)
     try {
       const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }
-      assert.equal(version.version, 19)
+      assert.equal(version.version, 21)
       db.prepare(`
         INSERT INTO stt_configs (user_id, provider_order_json, updated_at)
         VALUES ('user-1', '["browser"]', 1)

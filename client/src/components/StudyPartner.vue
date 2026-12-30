@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ScriptureTarget } from '@machaira/scripture'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useAuth } from '../stores/auth'
 import { useAiProvider } from '../stores/aiProvider'
 import { useChatConversations } from '../stores/chatConversations'
 import { useSettings } from '../stores/settings'
@@ -20,6 +21,8 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 
 const aiProvider = useAiProvider()
+const auth = useAuth()
+const memberUnavailable = computed(() => !aiProvider.available && !auth.isAdmin)
 const chats = useChatConversations()
 const settings = useSettings()
 const reducedMotion = useReducedMotion()
@@ -296,7 +299,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
           </div>
         </div>
       </div>
-      <span class="model">{{ aiProvider.provider?.model ?? 'not connected' }}</span>
+      <span class="availability">{{ aiProvider.available ? 'Available' : 'Unavailable' }}</span>
       <button
         v-if="closable"
         type="button"
@@ -320,6 +323,9 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
     <div
       ref="bodyEl"
       class="partner-body"
+      :tabindex="memberUnavailable ? 0 : undefined"
+      :role="memberUnavailable ? 'region' : undefined"
+      :aria-label="memberUnavailable ? 'Study Partner status' : undefined"
       :class="{ chatting: messages.length }"
       @scroll="trackScroll"
     >
@@ -332,17 +338,20 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
         </div>
       </div>
       <div
-        v-else-if="!aiProvider.provider"
+        v-else-if="!aiProvider.available"
         class="disabled-note"
       >
         <div class="dn-title serif">
-          Bring your own model
+          Study Partner is unavailable
         </div>
-        <p>
-          The study partner talks to an LLM — any OpenAI-compatible endpoint, Claude, or a local
-          model. Connect a provider in Settings to enable chat about this passage.
+        <p v-if="auth.isAdmin">
+          Connect a shared provider in Settings to enable chat for everyone.
+        </p>
+        <p v-else>
+          An administrator needs to configure Study Partner.
         </p>
         <button
+          v-if="auth.isAdmin"
           class="dn-btn"
           @click="openProviderSettings"
         >
@@ -491,13 +500,13 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
       <input
         v-model="chats.draft"
         aria-label="Ask the study partner"
-        :disabled="!aiProvider.provider || chats.sending || chats.loading"
-        :placeholder="aiProvider.provider ? `Ask about ${passage.reference}` : 'Connect a provider in Settings to chat'"
+        :disabled="!aiProvider.available || chats.sending || chats.loading"
+        :placeholder="aiProvider.available ? `Ask about ${passage.reference}` : 'Study Partner is unavailable'"
       >
       <VoiceInputButton
         v-model="chats.draft"
         label="study question"
-        :disabled="!aiProvider.provider || chats.sending || chats.loading"
+        :disabled="!aiProvider.available || chats.sending || chats.loading"
       />
       <button
         v-if="chats.sending"
@@ -514,7 +523,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
         type="submit"
         class="send"
         aria-label="Send question"
-        :disabled="!aiProvider.provider || chats.loading || !chats.draft.trim() || !passage.content"
+        :disabled="!aiProvider.available || chats.loading || !chats.draft.trim() || !passage.content"
       >
         →
       </button>
@@ -523,21 +532,21 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 </template>
 
 <style scoped>
-.partner { width: clamp(320px, 40vw, 430px); min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; background: var(--card); color: var(--ink); }
+.partner { --partner-body-font-size: 1rem; width: clamp(320px, 40vw, 430px); min-height: 0; flex-shrink: 0; display: flex; flex-direction: column; background: var(--card); color: var(--ink); }
 .partner button, .partner input { min-width: 44px; min-height: 44px; }
 .partner-topbar { height: 58px; flex-shrink: 0; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 16px; position: relative; }
 .mark { width: 8px; height: 8px; background: var(--accent); transform: rotate(45deg); flex-shrink: 0; }
 .ptitle { margin: 0; font-size: 14px; font-weight: 700; }
 .close-partner { flex-shrink: 0; border: 0; background: none; color: var(--ink); font-size: 22px; cursor: pointer; }
-.current-context { flex-shrink: 0; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 16px; color: var(--muted); overflow-wrap: anywhere; }
+.current-context { flex-shrink: 0; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: var(--partner-body-font-size); color: var(--muted); overflow-wrap: anywhere; }
 .spacer { flex: 1; }
-.model { color: var(--muted); font-size: 10.5px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.availability { color: var(--muted); font-size: 10.5px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-wrap { position: relative; }
 .history-toggle { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 11px; }
 .history-toggle:disabled { opacity: .45; cursor: default; }
 .history-menu { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; width: min(310px, 82vw); max-height: min(420px, 55dvh); overflow-y: auto; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); box-shadow: 0 16px 45px #0003; }
 .new-chat { width: 100%; margin-bottom: 6px; padding: 9px 10px; border: 1px dashed var(--line); border-radius: 7px; background: none; color: var(--accent); font-weight: 600; cursor: pointer; text-align: left; }
-.history-empty { padding: 12px 8px; color: var(--muted); font-size: 11.5px; }
+.history-empty { padding: 12px 8px; color: var(--muted); font-size: var(--partner-body-font-size); }
 .history-item { display: flex; align-items: center; border-radius: 7px; }
 .history-item.active { background: var(--soft); }
 .history-select { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 8px; border: 0; background: none; color: var(--ink); cursor: pointer; text-align: left; }
@@ -549,10 +558,11 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 .rename-form input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 6px; padding: 7px; background: var(--card); color: var(--ink); }
 .rename-form button { border: 0; background: none; color: var(--accent); cursor: pointer; font-size: 10.5px; }
 .partner-body { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; padding: 20px; display: flex; align-items: center; justify-content: center; }
+.partner-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .partner-body.chatting { display: block; padding: 18px 16px 28px; }
 .disabled-note { text-align: center; max-width: 300px; }
 .dn-title { font-size: 18px; margin-bottom: 8px; }
-.disabled-note p { font-size: 16px; line-height: 1.6; color: var(--muted); margin: 0 0 16px; overflow-wrap: anywhere; }
+.disabled-note p { font-size: var(--partner-body-font-size); line-height: 1.6; color: var(--muted); margin: 0 0 16px; overflow-wrap: anywhere; }
 .dn-btn { background: none; border: 1px solid var(--accent); color: var(--accent); border-radius: 8px; padding: 9px 16px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .messages { display: flex; flex-direction: column; gap: 16px; }
 .context-chip { align-self: center; max-width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -606,7 +616,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
     padding-block: var(--citation-top, 0px) var(--citation-bottom, 0px);
     margin-block: calc(-1 * var(--citation-top, 0px)) calc(-1 * var(--citation-bottom, 0px));
   }
-  .model { display: none; }
+  .availability { display: none; }
   .history-wrap { position: static; }
   .history-menu { right: 14px; top: calc(100% - 4px); width: min(340px, calc(100vw - 28px)); }
   .composer { padding: 12px 14px; }

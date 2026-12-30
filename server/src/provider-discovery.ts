@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
+import { STUDY_PARTNER_KEY } from './study-partner-provider.js'
+import { SHARED_EMBEDDING_KEY } from './shared-embedding-provider.js'
 
 export type DiscoveryTarget =
   | 'chat'
@@ -92,9 +94,7 @@ const TARGET_PROVIDERS: Record<DiscoveryTarget, Set<DiscoveryProvider>> = {
   'stt-local': new Set(['openai-compatible']),
   'stt-cloud': new Set(['openai-compatible', 'venice'])
 }
-const SECRET_NAMES: Record<DiscoveryTarget, string> = {
-  chat: 'ai-provider-api-key',
-  embedding: 'embedding-provider-api-key',
+const SECRET_NAMES: Record<Exclude<DiscoveryTarget, 'chat' | 'embedding'>, string> = {
   'tts-local': 'tts-local-api-key',
   'tts-cloud': 'tts-cloud-api-key',
   'stt-local': 'stt-local-api-key',
@@ -409,19 +409,23 @@ export class ProviderDiscoveryService {
 
   private resolveApiKey(userId: string, input: DiscoveryInput): string | null {
     if (input.apiKey !== undefined) return input.apiKey
-    const saved = this.savedIdentity(userId, input.target)
-    if (!saved || saved.provider !== input.provider || saved.baseUrl !== input.baseUrl) return null
-    return this.secrets.get(userId, SECRET_NAMES[input.target])
+    return this.db.transaction(() => {
+      const saved = this.savedIdentity(userId, input.target)
+      if (!saved || saved.provider !== input.provider || saved.baseUrl !== input.baseUrl) return null
+      if (input.target === 'chat') return this.secrets.getDeployment(STUDY_PARTNER_KEY)
+      if (input.target === 'embedding') return this.secrets.getDeployment(SHARED_EMBEDDING_KEY)
+      return this.secrets.get(userId, SECRET_NAMES[input.target])
+    })()
   }
 
   private savedIdentity(userId: string, target: DiscoveryTarget): { provider: string; baseUrl: string } | null {
     let row: { provider: string | null; base_url: string | null } | undefined
     if (target === 'chat') {
-      row = this.db.prepare('SELECT kind AS provider, base_url FROM ai_provider_configs WHERE user_id = ?')
-        .get(userId) as typeof row
+      row = this.db.prepare('SELECT kind AS provider, base_url FROM study_partner_provider WHERE id = 1')
+        .get() as typeof row
     } else if (target === 'embedding') {
-      row = this.db.prepare('SELECT kind AS provider, base_url FROM embedding_provider_configs WHERE user_id = ?')
-        .get(userId) as typeof row
+      row = this.db.prepare('SELECT kind AS provider, base_url FROM shared_embedding_provider WHERE id = 1')
+        .get() as typeof row
     } else {
       const tier = target.endsWith('-local') ? 'local' : 'cloud'
       const table = target.startsWith('tts-') ? 'tts_configs' : 'stt_configs'
@@ -604,7 +608,7 @@ export class ProviderDiscoveryService {
       if (signal.aborted) {
         throw new ProviderDiscoveryError('Provider model discovery timed out or was cancelled', 'provider_timeout')
       }
-      throw new ProviderDiscoveryError(`Could not reach provider: ${(error as Error).message}`, 'provider_unreachable')
+      throw new ProviderDiscoveryError('Could not reach provider. Check the provider settings and try again.', 'provider_unreachable')
     }
   }
 

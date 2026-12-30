@@ -50,13 +50,14 @@ describe('Settings and Reader voice parity', () => {
 
   const chosen = { voiceURI: 'chosen-voice', name: 'Chosen voice', lang: 'en', localService: true, default: false }
   const deviceDefault = { voiceURI: 'default-voice', name: 'Default voice', lang: 'en', localService: true, default: true }
-  const scenarios: { preference: string | null; available: boolean; order: TtsTier[]; expected: 'chosen' | 'local' | 'default' }[] = [
+  const scenarios: { preference: string | null; available: boolean; order: TtsTier[]; expected: 'chosen' | 'local' | 'default' | 'disabled' }[] = [
     { preference: chosen.voiceURI, available: true, order: ['local', 'browser'], expected: 'chosen' },
     { preference: chosen.voiceURI, available: true, order: ['browser'], expected: 'chosen' },
     { preference: null, available: true, order: ['local', 'browser'], expected: 'local' },
     { preference: chosen.voiceURI, available: false, order: ['local', 'browser'], expected: 'local' },
     { preference: null, available: true, order: ['browser'], expected: 'default' },
-    { preference: chosen.voiceURI, available: false, order: ['browser'], expected: 'default' }
+    { preference: chosen.voiceURI, available: false, order: ['browser'], expected: 'default' },
+    { preference: chosen.voiceURI, available: true, order: [], expected: 'disabled' }
   ]
 
   it.each(scenarios)('uses $expected with preference=$preference available=$available order=$order', async ({ preference, available, order, expected }) => {
@@ -77,6 +78,7 @@ describe('Settings and Reader voice parity', () => {
     const settings = useSettings(pinia)
     settings.browserVoiceURI = preference
     const config = useTtsProvider(pinia)
+    config.ready = true
     config.config = {
       order: [...order], remoteAudioCacheSize: 4, cloud: null,
       local: order.includes('local') ? {
@@ -98,10 +100,14 @@ describe('Settings and Reader voice parity', () => {
       verses: [{ n: 1, text: chapterText, notes: [], crossReferences: [], segments: [{ kind: 'text', text: chapterText }] }]
     }
 
-    function expectSpeech(text: string) {
-      if (expected === 'local') {
+    function expectSpeech(text: string, module?: string) {
+      if (expected === 'disabled') {
+        expect(speech).not.toHaveBeenCalled()
         expect(utterances).toHaveLength(0)
-        expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal))
+      } else if (expected === 'local') {
+        expect(utterances).toHaveLength(0)
+        if (module) expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal), module)
+        else expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal))
       } else {
         expect(speech).not.toHaveBeenCalled()
         expect(utterances).toHaveLength(1)
@@ -113,10 +119,14 @@ describe('Settings and Reader voice parity', () => {
     const preview = mount(SettingsScreen, { global: { plugins: [pinia] } })
     try {
       await flushPromises()
+      if (expected === 'disabled') {
+        expect(preview.get<HTMLButtonElement>('#tts-test-voice').element.disabled).toBe(true)
+        expect(preview.get<HTMLButtonElement>('button.hear-verse').element.disabled).toBe(true)
+      }
       await preview.get('#tts-test-voice').trigger('click')
       expectSpeech(sampleText)
       await flushPromises()
-      if (expected !== 'local') expect(preview.text()).toContain('Voice sample complete')
+      if (expected === 'chosen' || expected === 'default') expect(preview.text()).toContain('Voice sample complete')
       expect(reader.data?.verses[0]?.text).toBe(chapterText)
       expect(reader.selectedVerse).toBeNull()
       expect(settings.browserVoiceURI).toBe(preference)
@@ -131,8 +141,9 @@ describe('Settings and Reader voice parity', () => {
 
     const read = mount(ReadScreen, { attachTo: document.body, global: { plugins: [pinia] } })
     try {
+      if (expected === 'disabled') expect(read.get<HTMLButtonElement>('button.listen').element.disabled).toBe(true)
       await read.get('button.listen').trigger('click')
-      expectSpeech(chapterText)
+      expectSpeech(chapterText, 'KJV')
     } finally {
       read.unmount()
     }

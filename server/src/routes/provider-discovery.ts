@@ -30,6 +30,13 @@ export async function registerProviderDiscovery(
       }
     }
   }, async (request, reply) => {
+    const body = request.body
+    if (request.authUser?.role !== 'admin' && body && typeof body === 'object' && 'target' in body
+      && (body.target === 'chat' || body.target === 'embedding'
+        || body.target === 'tts-local' || body.target === 'tts-cloud'
+        || body.target === 'stt-local' || body.target === 'stt-cloud')) {
+      return reply.code(403).send({ error: 'Administrator access required' })
+    }
     const abort = new AbortController()
     request.raw.once('aborted', () => abort.abort())
     reply.raw.once('close', () => {

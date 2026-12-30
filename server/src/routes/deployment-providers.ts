@@ -13,5 +13,8 @@ export async function registerDeploymentProviders(
         keyGenerator: (request) => request.authUser?.id ?? request.ip
       }
     }
-  }, async () => ({ providers: await providers.list() }))
+  }, async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
+    return { providers: await providers.list() }
+  })
 }

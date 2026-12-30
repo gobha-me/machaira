@@ -124,28 +124,42 @@ describe('AI provider API', () => {
       assert.doesNotMatch(saved.body, /secret-provider-token/)
 
       const memberCookie = await provisionMemberSession(app, ownerCookie)
+      const member = { cookie: memberCookie }
       assert.deepEqual((await app.inject({
-        method: 'GET', url: '/api/ai/provider', headers: { cookie: memberCookie }
-      })).json(), { provider: null })
-      const memberConversation = (await app.inject({
-        method: 'POST', url: '/api/ai/conversations', headers: { cookie: memberCookie }
-      })).json().conversation
+        method: 'GET', url: '/api/ai/provider', headers: member
+      })).json(), { available: true })
       assert.equal((await app.inject({
-        method: 'POST', url: `/api/ai/conversations/${memberConversation.id}/messages`,
-        headers: { cookie: memberCookie }, payload: chatPayload
-      })).statusCode, 400)
+        method: 'PUT', url: '/api/ai/provider', headers: member,
+        payload: { kind: 'local', model: 'unauthorized-change' }
+      })).statusCode, 403)
+      assert.equal((await app.inject({
+        method: 'DELETE', url: '/api/ai/provider', headers: member
+      })).statusCode, 403)
+      const ownerState = await app.inject({
+        method: 'GET', url: '/api/ai/provider', headers: { cookie: ownerCookie }
+      })
+      assert.deepEqual(ownerState.json(), { available: true, provider: saved.json().provider })
+      assert.equal(ownerState.headers['cache-control'], 'no-store')
 
       const preserved = await app.inject({
         method: 'PUT', url: '/api/ai/provider', headers: { cookie: ownerCookie },
-        payload: { kind: 'openai-compatible', baseUrl: 'https://gateway.example/v1', model: 'new-model' }
+        payload: { kind: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', model: 'new-model' }
       })
       assert.equal(preserved.json().provider.hasApiKey, true)
+      const changed = await app.inject({
+        method: 'PUT', url: '/api/ai/provider', headers: { cookie: ownerCookie },
+        payload: { kind: 'openai-compatible', baseUrl: 'https://gateway.example/v1', model: 'new-model' }
+      })
+      assert.equal(changed.statusCode, 400)
+      assert.equal((await app.inject({
+        method: 'GET', url: '/api/ai/provider', headers: { cookie: ownerCookie }
+      })).json().provider.baseUrl, 'https://api.openai.com/v1')
       assert.equal((await app.inject({
         method: 'DELETE', url: '/api/ai/provider', headers: { cookie: ownerCookie }
       })).statusCode, 204)
       assert.deepEqual((await app.inject({
         method: 'GET', url: '/api/ai/provider', headers: { cookie: ownerCookie }
-      })).json(), { provider: null })
+      })).json(), { available: false, provider: null })
     } finally {
       await app.close()
     }
@@ -191,6 +205,43 @@ describe('AI provider API', () => {
 })
 
 describe('AI provider streaming', () => {
+  it('uses the deployment credential for a member without granting access to their conversation', async (t) => {
+    const requests: (string | undefined)[] = []
+    const upstream = await listen((request, response) => {
+      requests.push(request.headers.authorization)
+      request.resume()
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end('data: {"choices":[{"delta":{"content":"Shared reply"}}]}\n\ndata: [DONE]\n\n')
+    })
+    t.after(upstream.close)
+    const app = await buildApp({
+      databasePath: ':memory:', secretKey: randomBytes(32), logger: false, registerFeatureRoutes: false
+    })
+    t.after(() => app.close())
+    const owner = { cookie: cookie(await app.inject({
+      method: 'POST', url: '/api/auth/bootstrap',
+      payload: { username: 'Owner', password: 'correct horse battery staple' }
+    })) }
+    const member = { cookie: await provisionMemberSession(app, owner.cookie) }
+    assert.equal((await app.inject({
+      method: 'PUT', url: '/api/ai/provider', headers: owner,
+      payload: { kind: 'openai-compatible', baseUrl: upstream.baseUrl, model: 'test', apiKey: 'test-only-shared-key' }
+    })).statusCode, 200)
+    const created = await app.inject({ method: 'POST', url: '/api/ai/conversations', headers: member })
+    const url = `/api/ai/conversations/${created.json().conversation.id}`
+    const reply = await app.inject({ method: 'POST', url: `${url}/messages`, headers: member, payload: chatPayload })
+    assert.equal(reply.statusCode, 200)
+    assert.match(reply.body, /event: done/)
+    assert.deepEqual(requests, ['Bearer test-only-shared-key'])
+    assert.doesNotMatch(reply.body, /test-only-shared-key/)
+    for (const method of ['GET', 'DELETE'] as const) {
+      assert.equal((await app.inject({ method, url, headers: owner })).statusCode, 404)
+    }
+    assert.deepEqual((await app.inject({ url: '/api/ai/conversations', headers: owner })).json(), { conversations: [] })
+    assert.equal((await app.inject({ url, headers: member })).statusCode, 200)
+  })
+
+
   it('persists failed Anthropic replies with only valid text and allows the owner to retry', async (t) => {
     let frames = ''
     const upstream = await listen((request, response) => {
@@ -451,7 +502,7 @@ describe('AI provider streaming', () => {
       for (kind of ['anthropic', 'openai-compatible'] as const) {
         const configured = await app.inject({
           method: 'PUT', url: '/api/ai/provider', headers: { cookie: session },
-          payload: { kind, baseUrl: upstream.baseUrl, model: 'test', apiKey: 'key' }
+          payload: { kind, baseUrl: upstream.baseUrl, model: 'test', apiKey: marker }
         })
         assert.equal(configured.statusCode, 200)
         const conversation = (await app.inject({
@@ -481,7 +532,8 @@ describe('AI provider streaming', () => {
           })
           assert.equal(saved.json().conversation.messages.at(-1).error, message)
           assert.doesNotMatch(saved.body, new RegExp(marker))
-          assert.match(JSON.stringify(diagnostics.slice(previousLogs)), new RegExp(marker), 'diagnostic is server-only')
+          assert.deepEqual(diagnostics.slice(previousLogs), [{ providerStatus: status }])
+          assert.doesNotMatch(JSON.stringify(diagnostics), new RegExp(marker))
         }
       }
     } finally {
@@ -510,7 +562,7 @@ describe('AI provider migration', () => {
     const db = openDatabase(filename)
     try {
       const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number }
-      assert.equal(version.version, 19)
+      assert.equal(version.version, 21)
       db.prepare(`
         INSERT INTO ai_provider_configs (user_id, kind, base_url, model, updated_at)
         VALUES ('user-1', 'local', 'http://localhost:11434/v1', 'llama', 1)

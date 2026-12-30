@@ -49,6 +49,8 @@ export interface ModuleInfo {
   format: 'bundled' | 'standalone' | 'reference'
   coverageSummary: string
   aiEligibility: 'public-domain' | 'review-required'
+  /** Opaque identity for the installed source shown in the consent prompt. */
+  corpusSourceIdentity?: string
 }
 
 export interface RepositoryDiagnostic {
@@ -314,6 +316,10 @@ export interface TtsConfig {
   local: TtsEndpointConfig | null
   cloud: TtsEndpointConfig | null
   remoteAudioCacheSize: number
+  enabledProviders?: TtsTier[]
+  localProviderVersion?: string
+  personalOrder?: boolean
+  voices?: { approved: string[]; default: string; selected: string | null }
 }
 
 export interface TtsEndpointInput {
@@ -323,6 +329,15 @@ export interface TtsEndpointInput {
   voice: string
   apiKey?: string
   clearApiKey?: boolean
+}
+
+export interface TtsSettingsInput {
+  order: TtsTier[]
+  remoteAudioCacheSize: number
+  voice?: string | null
+  localProviderVersion?: string
+  local?: TtsEndpointInput | null
+  cloud?: TtsEndpointInput | null
 }
 
 export type SttTier = 'browser' | 'local' | 'cloud'
@@ -340,6 +355,7 @@ export interface SttConfig {
   order: SttTier[]
   local: SttEndpointConfig | null
   cloud: SttEndpointConfig | null
+  enabledProviders?: SttTier[]
 }
 
 export interface SttEndpointInput {
@@ -610,6 +626,7 @@ export interface ApiErrorBody {
   message?: string
   code?: string
   nextAllowedAt?: number
+  config?: TtsConfig
 }
 
 export class ApiError extends Error {
@@ -693,8 +710,10 @@ export const api = {
     return (await getJson<{ preferences: Record<string, boolean> }>('/api/corpus/preferences')).preferences
   },
 
-  async setCorpusPreference(module: string, enabled: boolean): Promise<void> {
-    await requestJson('/api/corpus/preferences', json('PUT', { module, enabled, licenseAcknowledged: enabled }))
+  async setCorpusPreference(module: string, enabled: boolean, sourceIdentity?: string): Promise<void> {
+    await requestJson('/api/corpus/preferences', json('PUT', {
+      module, enabled, licenseAcknowledged: enabled, sourceIdentity: enabled ? sourceIdentity : undefined
+    }))
   },
 
   async books(module: string): Promise<BookEntry[]> {
@@ -838,8 +857,8 @@ export const api = {
     )
   },
 
-  async aiProvider(): Promise<AiProviderConfig | null> {
-    return (await getJson<{ provider: AiProviderConfig | null }>('/api/ai/provider')).provider
+  async aiProvider(): Promise<{ available: boolean; provider?: AiProviderConfig | null }> {
+    return getJson('/api/ai/provider')
   },
 
   async saveAiProvider(input: {
@@ -863,19 +882,14 @@ export const api = {
     return (await getJson<{ config: TtsConfig }>('/api/tts/config')).config
   },
 
-  async saveTtsConfig(input: {
-    order: TtsTier[]
-    local: TtsEndpointInput | null
-    cloud: TtsEndpointInput | null
-    remoteAudioCacheSize: number
-  }): Promise<TtsConfig> {
+  async saveTtsConfig(input: TtsSettingsInput): Promise<TtsConfig> {
     return (await requestJson<{ config: TtsConfig }>(
       '/api/tts/config', json('PUT', input)
     )).config
   },
 
-  async ttsSpeech(provider: 'local' | 'cloud', text: string, signal?: AbortSignal): Promise<Blob> {
-    const response = await request('/api/tts/speech', { ...json('POST', { provider, text }), signal })
+  async ttsSpeech(provider: 'local' | 'cloud', text: string, signal?: AbortSignal, module?: string): Promise<Blob> {
+    const response = await request('/api/tts/speech', { ...json('POST', { provider, text, module }), signal })
     if (!response.ok) {
       throw new ApiError(
         response.status,

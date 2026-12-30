@@ -4,7 +4,9 @@ import {
   type EmbeddingProviderService,
   SemanticInputError,
   SemanticRebuildLimitError,
+  SharedEmbeddingProviderService,
   type SemanticIndexService,
+  type SemanticIndexStatus,
   SemanticStateError
 } from '../semantic.js'
 import { storedFailure } from '../semantic-errors.js'
@@ -17,55 +19,67 @@ function inputError(reply: FastifyReply, error: unknown): FastifyReply | null {
   return null
 }
 
+function statusView(status: SemanticIndexStatus, administrator: boolean): SemanticIndexStatus {
+  return administrator ? status : { ...status, model: null }
+}
+
 export async function registerSemantic(
   app: FastifyInstance,
-  providers: EmbeddingProviderService,
-  index: SemanticIndexService
+  providers: EmbeddingProviderService | SharedEmbeddingProviderService,
+  index: SemanticIndexService,
+  search: Pick<SemanticIndexService, 'search'> = index
 ): Promise<void> {
   app.get('/api/embeddings/provider', async (request) => ({
-    provider: providers.get(request.authUser!.id)
+    provider: request.authUser?.role === 'admin' ? providers.get(request.authUser.id) : null
   }))
 
   app.put<{ Body: unknown }>('/api/embeddings/provider', async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     try {
-      return { provider: providers.save(request.authUser!.id, request.body) }
+      return { provider: providers instanceof SharedEmbeddingProviderService
+        ? providers.save(request.body) : providers.save(request.authUser.id, request.body) }
     } catch (error) {
       return inputError(reply, error) ?? Promise.reject(error)
     }
   })
 
   app.delete('/api/embeddings/provider', async (request, reply) => {
-    providers.remove(request.authUser!.id)
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
+    if (providers instanceof SharedEmbeddingProviderService) providers.remove()
+    else providers.remove(request.authUser.id)
     return reply.code(204).send()
   })
 
   app.get('/api/semantic-index', async (request) => ({
-    index: await index.status(request.authUser!.id)
+    index: statusView(await index.status(request.authUser!.id), request.authUser?.role === 'admin')
   }))
 
   app.get('/api/corpus/preferences', async (request) => ({
-    preferences: index.corpusPreferences(request.authUser!.id)
+    preferences: await index.readCorpusPreferences(request.authUser!.id)
   }))
 
   app.put<{ Body: unknown }>('/api/corpus/preferences', async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     try {
-      return { preference: index.setCorpusPreference(request.authUser!.id, request.body) }
+      return { preference: await index.writeCorpusPreference(request.authUser.id, request.body) }
     } catch (error) {
       return inputError(reply, error) ?? Promise.reject(error)
     }
   })
 
   app.post('/api/semantic-index/rebuild', async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     try {
-      return reply.code(202).send({ index: await index.rebuild(request.authUser!.id) })
+      return reply.code(202).send({ index: await index.rebuild(request.authUser.id) })
     } catch (error) {
       return inputError(reply, error) ?? Promise.reject(error)
     }
   })
 
   app.post('/api/semantic-index/cancel', async (request, reply) => {
+    if (request.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     try {
-      return { index: await index.cancel(request.authUser!.id) }
+      return { index: await index.cancel(request.authUser.id) }
     } catch (error) {
       return inputError(reply, error) ?? Promise.reject(error)
     }
@@ -82,7 +96,7 @@ export async function registerSemantic(
     }
   }, async (request, reply) => {
     try {
-      return { results: await index.search(request.authUser!.id, request.body) }
+      return { results: await search.search(request.authUser!.id, request.body) }
     } catch (error) {
       return inputError(reply, error) ?? Promise.reject(error)
     }

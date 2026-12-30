@@ -6,14 +6,15 @@
   .caps { text-transform: uppercase; }
 </style>
 <body id="body">
+  This text directly belongs to the body.
   <main>
     <p id="boundary">Readable at both minimums.</p>
-    <p id="small" class="small">Small.</p>
+    <p id="small" class="small">This paragraph is too small.</p>
     <p id="tight" style="font-size: 20px; line-height: 29.9px">Too tight for this size.</p>
     <p id="normal" style="line-height: normal">No guaranteed minimum.</p>
     <section class="caps"><p id="caps">Inherited transform.</p></section>
-    <span class="verse"><span id="reading" data-selection-text class="small">Verse text.</span></span>
-    <p hidden class="small">Hidden paragraph.</p>
+    <span class="verse"><span id="reading" data-selection-text class="small">Verse text is rendered here.</span></span>
+    <p hidden class="small">This hidden paragraph has small text.</p>
     <button class="small">Go</button>
   </main>
 </body>

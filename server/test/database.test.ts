@@ -34,7 +34,7 @@ it('upgrades v11 reader data to v12 and persists account-scoped opt-outs with fo
     const migrated = openDatabase(filename)
     try {
       assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 11 ORDER BY version').all(), [
-        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }
+        { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }, { version: 20 }, { version: 21 }
       ])
       assert.deepEqual(migrated.prepare('SELECT * FROM reading_cursors').all(), [{
         user_id: 'reader', module_name: 'WEB', book: 'Gen', chapter: 2, updated_at: 100
@@ -95,7 +95,7 @@ it('does not record a failed v12 migration and can retry without losing v11 read
 
     const retried = openDatabase(filename)
     try {
-      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
+      assert.deepEqual(retried.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 21 })
       assert.deepEqual(retried.prepare('SELECT chapter FROM reading_cursors').get(), { chapter: 2 })
       assert.deepEqual(retried.prepare('SELECT * FROM embedding_provider_opt_outs').all(), [])
     } finally { retried.close() }
@@ -130,7 +130,7 @@ it('upgrades v12 accounts without forcing password changes or setup and preserve
   const migrated = openDatabase(filename)
   try {
     assert.deepEqual(migrated.prepare('SELECT version FROM schema_migrations WHERE version >= 12 ORDER BY version').all(), [
-      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }
+      { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }, { version: 20 }, { version: 21 }
     ])
     assert.deepEqual(migrated.prepare('SELECT * FROM users ORDER BY id').all(), [
       {
@@ -167,6 +167,14 @@ it('adds nullable batch checkpoints to v17 without changing ready or interrupted
       DROP TABLE pinned_scripture_translations;
       ALTER TABLE semantic_index_runs DROP COLUMN checkpoint_json;
       ALTER TABLE semantic_index_runs DROP COLUMN restart_status;
+      DROP TABLE shared_semantic_active_index;
+      DROP TABLE shared_semantic_chunks;
+      DROP TABLE shared_semantic_index_runs;
+      DROP TABLE shared_semantic_manual_starts;
+      DROP TABLE shared_corpus_module_preferences;
+      DROP TABLE shared_embedding_provider;
+      DROP TABLE study_partner_provider;
+      DROP TABLE deployment_secrets;
       DELETE FROM schema_migrations WHERE version >= 18;
       INSERT INTO semantic_index_runs
         (id, user_id, provider_signature, module_signature, dimension, status, chunk_count, planned, created_at, completed_at)
@@ -194,7 +202,7 @@ it('adds nullable batch checkpoints to v17 without changing ready or interrupted
 
   const migrated = openDatabase(filename)
   try {
-    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
+    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 21 })
     const rows = migrated.prepare('SELECT * FROM semantic_index_runs ORDER BY id').all() as Array<Record<string, unknown>>
     assert.deepEqual(rows.map(({ checkpoint_json, restart_status }) => ({ checkpoint_json, restart_status })), [
       { checkpoint_json: null, restart_status: null }, { checkpoint_json: null, restart_status: null }
@@ -219,7 +227,15 @@ it('adds visibility metadata to v18 without changing existing accounts or prefer
     initial.exec(`
       DROP TABLE hidden_scripture_translations;
       DROP TABLE pinned_scripture_translations;
-      DELETE FROM schema_migrations WHERE version = 19;
+      DROP TABLE shared_semantic_active_index;
+      DROP TABLE shared_semantic_chunks;
+      DROP TABLE shared_semantic_index_runs;
+      DROP TABLE shared_semantic_manual_starts;
+      DROP TABLE shared_corpus_module_preferences;
+      DROP TABLE shared_embedding_provider;
+      DROP TABLE study_partner_provider;
+      DROP TABLE deployment_secrets;
+      DELETE FROM schema_migrations WHERE version >= 19;
       INSERT INTO users (id, username, username_normalized, password_hash, role, created_at)
         VALUES ('reader', 'Reader', 'reader', 'hash', 'member', 1);
       INSERT INTO user_preferences VALUES ('reader', '{"defaultModuleName":"WEB"}', 100);
@@ -227,7 +243,7 @@ it('adds visibility metadata to v18 without changing existing accounts or prefer
   } finally { initial.close() }
   const migrated = openDatabase(filename)
   try {
-    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 19 })
+    assert.deepEqual(migrated.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(), { version: 21 })
     assert.deepEqual(migrated.prepare('SELECT * FROM hidden_scripture_translations').all(), [])
     assert.deepEqual(migrated.prepare('SELECT * FROM pinned_scripture_translations').all(), [])
     assert.deepEqual(migrated.prepare('SELECT * FROM user_preferences').all(), [

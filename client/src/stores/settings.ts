@@ -101,6 +101,7 @@ function defaults(): ReaderPreferences {
     alwaysCite: true,
     showFootnotes: true,
     showStrongs: false,
+    tapWordForTools: true,
     studyPartnerOpen: false,
     simpleMode: false,
     defaultModuleName: null,
@@ -285,6 +286,7 @@ export const useSettings = defineStore('settings', {
         | 'alwaysCite'
         | 'showFootnotes'
         | 'showStrongs'
+        | 'tapWordForTools'
         | 'studyPartnerOpen'
     ) {
       const dismissed = this.dismissDyslexiaPresetIf(key === 'extraSpacing')

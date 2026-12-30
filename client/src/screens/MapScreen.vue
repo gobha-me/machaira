@@ -377,15 +377,16 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .similarity-controls { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin: 16px 0 20px; }
 .check { flex-direction: row; align-items: center; min-height: 44px; }
 input { accent-color: var(--accent); }
-.notice { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.notice { color: var(--muted); font-size: 1rem; line-height: 1.5; }
 .map-card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 18px 20px 14px; }
 .map-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 h2 { font-size: 14px; font-weight: 600; margin: 0; }
-.map-meta > span { font-size: 11px; color: var(--muted); text-align: right; }
+.map-meta > span { font-size: 1rem; line-height: 1.5; color: var(--muted); text-align: right; }
 .hover-detail { min-height: 34px; font-size: 16px; line-height: 1.5; color: var(--muted); margin: 6px 0 10px; }
 .legend { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 10px; color: var(--muted); }
 .line-sample { width: 36px; border-top: 2px solid var(--ink); }
 .line-sample.dashed { border-top-style: dashed; }
+.line-sample + span { font-size: 1rem; line-height: 1.5; }
 .spectrum { width: 120px; height: 3px; background: linear-gradient(90deg, hsl(25 60% 48%), hsl(120 60% 48%), hsl(210 60% 48%), hsl(285 60% 48%)); }
 .spectrum.similarity { background: linear-gradient(90deg, hsl(265 65% 48%), hsl(155 65% 48%), hsl(45 65% 48%)); }
 .map-explanation, .credits, .list-help { font-size: 16px; color: var(--muted); line-height: 1.7; }

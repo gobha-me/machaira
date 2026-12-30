@@ -88,12 +88,50 @@ Other ways to run it:
 
 Details for all of these are in [Self-Hosting](https://github.com/gobha-me/machaira/wiki/Self-Hosting).
 
+### Upgrading to the shared Study Partner provider
+
+Before upgrading, stop the app and back up its SQLite database and
+deployment secret key together using your existing backup process. Keep the
+backup protected and verify it can be restored. On first startup, the saved
+provider and key from the earliest-created administrator with a configuration
+become shared. Other users' saved configurations and keys are retained in the
+database. Chat history remains personal.
+
+Check **Settings → Administration → Study Partner provider** after upgrading.
+If no administrator had a saved configuration, set up a provider there. If
+you need to roll back, restore the pre-upgrade database and its matching secret
+key with the previous version of the app.
+
+### Upgrading to shared semantic search
+
+Before upgrading, follow the database and secret-key backup procedure above.
+To roll back, restore the pre-upgrade database backup and use the same secret
+key with the previous version of the app.
+
+The upgrade uses the saved embedder from the earliest-created administrator
+who configured one, and carries over their enabled, acknowledged opt-ins for
+installed, eligible modules. Without a saved embedder, the earliest-created
+administrator supplies the opt-ins. Existing per-user records are retained.
+
+A compatible ready index may carry over after its cached text is checked
+against the installed content. If the check cannot verify it or any indexed
+module falls outside the shared eligible set, the whole index stays in the
+legacy tables and an administrator must rebuild it. If a module's cached text
+does not match the installed edition, an administrator must also confirm its
+new consent. A compatible promoted subset can serve its existing modules. Rebuild to include any eligible modules it did not index.
+Changes to the eligible set after promotion mark the index stale.
+
+In **Settings → Administration**, verify the shared embeddings provider and
+check the index status. Use the Library to review the shared indexing choices.
+Enabling a review-required module still needs an explicit administrator
+acknowledgement of the installed source and its license.
+
 ## Bring your own models (optional)
 
 Reading, study, exact search and the library need no AI provider. The rest is opt-in and set up in **Settings**.
 
-- **Study partner.** Connect an OpenAI-compatible service, Anthropic, or a local server such as Ollama.
-- **Semantic search.** Uses a separate embeddings provider, so it can differ from your chat provider.
+- **Study partner.** An administrator connects an OpenAI-compatible service, Anthropic, or a local server such as Ollama in **Settings → Administration**.
+- **Semantic search.** An administrator configures a shared embeddings provider and rebuilds the index in **Settings → Administration**. Members search the shared index.
 - **Voice.** Read-aloud and voice input use an order you set: browser, local (Speaches, Kokoro) or cloud. Cloud stays off until you add it.
 - **Your keys.** Provider keys are encrypted and used only on the server.
 

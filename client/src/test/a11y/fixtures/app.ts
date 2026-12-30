@@ -59,10 +59,10 @@ const connections: ConnectionsPayload = {
   semanticState: 'ready', warnings: []
 }
 
-export async function mockApp(context: BrowserContext, theme: Theme | 'eink', firstSignIn = false, { accent = '#8A3B34', compare = false, readerFont, startAnonymous = false, visibility = false }: { accent?: string; compare?: boolean; startAnonymous?: boolean; visibility?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend' } = {}) {
+export async function mockApp(context: BrowserContext, theme: Theme | 'eink', firstSignIn = false, { accent = '#8A3B34', compare = false, readerFont, startAnonymous = false, visibility = false, role = 'member' }: { accent?: string; compare?: boolean; startAnonymous?: boolean; visibility?: boolean; readerFont?: 'atkinson' | 'opendyslexic' | 'lexend'; role?: 'admin' | 'member' } = {}) {
   const preferences = { preferences: { theme, accent, defaultModuleName: 'WEB', ...(readerFont ? { readerFont } : {}) }, updated_at: now }
   let savedPreferences: UserPreferences = preferences
-  const user = { id: 'audit', username: 'Audit reader', role: 'member', mustChangePassword: firstSignIn, setupCompleted: !firstSignIn }
+  const user = { id: 'audit', username: 'Audit reader', role, mustChangePassword: firstSignIn, setupCompleted: !firstSignIn }
   const unexpected: string[] = []
   const blocked = new Set<string>()
   await context.addInitScript(({ preferences }) => {
@@ -76,6 +76,7 @@ export async function mockApp(context: BrowserContext, theme: Theme | 'eink', fi
     .map(module => module.installed && module.kind === 'scripture' ? { ...module, visible: true } : module)
   const responses: Record<string, unknown> = {
     'GET /api/auth/status': startAnonymous ? { state: 'anonymous' } : { state: 'authenticated', user },
+    ...(role === 'admin' ? { 'GET /api/users': { users: [user] } } : {}),
     'GET /api/me/preferences': preferences,
     'GET /api/me/reading-cursor': null,
     'GET /api/catalog': { modules: catalogModules, diagnostics: { refreshedAt: now, usedCachedCatalog: false,
@@ -90,7 +91,7 @@ export async function mockApp(context: BrowserContext, theme: Theme | 'eink', fi
     'GET /api/notes': { notes: [{ id: 'note-1', title: 'Creation reflection', body: 'A reflection on creation.',
       tags: ['creation'], refs: ['Genesis 1:1'], createdAt: now, updatedAt: now }] },
     'GET /api/highlights': { highlights: [{ key: 'WEB/Gen/1/2', color: 'rgba(201,162,39,0.25)' }] },
-    'GET /api/ai/provider': { provider: null },
+    'GET /api/ai/provider': { available: false },
     'GET /api/embeddings/provider': { provider: { kind: 'local', baseUrl: 'http://fixture.invalid', model: 'fixture-embedding', batchSize: 32, hasApiKey: false } },
     'GET /api/semantic-index': { index },
     'GET /api/tts/config': { config: { order: ['browser'], local: null, cloud: null, remoteAudioCacheSize: 4 } },

@@ -56,6 +56,11 @@ import {
 
 const ui = useUi()
 const semanticSection = ref<HTMLElement | null>(null)
+type SettingsTab = 'preferences' | 'administration'
+const activeTab = ref<SettingsTab>('preferences')
+const preferencesTab = ref<HTMLButtonElement | null>(null)
+const administrationTab = ref<HTMLButtonElement | null>(null)
+const studyPartnerAdminSection = ref<HTMLElement | null>(null)
 const studyPartnerSection = ref<HTMLElement | null>(null)
 const settings = useSettings()
 const selectedAccent = computed(() => settings.effectiveAccent.toUpperCase())
@@ -83,6 +88,7 @@ const {
   startVerse: () => null,
   browserVoice: () => settings.browserVoiceURI ?? null
 })
+watch(() => ttsProvider.ready, ready => { if (!ready) stopVoiceTest() })
 const exporting = ref(false)
 const importing = ref(false)
 const importDone = ref(false)
@@ -100,6 +106,8 @@ const embeddingModel = ref(semanticIndex.provider?.model ?? '')
 const embeddingBatchSize = ref(semanticIndex.provider?.batchSize ?? 32)
 const embeddingApiKey = ref('')
 const embeddingMessage = ref('')
+let embeddingEdited = false
+let embeddingInitialized = false
 const browserTtsPriority = ref(priorityOf('browser'))
 const localTtsPriority = ref(priorityOf('local'))
 const cloudTtsPriority = ref(priorityOf('cloud'))
@@ -115,6 +123,8 @@ const cloudTtsVoice = ref(ttsProvider.config.cloud?.voice ?? 'af_sky')
 const cloudTtsApiKey = ref('')
 const cloudTtsRemoved = ref(false)
 const remoteAudioCacheSize = ref(ttsProvider.config.remoteAudioCacheSize)
+const preferredTtsVoice = ref(ttsProvider.config.voices?.selected ?? '')
+const localTtsProviderVersion = ref(ttsProvider.config.localProviderVersion)
 const ttsMessage = ref('')
 const browserSttPriority = ref(sttPriorityOf('browser'))
 const localSttPriority = ref(sttPriorityOf('local'))
@@ -190,6 +200,34 @@ function priorityOf(tier: TtsTier): number {
   return index < 0 ? 0 : index + 1
 }
 
+const enabledTtsProviders = computed(() => ttsProvider.config.enabledProviders ?? ['browser'])
+const ttsVoiceOptions = computed(() => {
+  const local = ttsProvider.config.local
+  if (auth.isAdmin && (!local || localTtsRemoved.value || local.baseUrl !== localTtsBaseUrl.value.trim()
+    || local.model !== localTtsModel.value.trim() || local.voice !== localTtsVoice.value.trim())) return undefined
+  return ttsProvider.config.voices
+})
+watch(() => ttsProvider.config, () => {
+  preferredTtsVoice.value = ttsProvider.config.voices?.selected ?? ''
+  localTtsProviderVersion.value = ttsProvider.config.localProviderVersion
+  browserTtsPriority.value = priorityOf('browser')
+  localTtsPriority.value = priorityOf('local')
+  cloudTtsPriority.value = priorityOf('cloud')
+  remoteAudioCacheSize.value = ttsProvider.config.remoteAudioCacheSize
+  const { local, cloud } = ttsProvider.config
+  if (auth.isAdmin && local) {
+    localTtsBaseUrl.value = local.baseUrl
+    localTtsModel.value = local.model
+    localTtsVoice.value = local.voice
+  }
+  if (auth.isAdmin && cloud) {
+    cloudTtsProvider.value = cloud.provider
+    cloudTtsBaseUrl.value = cloud.baseUrl
+    cloudTtsModel.value = cloud.model
+    cloudTtsVoice.value = cloud.voice
+  }
+})
+
 const ttsOrder = computed<TtsTier[]>(() => {
   const entries: { tier: TtsTier; priority: number }[] = [
     { tier: 'browser', priority: browserTtsPriority.value },
@@ -224,9 +262,11 @@ const cloudTtsKeyReady = computed(() => cloudTtsRemoved.value
     && ttsProvider.config.cloud.provider === cloudTtsProvider.value
     && ttsProvider.config.cloud.baseUrl === cloudTtsBaseUrl.value.trim()))
 const ttsReadyToSave = computed(() => ttsOrderValid.value
-  && (localTtsPriority.value === 0 || localTtsComplete.value)
-  && (cloudTtsPriority.value === 0 || cloudTtsComplete.value)
-  && cloudTtsKeyReady.value
+  && (auth.isAdmin
+    ? (localTtsPriority.value === 0 || localTtsComplete.value)
+      && (cloudTtsPriority.value === 0 || cloudTtsComplete.value)
+      && cloudTtsKeyReady.value
+    : ttsProvider.ready)
   && Number.isSafeInteger(remoteAudioCacheSize.value)
   && remoteAudioCacheSize.value >= 3
   && remoteAudioCacheSize.value <= 8)
@@ -269,16 +309,71 @@ const sttReadyToSave = computed(() => sttOrderValid.value
   && (cloudSttPriority.value === 0 || cloudSttComplete.value)
   && cloudSttKeyReady.value)
 
+function handleSettingsTabKey(event: KeyboardEvent): void {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!auth.isAdmin) return
+  if (event.key === 'Home') activeTab.value = 'preferences'
+  else if (event.key === 'End') activeTab.value = 'administration'
+  else activeTab.value = activeTab.value === 'preferences' ? 'administration' : 'preferences'
+  const tab = activeTab.value === 'preferences' ? preferencesTab : administrationTab
+  tab.value?.focus()
+}
+
+watch(() => auth.isAdmin, (admin) => {
+  if (admin) return
+  activeTab.value = 'preferences'
+  providerApiKey.value = ''
+  embeddingApiKey.value = ''
+  clearDiscovery('chat')
+  clearDiscovery('embedding')
+})
+
+watch(() => aiProvider.provider, (provider) => {
+  if (!auth.isAdmin || !provider) return
+  providerKind.value = provider.kind
+  providerBaseUrl.value = provider.baseUrl
+  providerModel.value = provider.model
+})
+
+watch(
+  () => [semanticIndex.provider, semanticIndex.providerLoaded, semanticIndex.loading,
+    semanticIndex.error, deploymentProviders.value.embeddings],
+  () => {
+    if (!auth.isAdmin || embeddingEdited || embeddingInitialized || !semanticIndex.providerLoaded
+      || semanticIndex.loading || semanticIndex.error) return
+
+    const provider = semanticIndex.provider
+    if (provider) {
+      embeddingInitialized = true
+      if (embeddingKind.value !== provider.kind || embeddingBaseUrl.value !== provider.baseUrl) {
+        clearDiscovery('embedding')
+      }
+      embeddingKind.value = provider.kind
+      embeddingBaseUrl.value = provider.baseUrl
+      embeddingModel.value = provider.model
+      embeddingBatchSize.value = provider.batchSize
+    } else if (deploymentProviders.value.embeddings) {
+      embeddingInitialized = true
+      applyDeploymentProvider('embeddings', false)
+    }
+  }
+)
+
 async function revealSettingsSection() {
   const requested = ui.settingsSection
   if (!requested) return
+  activeTab.value = auth.isAdmin ? 'administration' : 'preferences'
   await nextTick()
   // This may also be requested while Settings is already mounted.
   if (ui.settingsSection !== requested) return
-  const target = requested === 'semantic-search' ? semanticSection.value : studyPartnerSection.value
+  const target = requested === 'semantic-search'
+    ? semanticSection.value
+    : auth.isAdmin ? studyPartnerAdminSection.value : studyPartnerSection.value
   if (!target) return
   target.scrollIntoView?.({ block: 'start' })
-  if (requested === 'study-partner') target.focus({ preventScroll: true })
+  target.focus({ preventScroll: true })
   ui.settingsSection = null
 }
 watch(() => ui.settingsSection, () => { void revealSettingsSection() }, { flush: 'post' })
@@ -286,11 +381,13 @@ watch(() => ui.settingsSection, () => { void revealSettingsSection() }, { flush:
 onMounted(async () => {
   if (auth.user) void semanticIndex.load().catch(() => undefined)
   void revealSettingsSection()
-  try {
-    deploymentProviders.value = await api.deploymentProviders()
-    prefillDeploymentProviders()
-  } catch (error) {
-    deploymentProviderError.value = (error as Error).message
+  if (auth.isAdmin) {
+    try {
+      deploymentProviders.value = await api.deploymentProviders()
+      prefillDeploymentProviders()
+    } catch (error) {
+      deploymentProviderError.value = (error as Error).message
+    }
   }
   const legacy = await legacyPersonalData()
   legacyNotes.value = legacy.notes
@@ -306,6 +403,7 @@ function applyDeploymentProvider(
   const defaults = providerDefaults(deploymentProviders.value, capability)
   if (!provider || !defaults) return
   if (capability === 'embeddings') {
+    if (announce) embeddingEdited = true
     embeddingKind.value = 'local'
     embeddingBaseUrl.value = defaults.baseUrl
     embeddingModel.value = defaults.model
@@ -332,7 +430,6 @@ function applyDeploymentProvider(
 }
 
 function prefillDeploymentProviders(): void {
-  if (!semanticIndex.provider) applyDeploymentProvider('embeddings', false)
   if (!ttsProvider.config.local) applyDeploymentProvider('tts', false)
   if (!sttProvider.config.local) applyDeploymentProvider('stt', false)
 }
@@ -623,6 +720,16 @@ function providerKeyHint(saved: AiProviderConfig | null, kind: AiProviderKind, b
     : 'Stored encrypted on the server'
 }
 
+function chatProviderKeyHint(): string {
+  const saved = aiProvider.provider
+  const baseUrl = providerBaseUrl.value.trim().replace(/\/+$/, '')
+  if (saved?.hasApiKey && providerKind.value !== 'local'
+    && (saved.kind !== providerKind.value || saved.baseUrl !== baseUrl)) {
+    return 'Enter a replacement key to save a different provider or endpoint.'
+  }
+  return providerKeyHint(saved, providerKind.value, providerBaseUrl.value)
+}
+
 async function saveProvider(): Promise<void> {
   providerMessage.value = ''
   try {
@@ -633,14 +740,14 @@ async function saveProvider(): Promise<void> {
       ...(providerApiKey.value.trim() ? { apiKey: providerApiKey.value.trim() } : {})
     })
     providerApiKey.value = ''
-    providerMessage.value = 'Provider saved'
+    providerMessage.value = 'Provider saved for everyone'
   } catch (error) {
     providerMessage.value = (error as Error).message
   }
 }
 
 async function removeProvider(): Promise<void> {
-  if (!window.confirm('Disconnect this provider and delete its stored API key?')) return
+  if (!window.confirm('Disconnect Study Partner for everyone and delete its stored API key?')) return
   providerMessage.value = ''
   try {
     await aiProvider.remove()
@@ -655,7 +762,13 @@ async function removeProvider(): Promise<void> {
   }
 }
 
+function markEmbeddingEdited(invalidateDiscovery = false): void {
+  embeddingEdited = true
+  if (invalidateDiscovery) clearDiscovery('embedding')
+}
+
 function resetEmbeddingEndpoint(): void {
+  embeddingEdited = true
   embeddingBaseUrl.value = EMBEDDING_DEFAULTS[embeddingKind.value]
   embeddingApiKey.value = ''
   embeddingMessage.value = ''
@@ -663,6 +776,7 @@ function resetEmbeddingEndpoint(): void {
 }
 
 async function saveEmbeddingProvider(): Promise<void> {
+  embeddingEdited = true
   embeddingMessage.value = ''
   try {
     await semanticIndex.save({
@@ -682,7 +796,8 @@ async function saveEmbeddingProvider(): Promise<void> {
 }
 
 async function removeEmbeddingProvider(): Promise<void> {
-  if (!window.confirm('Disconnect the embedding provider and delete its stored API key?')) return
+  if (!window.confirm('Disconnect the shared embedding provider for everyone and delete its stored API key?')) return
+  embeddingEdited = true
   embeddingMessage.value = ''
   try {
     await semanticIndex.remove()
@@ -714,47 +829,39 @@ function resetCloudTtsEndpoint(): void {
   clearDiscovery('tts-cloud')
 }
 
-function endpointInput(
-  tier: 'local' | 'cloud'
-): TtsEndpointInput | null {
-  if (tier === 'local') {
-    if (localTtsRemoved.value
-      || (localTtsPriority.value === 0 && !ttsProvider.config.local && !localTtsApiKey.value.trim())
-      || (!localTtsComplete.value && !ttsProvider.config.local)) return null
-    return {
-      provider: 'openai-compatible',
-      baseUrl: localTtsBaseUrl.value,
-      model: localTtsModel.value,
-      voice: localTtsVoice.value,
-      ...(localTtsApiKey.value.trim() ? { apiKey: localTtsApiKey.value.trim() } : {})
-    }
-  }
-  if (cloudTtsRemoved.value
-    || (cloudTtsPriority.value === 0 && !ttsProvider.config.cloud && !cloudTtsApiKey.value.trim())
-    || (!cloudTtsComplete.value && !ttsProvider.config.cloud)) return null
-  return {
-    provider: cloudTtsProvider.value,
-    baseUrl: cloudTtsBaseUrl.value,
-    model: cloudTtsModel.value,
-    voice: cloudTtsVoice.value,
-    ...(cloudTtsApiKey.value.trim() ? { apiKey: cloudTtsApiKey.value.trim() } : {})
-  }
+function endpointInput(tier: 'local' | 'cloud'): TtsEndpointInput | null | undefined {
+  const local = tier === 'local'
+  if (local ? localTtsRemoved.value : cloudTtsRemoved.value) return null
+  const saved = ttsProvider.config[tier]
+  const apiKey = (local ? localTtsApiKey.value : cloudTtsApiKey.value).trim()
+  const complete = local ? localTtsComplete.value : cloudTtsComplete.value
+  if (!saved && (!complete || (!apiKey && !ttsOrder.value.includes(tier)))) return undefined
+  const provider = local ? 'openai-compatible' : cloudTtsProvider.value
+  const baseUrl = (local ? localTtsBaseUrl.value : cloudTtsBaseUrl.value).trim()
+  const model = (local ? localTtsModel.value : cloudTtsModel.value).trim()
+  const voice = (local ? localTtsVoice.value : cloudTtsVoice.value).trim()
+  if (!apiKey && saved?.provider === provider && saved.baseUrl === baseUrl
+    && saved.model === model && saved.voice === voice) return undefined
+  return { provider, baseUrl, model, voice, ...(apiKey ? { apiKey } : {}) }
 }
 
 async function saveTtsConfig(): Promise<void> {
   ttsMessage.value = ''
   try {
-    await ttsProvider.save({
+    const preferences = {
       order: ttsOrder.value,
-      local: endpointInput('local'),
-      cloud: endpointInput('cloud'),
+      ...(ttsVoiceOptions.value && preferredTtsVoice.value !== (ttsVoiceOptions.value.selected ?? '')
+        ? { voice: preferredTtsVoice.value || null } : {}),
       remoteAudioCacheSize: remoteAudioCacheSize.value
-    })
+    }
+    await ttsProvider.save(auth.isAdmin
+      ? { ...preferences, local: endpointInput('local'), cloud: endpointInput('cloud') }
+      : { ...preferences, localProviderVersion: localTtsProviderVersion.value })
     localTtsApiKey.value = ''
     cloudTtsApiKey.value = ''
     localTtsRemoved.value = false
     cloudTtsRemoved.value = false
-    ttsMessage.value = 'Read-aloud providers saved'
+    ttsMessage.value = auth.isAdmin ? 'Read-aloud providers saved' : 'Read-aloud preferences saved'
   } catch (error) {
     ttsMessage.value = (error as Error).message
   }
@@ -856,8 +963,8 @@ function removeCloudStt(): void {
 
 async function rebuildSemanticIndex(): Promise<void> {
   if (!window.confirm(
-    'Rebuild the semantic index? Every installed Bible verse will be sent to your embedding '
-      + 'provider in batches. External providers may charge for this usage.'
+    'Rebuild the shared semantic index? Eligible sources will be sent to the shared embedding '
+      + 'provider. External providers may charge for this usage.'
   )) return
   embeddingMessage.value = ''
   try {
@@ -882,10 +989,56 @@ async function cancelSemanticIndex(): Promise<void> {
     class="scroll"
     :class="{ 'simple-settings': settings.simpleMode }"
   >
-    <div class="wrap">
+    <div class="wrap settings-heading">
       <h1 class="serif">
         Settings
       </h1>
+      <div
+        role="tablist"
+        aria-label="Settings"
+      >
+        <button
+          id="preferences-tab"
+          ref="preferencesTab"
+          class="pill action settings-tab"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'preferences'"
+          :tabindex="activeTab === 'preferences' ? 0 : -1"
+          aria-controls="preferences-panel"
+          @click="activeTab = 'preferences'"
+          @keydown="handleSettingsTabKey"
+        >
+          Preferences
+        </button>
+        <button
+          v-if="auth.isAdmin"
+          id="administration-tab"
+          ref="administrationTab"
+          class="pill action settings-tab"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'administration'"
+          :tabindex="activeTab === 'administration' ? 0 : -1"
+          aria-controls="administration-panel"
+          @click="activeTab = 'administration'"
+          @keydown="handleSettingsTabKey"
+        >
+          Administration
+        </button>
+      </div>
+    </div>
+    <div
+      v-show="activeTab === 'preferences'"
+      id="preferences-panel"
+      class="wrap preferences-panel"
+      role="tabpanel"
+      aria-labelledby="preferences-tab"
+      tabindex="0"
+    >
+      <p class="provider-group-description">
+        Just for you
+      </p>
 
       <div class="card">
         <div class="row">
@@ -936,7 +1089,7 @@ async function cancelSemanticIndex(): Promise<void> {
             </button>
           </div>
         </div>
-        <div class="row bordered">
+        <div class="row bordered motion-row">
           <div class="row-text">
             <div
               id="reduce-motion-label"
@@ -1083,7 +1236,7 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Extra letter &amp; word spacing
             </div>
             <div class="row-sub">
@@ -1111,7 +1264,7 @@ async function cancelSemanticIndex(): Promise<void> {
               :line-height="settings.lineHeight"
               :extra-spacing="settings.extraSpacing"
               :browser-voice="settings.browserVoiceURI ?? null"
-              :tts-config="ttsProvider.ready ? ttsProvider.config : undefined"
+              :tts-config="ttsProvider.ready ? ttsProvider.config : null"
               @update:model-value="settings.setReaderFont"
             />
           </div>
@@ -1260,6 +1413,22 @@ async function cancelSemanticIndex(): Promise<void> {
             @update:model-value="settings.toggle('showStrongs')"
           />
         </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title long-title">
+              Tap a word for word tools
+            </div>
+            <div class="row-sub">
+              Open word tools with a single tap when tagged words are available
+            </div>
+          </div>
+          <div class="spacer" />
+          <Toggle
+            label="Tap a word for word tools"
+            :model-value="settings.tapWordForTools"
+            @update:model-value="settings.toggle('tapWordForTools')"
+          />
+        </div>
       </div>
 
       <!-- Compare -->
@@ -1269,7 +1438,7 @@ async function cancelSemanticIndex(): Promise<void> {
       <div class="card">
         <div class="row bordered">
           <div class="row-text">
-            <div class="row-title">
+            <div class="row-title long-title">
               Translations to compare
             </div>
             <div class="row-sub">
@@ -1438,10 +1607,16 @@ async function cancelSemanticIndex(): Promise<void> {
         </div>
       </div>
 
-      <h2 class="provider-group-heading serif">
+      <h2
+        v-if="auth.isAdmin"
+        class="provider-group-heading serif"
+      >
         Advanced providers
       </h2>
-      <p class="provider-group-description">
+      <p
+        v-if="auth.isAdmin"
+        class="provider-group-description"
+      >
         Configure the engines for listening, voice input, study partner and semantic search.
       </p>
 
@@ -1452,7 +1627,7 @@ async function cancelSemanticIndex(): Promise<void> {
       </div>
       <div class="card">
         <div
-          v-if="deploymentProviders.tts"
+          v-if="auth.isAdmin && deploymentProviders.tts"
           class="row bordered deployment-provider-row"
         >
           <div class="row-text">
@@ -1480,7 +1655,7 @@ async function cancelSemanticIndex(): Promise<void> {
           </button>
         </div>
         <div
-          v-else-if="deploymentProviderError"
+          v-else-if="auth.isAdmin && deploymentProviderError"
           class="row bordered provider-warning"
           role="alert"
         >
@@ -1501,6 +1676,7 @@ async function cancelSemanticIndex(): Promise<void> {
             <select
               id="tts-browser-priority"
               v-model.number="browserTtsPriority"
+              aria-label="Browser voice priority"
               name="tts-browser-priority"
               class="setting-select priority-select"
               autocomplete="off"
@@ -1511,22 +1687,31 @@ async function cancelSemanticIndex(): Promise<void> {
               <option :value="1">
                 First
               </option>
-              <option :value="2">
+              <option
+                v-if="auth.isAdmin || enabledTtsProviders.length > 1"
+                :value="2"
+              >
                 Second
               </option>
-              <option :value="3">
+              <option
+                v-if="auth.isAdmin"
+                :value="3"
+              >
                 Third
               </option>
             </select>
           </div>
         </div>
-        <div class="row bordered provider-heading">
+        <div
+          v-if="auth.isAdmin || enabledTtsProviders.includes('local')"
+          class="row bordered provider-heading"
+        >
           <div class="row-text">
             <div class="row-title">
               Local TTS
             </div>
             <div class="row-sub">
-              Text stays on the configured local network or Kubernetes sidecar
+              Uses the server’s enabled local voice provider
             </div>
           </div>
           <div class="spacer" />
@@ -1535,6 +1720,7 @@ async function cancelSemanticIndex(): Promise<void> {
             <select
               id="tts-local-priority"
               v-model.number="localTtsPriority"
+              aria-label="Local TTS priority"
               name="tts-local-priority"
               class="setting-select priority-select"
               autocomplete="off"
@@ -1549,13 +1735,19 @@ async function cancelSemanticIndex(): Promise<void> {
               <option :value="2">
                 Second
               </option>
-              <option :value="3">
+              <option
+                v-if="auth.isAdmin"
+                :value="3"
+              >
                 Third
               </option>
             </select>
           </div>
         </div>
-        <div class="row bordered compact-provider-row">
+        <div
+          v-if="auth.isAdmin"
+          class="row bordered compact-provider-row"
+        >
           <div class="provider-field provider-url-field">
             <label for="tts-local-base-url">Base URL</label>
             <input
@@ -1600,7 +1792,10 @@ async function cancelSemanticIndex(): Promise<void> {
             </div>
           </div>
         </div>
-        <div class="row bordered compact-provider-row">
+        <div
+          v-if="auth.isAdmin"
+          class="row bordered compact-provider-row"
+        >
           <div class="provider-field provider-key-field">
             <label for="tts-local-api-key">API key</label>
             <ProviderSecretInput
@@ -1630,7 +1825,10 @@ async function cancelSemanticIndex(): Promise<void> {
             Remove local
           </button>
         </div>
-        <div class="row bordered provider-heading">
+        <div
+          v-if="auth.isAdmin"
+          class="row bordered provider-heading"
+        >
           <div class="row-text">
             <div class="row-title">
               Cloud TTS
@@ -1645,6 +1843,7 @@ async function cancelSemanticIndex(): Promise<void> {
             <select
               id="tts-cloud-priority"
               v-model.number="cloudTtsPriority"
+              aria-label="Cloud TTS priority"
               name="tts-cloud-priority"
               class="setting-select priority-select"
               autocomplete="off"
@@ -1665,7 +1864,10 @@ async function cancelSemanticIndex(): Promise<void> {
             </select>
           </div>
         </div>
-        <div class="row bordered compact-provider-row">
+        <div
+          v-if="auth.isAdmin"
+          class="row bordered compact-provider-row"
+        >
           <div class="provider-field">
             <label for="tts-cloud-provider">Provider</label>
             <select
@@ -1700,7 +1902,10 @@ async function cancelSemanticIndex(): Promise<void> {
             >
           </div>
         </div>
-        <div class="row bordered compact-provider-row">
+        <div
+          v-if="auth.isAdmin"
+          class="row bordered compact-provider-row"
+        >
           <div class="provider-field">
             <label for="tts-cloud-model">Model</label>
             <DiscoveryCombobox
@@ -1770,6 +1975,37 @@ async function cancelSemanticIndex(): Promise<void> {
         >
           Enabled providers need unique, consecutive priorities beginning with First.
         </div>
+        <div
+          v-if="ttsVoiceOptions"
+          class="row bordered"
+        >
+          <div class="row-text">
+            <label
+              class="row-title"
+              for="tts-preferred-voice"
+            >Read-aloud voice</label>
+            <div class="row-sub">
+              Voice for the server’s local read-aloud provider
+            </div>
+          </div>
+          <div class="spacer" />
+          <select
+            id="tts-preferred-voice"
+            v-model="preferredTtsVoice"
+            class="setting-select"
+          >
+            <option value="">
+              Server default ({{ ttsVoiceOptions.default }})
+            </option>
+            <option
+              v-for="voice in ttsVoiceOptions.approved"
+              :key="voice"
+              :value="voice"
+            >
+              {{ voice }}
+            </option>
+          </select>
+        </div>
         <div class="row bordered">
           <div class="row-text">
             <label
@@ -1795,6 +2031,7 @@ async function cancelSemanticIndex(): Promise<void> {
         <div class="row bordered provider-actions">
           <span
             class="provider-message"
+            role="status"
             :class="{ failed: ttsProvider.error || discovery['tts-local'].error || discovery['tts-cloud'].error || !ttsOrderValid }"
           >{{ ttsMessage }}</span>
           <div class="spacer" />
@@ -1841,7 +2078,7 @@ async function cancelSemanticIndex(): Promise<void> {
             id="tts-test-voice"
             class="pill action"
             type="button"
-            :disabled="!voiceTestSupported || ttsProvider.loading"
+            :disabled="!ttsProvider.ready || !voiceTestSupported || ttsProvider.loading"
             @click="testVoice"
           >
             Test voice
@@ -1866,11 +2103,17 @@ async function cancelSemanticIndex(): Promise<void> {
       </div>
 
       <!-- Voice input -->
-      <div class="section-label">
+      <div
+        v-if="auth.isAdmin"
+        class="section-label"
+      >
         Voice input
         <span class="soon">{{ sttOrder.length ? sttOrder.join(' → ') : 'disabled' }}</span>
       </div>
-      <div class="card">
+      <div
+        v-if="auth.isAdmin"
+        class="card"
+      >
         <div
           v-if="deploymentProviders.stt"
           class="row bordered deployment-provider-row"
@@ -2168,9 +2411,96 @@ async function cancelSemanticIndex(): Promise<void> {
         tabindex="-1"
       >
         Study partner
-        <span class="soon">{{ aiProvider.provider ? 'connected' : 'not connected' }}</span>
+        <span class="soon">{{ aiProvider.available ? 'connected' : 'not connected' }}</span>
       </div>
       <div class="card">
+        <div class="row bordered">
+          <div class="row-text">
+            <div class="row-title long-title">
+              Draw on the apocrypha
+            </div>
+            <div class="row-sub">
+              Include non-canonical sources in answers, always labeled
+            </div>
+          </div>
+          <div class="spacer" />
+          <Toggle
+            label="Draw on the apocrypha"
+            :model-value="settings.drawApocrypha"
+            @update:model-value="settings.toggle('drawApocrypha')"
+          />
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title">
+              Always cite
+            </div>
+            <div class="row-sub">
+              Repeat citations for each claim that uses the same verse
+            </div>
+          </div>
+          <div class="spacer" />
+          <Toggle
+            label="Always cite"
+            :model-value="settings.alwaysCite"
+            @update:model-value="settings.toggle('alwaysCite')"
+          />
+        </div>
+      </div>
+
+      <template v-if="!auth.isAdmin">
+        <div
+          id="semantic-search"
+          ref="semanticSection"
+          class="section-label"
+          tabindex="-1"
+        >
+          Semantic search
+          <span
+            class="soon"
+            :class="{ failed: semanticIndex.statusLabelHasNotice }"
+          >{{ semanticIndex.statusLabel }}</span>
+        </div>
+        <div class="card">
+          <div class="row semantic-job">
+            <div
+              class="row-sub semantic-job-status"
+              :class="{ failed: semanticIndex.statusHasNotice }"
+            >
+              <span>{{ semanticIndex.statusText }}</span>
+              <span
+                class="semantic-live sr-only"
+                aria-live="polite"
+              >{{ semanticIndex.announcedStatus }}</span>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+    <div
+      v-if="auth.isAdmin"
+      v-show="activeTab === 'administration'"
+      id="administration-panel"
+      class="wrap preferences-panel"
+      role="tabpanel"
+      aria-labelledby="administration-tab"
+      tabindex="0"
+    >
+      <p class="provider-group-description">
+        Affects everyone on this server
+      </p>
+      <h2
+        id="study-partner-admin-settings"
+        ref="studyPartnerAdminSection"
+        class="section-label"
+        tabindex="-1"
+      >
+        Study Partner provider
+      </h2>
+      <div class="card">
+        <p class="soon shared-provider-tag">
+          Applies to all users
+        </p>
         <div class="row bordered">
           <div class="row-text">
             <label
@@ -2266,7 +2596,7 @@ async function cancelSemanticIndex(): Promise<void> {
               id="study-provider-api-key-hint"
               class="row-sub"
             >
-              {{ providerKeyHint(aiProvider.provider, providerKind, providerBaseUrl) }}
+              {{ chatProviderKeyHint() }}
             </div>
           </div>
           <div class="spacer" />
@@ -2283,6 +2613,7 @@ async function cancelSemanticIndex(): Promise<void> {
           <span
             class="provider-message"
             :class="{ failed: aiProvider.error || discovery.chat.error }"
+            role="status"
           >{{ providerMessage }}</span>
           <div class="spacer" />
           <button
@@ -2301,53 +2632,20 @@ async function cancelSemanticIndex(): Promise<void> {
             {{ aiProvider.loading ? 'Saving…' : 'Save provider' }}
           </button>
         </div>
-        <div class="row bordered">
-          <div class="row-text">
-            <div class="row-title">
-              Draw on the apocrypha
-            </div>
-            <div class="row-sub">
-              Include non-canonical sources in answers, always labeled
-            </div>
-          </div>
-          <div class="spacer" />
-          <Toggle
-            label="Draw on the apocrypha"
-            :model-value="settings.drawApocrypha"
-            @update:model-value="settings.toggle('drawApocrypha')"
-          />
-        </div>
-        <div class="row">
-          <div class="row-text">
-            <div class="row-title">
-              Always cite
-            </div>
-            <div class="row-sub">
-              Repeat citations for each claim that uses the same verse
-            </div>
-          </div>
-          <div class="spacer" />
-          <Toggle
-            label="Always cite"
-            :model-value="settings.alwaysCite"
-            @update:model-value="settings.toggle('alwaysCite')"
-          />
-        </div>
       </div>
 
-      <!-- Semantic search -->
-      <div
+      <h2
         id="semantic-search"
         ref="semanticSection"
         class="section-label"
         tabindex="-1"
       >
-        Semantic search
+        Shared semantic search
         <span
           class="soon"
           :class="{ failed: semanticIndex.statusLabelHasNotice }"
         >{{ semanticIndex.statusLabel }}</span>
-      </div>
+      </h2>
       <div class="card">
         <div
           v-if="deploymentProviders.embeddings"
@@ -2381,7 +2679,9 @@ async function cancelSemanticIndex(): Promise<void> {
           <div class="row-title">
             Vector index
           </div>
-          <div class="semantic-job-actions">
+          <div
+            class="semantic-job-actions"
+          >
             <button
               class="pill action hover-line"
               type="button"
@@ -2459,7 +2759,7 @@ async function cancelSemanticIndex(): Promise<void> {
             data-1p-ignore="true"
             data-bwignore="true"
             data-lpignore="true"
-            @input="clearDiscovery('embedding')"
+            @input="markEmbeddingEdited(true)"
           >
         </div>
         <div class="row bordered">
@@ -2482,8 +2782,10 @@ async function cancelSemanticIndex(): Promise<void> {
               :loading="discovery.embedding.loading"
               label="Embedding model"
               placeholder="Embedding model ID"
+              @update:model-value="markEmbeddingEdited()"
             />
             <button
+              v-if="auth.isAdmin"
               class="pill action"
               type="button"
               :disabled="discovery.embedding.loading || !embeddingBaseUrl.trim()"
@@ -2516,6 +2818,7 @@ async function cancelSemanticIndex(): Promise<void> {
             inputmode="numeric"
             autocomplete="off"
             aria-label="Embedding rebuild batch size"
+            @input="markEmbeddingEdited()"
           >
         </div>
         <div class="row bordered">
@@ -2538,7 +2841,7 @@ async function cancelSemanticIndex(): Promise<void> {
             label="Embedding API key"
             description-id="embedding-provider-api-key-hint"
             :placeholder="semanticIndex.provider?.hasApiKey ? '••••••••' : 'API key'"
-            @update:model-value="clearDiscovery('embedding')"
+            @update:model-value="markEmbeddingEdited(true)"
           />
         </div>
         <div class="row provider-actions">
@@ -2615,6 +2918,7 @@ h1 {
   white-space: nowrap;
 }
 #semantic-search { overflow-wrap: anywhere; }
+#semantic-search .soon { font-size: 1rem; }
 .font-choice-row .row-text { width: 100%; }
 .font-choice-row .row-sub { margin-bottom: 12px; }
 .provider-group-heading {
@@ -2663,11 +2967,12 @@ h1 {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.row-title.long-title { font-size: 1rem; }
 .row-sub {
-  font-size: 12px;
+  font-size: 1rem;
   color: var(--muted);
   margin-top: 2px;
-  line-height: 1.4;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .row-text {
@@ -2683,13 +2988,28 @@ h1 {
   border-radius: 8px;
   overflow: hidden;
 }
-/* Theme names must be able to reflow with user text-spacing
-   overrides, rather than overflowing the card or clipping the end choice. */
-.theme-row { flex-wrap: wrap; }
-.theme-row .row-text { flex: 1 1 160px; }
-.theme-row .spacer { display: none; }
-.theme-row .segmented { flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; overflow: visible; }
-.theme-row .seg { flex: 1 1 auto; min-width: 0; border-radius: 6px; overflow-wrap: anywhere; }
+.theme-row,
+.motion-row { flex-wrap: wrap; }
+.theme-row .row-text,
+.motion-row .row-text { flex: 1 1 160px; }
+.theme-row .spacer,
+.motion-row .spacer { display: none; }
+.theme-row .segmented,
+.motion-row .segmented {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.theme-row .seg,
+.motion-row .seg {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .seg {
   border: none;
   cursor: pointer;
@@ -2886,7 +3206,7 @@ h1 {
   flex-direction: column;
   gap: 5px;
 }
-.voice-discovery-note { color: var(--muted); font-size: 11px; line-height: 1.35; }
+.voice-discovery-note { color: var(--muted); font-size: 1rem; line-height: 1.5; }
 .provider-url-field { flex-basis: 260px; }
 .provider-key-field { flex-basis: 220px; }
 .compact-provider-row .provider-input,
@@ -2948,6 +3268,23 @@ h1 {
     max-width: none;
   }
 }
+
+.wrap.settings-heading { padding-bottom: 12px; }
+.wrap.preferences-panel { padding-top: 0; }
+.settings-heading [role="tablist"] { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-tab { min-height: 44px; }
+.shared-provider-tag { margin: 12px 16px 0; }
+.settings-tab[aria-selected="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.settings-tab:focus-visible,
+.preferences-panel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.preferences-panel:focus-visible { outline-offset: -2px; }
 
 .simple-description { font-size: 1rem; line-height: 1.5; margin: 8px 0 0; color: var(--muted); }
 .simple-settings :deep(button), .simple-settings :deep(select), .simple-settings :deep(input) {

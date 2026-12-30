@@ -7,17 +7,18 @@
   section { text-align: justify }
 </style>
 <body>
+  This text directly belongs to the body.
   <main>
     <p>Exactly 16px with 24px line height.</p>
-    <p id="small" style="font-size: 15.9px">Too small.</p>
+    <p id="small" style="font-size: 15.9px">This paragraph is too small.</p>
     <p id="tight" style="font-size: 20px; line-height: 29px">Too tight for this size.</p>
     <p id="normal" style="line-height: normal">No guaranteed minimum spacing.</p>
-    <section><p id="justified">Inherited alignment.</p></section>
-    <p id="caps" style="text-transform: uppercase">Forced capitals.</p>
-    <div role="paragraph" id="semantic" style="font-size: 12px">Semantic paragraph.</div>
-    <div class="verses" id="chapter" style="line-height: 1.4">Chapter prose.</div>
-    <article class="entry"><div class="text" id="book" style="text-align: justify">Book prose.</div></article>
-    <p hidden style="font-size: 10px">Hidden paragraph.</p>
+    <section><p id="justified">This prose inherits justified alignment.</p></section>
+    <p id="caps" style="text-transform: uppercase">This prose has forced capitals.</p>
+    <div role="paragraph" id="semantic" style="font-size: 12px">Paragraph prose in a semantic div.</div>
+    <div class="verses" id="chapter" style="line-height: 1.4">Chapter prose is rendered here.</div>
+    <article class="entry"><div class="text" id="book" style="text-align: justify">Book prose is rendered here.</div></article>
+    <p hidden style="font-size: 10px">This hidden paragraph has small text.</p>
     <button style="font-size: 12px">OK</button>
   </main>
 </body>

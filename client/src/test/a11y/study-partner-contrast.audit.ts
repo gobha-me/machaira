@@ -14,7 +14,7 @@ for (const theme of themes) for (const width of widths) {
       const title = page.locator('#study-partner-title')
       const emptyTitle = page.locator('#study-partner .dn-title')
       await expect(title).toBeVisible()
-      await expect(emptyTitle).toHaveText('Bring your own model')
+      await expect(emptyTitle).toHaveText('Study Partner is unavailable')
       const measurements = await Promise.all([title, emptyTitle].map(measuredContrast))
       console.log(`${theme}/${width} Study partner foreground and background:`, JSON.stringify(measurements))
       for (const measurement of measurements) {

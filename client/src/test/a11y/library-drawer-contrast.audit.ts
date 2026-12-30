@@ -6,7 +6,7 @@ for (const theme of themes) for (const width of widths) {
   test(`${theme} ${width}px: available and installed Library drawer text remains legible`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' })
     try {
-      const mock = await mockApp(context, theme)
+      const mock = await mockApp(context, theme, false, { role: 'admin' })
       const page = await context.newPage()
       await page.goto('/#/library')
       const results = []

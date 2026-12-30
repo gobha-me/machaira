@@ -266,7 +266,7 @@ const {
   verses: () => {
     const passage = reader.loadedPassage
     listenedChapter = passage ? { book: passage.book, chapter: passage.chapter } : null
-    return passage?.verses ?? []
+    return passage?.verses.map(verse => ({ ...verse, module: passage.module })) ?? []
   },
   startVerse: () => reader.selectedVerse,
   browserVoice: () => settings.browserVoiceURI ?? null,
@@ -743,17 +743,37 @@ const {
   onVersePointerEnd,
   onWordClick,
   dismiss
-} = usePassageMenu({ onWordTap: tapReaderWord })
+} = usePassageMenu({ onWordTap: tapReaderWord, wordTapEnabled: () => settings.tapWordForTools })
 
 let lastPageChapter: { module: string; book: string; chapter: number } | null = null
+let renderedPassage: typeof reader.loadedPassage = null
+
+onBeforeUnmount(() => {
+  if (!bodyEl.value || reader.loadedPassage !== renderedPassage) return
+  if (paged.value) reader.rememberViewport('pages', page.value)
+  else reader.rememberViewport('scroll', bodyEl.value.scrollTop)
+})
 
 watch(
-  [paged, () => reader.loadedPassage, readingEl],
-  ([enabled, passage]) => {
-    if (!enabled || !passage) return
-    const lastPage = lastPageChapter?.module === passage.module && lastPageChapter.book === passage.book &&
-      lastPageChapter.chapter === passage.chapter
-    refreshPages(lastPage ? 'last' : 'first', reader.selectedVerse)
+  [paged, () => reader.loadedPassage, readingEl, bodyEl],
+  ([enabled, passage, reading, body]) => {
+    if (!passage || !reading || !body) return
+    const offset = renderedPassage === null ? reader.viewportOffset(enabled ? 'pages' : 'scroll') : null
+    if (enabled) {
+      const lastPage = lastPageChapter?.module === passage.module && lastPageChapter.book === passage.book &&
+        lastPageChapter.chapter === passage.chapter
+      refreshPages(lastPage ? 'last' : 'first', reader.selectedVerse)
+      if (offset !== null) showPage(offset)
+    } else if (offset !== null) {
+      body.scrollTop = offset
+    } else if (renderedPassage !== passage) {
+      body.scrollTop = 0
+      if (reader.selectedVerse !== null) {
+        reading.querySelector('[aria-label="Select verse ' + reader.selectedVerse + '"]')
+          ?.scrollIntoView?.({ block: 'nearest' })
+      }
+    }
+    renderedPassage = passage
   },
   { flush: 'post' }
 )
@@ -2310,6 +2330,7 @@ h1 {
   margin-left: 1px;
 }
 .note-text {
+  font-size: 1rem;
   color: var(--muted);
 }
 .rail-side {
@@ -2341,9 +2362,8 @@ h1 {
   margin-bottom: 8px;
 }
 .word-card-label {
-  font-size: 10.5px;
+  font-size: 1rem;
   letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 .word-card-close {
@@ -2492,7 +2512,7 @@ h1 {
 .scheduled-error p { margin: 0 0 8px; }
 .plan-open:disabled { opacity: 0.5; cursor: not-allowed; }
 .hint-text {
-  font-size: 11.5px;
+  font-size: 1rem;
   color: var(--muted);
   line-height: 1.6;
   padding: 0 4px;

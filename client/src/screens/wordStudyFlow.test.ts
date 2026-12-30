@@ -58,6 +58,30 @@ async function selectWord() {
   await flushPromises()
 }
 
+it('respects the Reader word tap preference while keeping keyboard and selection tools available', async () => {
+  const lookup = vi.spyOn(api, 'strongs').mockResolvedValue({
+    key: 'G3056', transcription: 'λόγος', phonetic: '', definition: 'word', references: []
+  })
+  setup(ReadScreen, 'KJV')
+  await flushPromises()
+  const word = wrapper!.get('.wtap')
+  expect(useSettings().tapWordForTools).toBe(true)
+  useSettings().tapWordForTools = false
+  vi.useFakeTimers()
+  try {
+    await word.trigger('click', { detail: 1 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(lookup).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+  await word.trigger('click', { detail: 0 })
+  await flushPromises()
+  expect(lookup).toHaveBeenCalledExactlyOnceWith('G3056')
+  await selectWord()
+  expect(surface().querySelector('.strongs-card')).not.toBeNull()
+})
+
 for (const screen of [ReadScreen, StudyScreen]) {
   describe(`${screen.__name} anchored word study`, () => {
     it.each(['KJV', 'KJVA'])('keeps %s results, focus, selection and scroll in place despite contrary catalog metadata', async (module) => {

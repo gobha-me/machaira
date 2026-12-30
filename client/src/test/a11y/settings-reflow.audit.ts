@@ -33,3 +33,32 @@ for (const theme of themes) for (const width of widths) {
     } finally { await context.close() }
   })
 }
+
+for (const { width, zoom } of [{ width: 320, zoom: 1 }, { width: 640, zoom: 2 }]) {
+  test(`Shared embedder administration fits at ${width}px and ${zoom * 100}% zoom`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' })
+    try {
+      const mock = await mockApp(context, 'paper', false, { role: 'admin' })
+      const page = await context.newPage()
+      await page.goto('/#/settings')
+      await page.evaluate(scale => { document.documentElement.style.zoom = String(scale) }, zoom)
+      const preferences = page.getByRole('tab', { name: 'Preferences' })
+      const administration = page.getByRole('tab', { name: 'Administration' })
+      const provider = page.getByLabel('Embedding provider', { exact: true })
+      await expect(provider).toBeHidden()
+      await preferences.focus()
+      await page.keyboard.press('ArrowRight')
+      await expect(administration).toBeFocused()
+      await expect(administration).toHaveAttribute('aria-selected', 'true')
+
+      const panel = page.getByRole('tabpanel', { name: 'Administration' })
+      await expect(panel.getByRole('heading', { name: 'Shared semantic search' })).toBeVisible()
+      await expect(provider).toBeVisible()
+      await expect(panel.locator('.semantic-job-status > span:first-child')).toContainText('Ready')
+      await expect(panel.getByRole('button', { name: 'Rebuild', exact: true })).toBeVisible()
+      const card = panel.locator('.card').filter({ has: provider })
+      expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      mock.assertMocked()
+    } finally { await context.close() }
+  })
+}

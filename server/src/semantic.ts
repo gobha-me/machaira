@@ -4,10 +4,13 @@ import timers from 'node:timers/promises'
 import type { CrossReferenceMapNode, CrossReferenceMapEdge, CrossReferenceMapSimilarity } from '@machaira/scripture'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
+import { SHARED_EMBEDDING_KEY } from './shared-embedding-provider.js'
+import { parseCorpusPreference, SharedSemanticCorpus } from './semantic-corpus.js'
 import { parseDeploymentProvider, type DeploymentProviderConfig } from './deployment-providers.js'
 import { bookCode, bookReferenceNames, isDeuterocanonicalBook, localProviderEndpoint } from '@machaira/scripture'
 import { parseSearchScope, scopeIncludesKind } from './search-scope.js'
-import { fixedFailure, knownFailure, providerHttpFailure, storedFailure, SEMANTIC_FAILURE_MESSAGES, type SemanticFailure } from './semantic-errors.js'
+import { MAX_DIMENSION, moduleSignature, providerSignature, sharedModuleSignature } from './semantic-index-signatures.js'
+import { fixedFailure, knownFailure, providerHttpFailure, storedFailure, SEMANTIC_FAILURE_MESSAGES, SemanticInputError, type SemanticFailure } from './semantic-errors.js'
 import {
   getModuleBooks,
   getGeneralBookEntries,
@@ -166,14 +169,13 @@ const SAFE_EMBEDDING_INPUT_LENGTH = 18_000
 const MIN_ADAPTIVE_INPUT_LENGTH = 256
 const MAX_ADAPTIVE_HALVINGS = 4
 const MAX_LENGTH_RETRY_CALLS = 200
-const MAX_DIMENSION = 8192
 const REBUILD_BACKOFF_MS = [2000, 8000, 30_000]
 const MANUAL_REBUILD_WINDOW_MS = 60 * 60 * 1000
 const MAX_EMBEDDING_RETRY_DELAY_MS = 30_000
 const CANONICAL_BOOKS = [...new Set(bookReferenceNames().map(bookCode)
   .filter((code): code is string => code !== null && !isDeuterocanonicalBook(code)))]
 
-export class SemanticInputError extends Error {}
+export { SemanticInputError } from './semantic-errors.js'
 export class SemanticStateError extends Error {}
 export class SemanticRebuildLimitError extends Error {
   constructor(readonly nextAllowedAt: number) {
@@ -238,22 +240,6 @@ function endpoint(baseUrl: string, suffix: string): string {
   const url = new URL(baseUrl)
   url.pathname = `${url.pathname.replace(/\/+$/, '')}/${suffix.replace(/^\/+/, '')}`
   return url.toString()
-}
-
-function signature(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
-}
-
-function providerSignature(config: EmbeddingProviderConfig): string {
-  return signature({ kind: config.kind, baseUrl: config.baseUrl, model: config.model })
-}
-
-function moduleSignature(modules: RepoModuleInfo[]): string {
-  return signature([...modules].sort((left, right) => left.name.localeCompare(right.name)).map((module) => ({
-    name: module.name,
-    version: module.version ?? null,
-    kind: module.kind
-  })))
 }
 
 interface CorpusChunk {
@@ -417,8 +403,8 @@ function vectorTable(dimension: number): string {
   return `semantic_vectors_d${dimension}`
 }
 
-function ensureVectorTable(db: MachairaDatabase, dimension: number): string {
-  const table = vectorTable(dimension)
+function ensureVectorTable(db: MachairaDatabase, dimension: number, prefix = ''): string {
+  const table = prefix + vectorTable(dimension)
   db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING vec0(
       chunk_id INTEGER PRIMARY KEY,
@@ -469,6 +455,47 @@ async function limitedBody(response: Response, signals: readonly AbortSignal[], 
   return result
 }
 
+function validateEmbeddingProviderChange(input: unknown, existing: EmbeddingProviderConfig | null, shared = false) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new SemanticInputError('Embedding provider configuration is required')
+  }
+  const body = input as Record<string, unknown>
+  if (typeof body.kind !== 'string' || !PROVIDER_KINDS.has(body.kind as EmbeddingProviderKind)) {
+    throw new SemanticInputError('Embedding provider kind is invalid')
+  }
+  const kind = body.kind as EmbeddingProviderKind
+  const baseUrl = providerUrl(body.baseUrl, kind)
+  const model = stringField(body.model, 'Embedding model', 200)
+  const batchSize = body.batchSize === undefined
+    ? existing?.batchSize ?? DEFAULT_REBUILD_BATCH_SIZE
+    : integerField(body.batchSize, 'Embedding batch size', 1, MAX_EMBEDDING_BATCH_SIZE)
+  const apiKey = body.apiKey === undefined ? undefined : stringField(body.apiKey, 'API key', 4096)
+  if (body.clearApiKey !== undefined && typeof body.clearApiKey !== 'boolean') {
+    throw new SemanticInputError('clearApiKey must be a boolean')
+  }
+  if (apiKey !== undefined && body.clearApiKey === true) {
+    throw new SemanticInputError('Cannot replace and clear the API key together')
+  }
+
+  const identityChanged = existing !== null
+    && (existing.kind !== kind || (shared
+      ? existing.baseUrl !== baseUrl
+      : kind === 'local' && localProviderEndpoint(existing.baseUrl) !== localProviderEndpoint(baseUrl)))
+  const willHaveKey = apiKey !== undefined
+    || (!identityChanged && body.clearApiKey !== true && existing?.hasApiKey === true)
+  if (kind === 'openai-compatible' && !willHaveKey) {
+    throw new SemanticInputError('An API key is required for this provider')
+  }
+  return { kind, baseUrl, model, batchSize, apiKey, clearKey: body.clearApiKey === true || identityChanged }
+}
+
+function keylessEmbeddingDefault(provider: DeploymentProviderConfig): EmbeddingProviderConfig {
+  return {
+    kind: 'local', baseUrl: provider.baseUrl, model: provider.model, batchSize: provider.batchSize!,
+    hasApiKey: false, deploymentDefault: true
+  }
+}
+
 export class EmbeddingProviderService {
   private readonly deploymentDefault?: DeploymentProviderConfig
   constructor(
@@ -488,11 +515,7 @@ export class EmbeddingProviderService {
       if (!this.deploymentDefault || this.db.prepare(
         'SELECT 1 FROM embedding_provider_opt_outs WHERE user_id = ?'
       ).get(userId)) return null
-      return {
-        kind: 'local', baseUrl: this.deploymentDefault.baseUrl,
-        model: this.deploymentDefault.model, batchSize: this.deploymentDefault.batchSize!,
-        hasApiKey: false, deploymentDefault: true
-      }
+      return keylessEmbeddingDefault(this.deploymentDefault)
     }
     return {
       kind: row.kind,
@@ -504,36 +527,7 @@ export class EmbeddingProviderService {
   }
 
   save(userId: string, input: unknown): EmbeddingProviderConfig {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      throw new SemanticInputError('Embedding provider configuration is required')
-    }
-    const body = input as Record<string, unknown>
-    if (typeof body.kind !== 'string' || !PROVIDER_KINDS.has(body.kind as EmbeddingProviderKind)) {
-      throw new SemanticInputError('Embedding provider kind is invalid')
-    }
-    const kind = body.kind as EmbeddingProviderKind
-    const baseUrl = providerUrl(body.baseUrl, kind)
-    const model = stringField(body.model, 'Embedding model', 200)
-    const existing = this.get(userId)
-    const batchSize = body.batchSize === undefined
-      ? existing?.batchSize ?? DEFAULT_REBUILD_BATCH_SIZE
-      : integerField(body.batchSize, 'Embedding batch size', 1, MAX_EMBEDDING_BATCH_SIZE)
-    const apiKey = body.apiKey === undefined ? undefined : stringField(body.apiKey, 'API key', 4096)
-    if (body.clearApiKey !== undefined && typeof body.clearApiKey !== 'boolean') {
-      throw new SemanticInputError('clearApiKey must be a boolean')
-    }
-    if (apiKey !== undefined && body.clearApiKey === true) {
-      throw new SemanticInputError('Cannot replace and clear the API key together')
-    }
-
-    const identityChanged = existing !== null
-      && (existing.kind !== kind
-        || (kind === 'local' && localProviderEndpoint(existing.baseUrl) !== localProviderEndpoint(baseUrl)))
-    const willHaveKey = apiKey !== undefined
-      || (!identityChanged && body.clearApiKey !== true && existing?.hasApiKey === true)
-    if (kind === 'openai-compatible' && !willHaveKey) {
-      throw new SemanticInputError('An API key is required for this provider')
-    }
+    const { kind, baseUrl, model, batchSize, apiKey, clearKey } = validateEmbeddingProviderChange(input, this.get(userId))
 
     this.db.transaction(() => {
       this.db.prepare(`
@@ -548,7 +542,7 @@ export class EmbeddingProviderService {
       `).run(userId, kind, baseUrl, model, batchSize, Date.now())
       this.db.prepare('DELETE FROM embedding_provider_opt_outs WHERE user_id = ?').run(userId)
       if (apiKey !== undefined) this.secrets.set(userId, API_KEY_SECRET, apiKey)
-      else if (body.clearApiKey === true || identityChanged) this.secrets.remove(userId, API_KEY_SECRET)
+      else if (clearKey) this.secrets.remove(userId, API_KEY_SECRET)
     })()
     return this.get(userId)!
   }
@@ -566,6 +560,69 @@ export class EmbeddingProviderService {
     const config = this.get(userId)
     if (!config) throw new SemanticStateError(PROVIDER_REQUIRED)
     const apiKey = config.deploymentDefault ? null : this.secrets.get(userId, API_KEY_SECRET)
+    if (config.kind === 'openai-compatible' && !apiKey) {
+      throw new SemanticStateError('The configured embedding provider needs an API key')
+    }
+    return { config, apiKey }
+  }
+}
+
+/** Deployment-scoped provider storage for the shared semantic index. */
+export class SharedEmbeddingProviderService {
+  private readonly deploymentDefault?: DeploymentProviderConfig
+
+  constructor(
+    private readonly db: MachairaDatabase,
+    private readonly secrets: SecretStore,
+    deploymentDefault?: DeploymentProviderConfig
+  ) {
+    this.deploymentDefault = deploymentDefault === undefined
+      ? undefined : parseDeploymentProvider('embeddings', deploymentDefault)
+  }
+
+  get(): EmbeddingProviderConfig | null {
+    const row = this.db.prepare(`
+      SELECT kind, base_url, model, batch_size, use_default FROM shared_embedding_provider WHERE id = 1
+    `).get() as (StoredEmbeddingConfig & { use_default: number }) | { kind: null; use_default: number } | undefined
+    if (!row) return null
+    if (row.kind === null) {
+      return row.use_default === 1 && this.deploymentDefault ? keylessEmbeddingDefault(this.deploymentDefault) : null
+    }
+    return {
+      kind: row.kind, baseUrl: row.base_url, model: row.model, batchSize: row.batch_size,
+      hasApiKey: this.secrets.hasDeployment(SHARED_EMBEDDING_KEY)
+    }
+  }
+
+  save(input: unknown): EmbeddingProviderConfig {
+    return this.db.transaction(() => {
+      const { kind, baseUrl, model, batchSize, apiKey, clearKey } = validateEmbeddingProviderChange(input, this.get(), true)
+      const updated = this.db.prepare(`
+        UPDATE shared_embedding_provider SET kind = ?, base_url = ?, model = ?, batch_size = ?, use_default = 1
+        WHERE id = 1
+      `).run(kind, baseUrl, model, batchSize)
+      if (updated.changes !== 1) throw new SemanticStateError('The shared embedding provider is not initialized')
+      if (apiKey !== undefined) this.secrets.setDeployment(SHARED_EMBEDDING_KEY, apiKey)
+      else if (clearKey) this.secrets.removeDeployment(SHARED_EMBEDDING_KEY)
+      return this.get()!
+    }).immediate()
+  }
+
+  remove(): void {
+    this.db.transaction(() => {
+      const updated = this.db.prepare(`
+        UPDATE shared_embedding_provider SET kind = NULL, base_url = NULL, model = NULL, batch_size = NULL, use_default = 0
+        WHERE id = 1
+      `).run()
+      if (updated.changes !== 1) throw new SemanticStateError('The shared embedding provider is not initialized')
+      this.secrets.removeDeployment(SHARED_EMBEDDING_KEY)
+    }).immediate()
+  }
+
+  credentials(): { config: EmbeddingProviderConfig; apiKey: string | null } {
+    const config = this.get()
+    if (!config) throw new SemanticStateError(PROVIDER_REQUIRED)
+    const apiKey = config.deploymentDefault ? null : this.secrets.getDeployment(SHARED_EMBEDDING_KEY)
     if (config.kind === 'openai-compatible' && !apiKey) {
       throw new SemanticStateError('The configured embedding provider needs an API key')
     }
@@ -683,6 +740,7 @@ function isTransientEmbeddingError(error: unknown): error is EmbeddingProviderEr
 
 interface RetryOptions {
   backoffMs: readonly number[]
+  beforeRequest(): void | Promise<void>
   onRetry(): void
 }
 
@@ -693,6 +751,8 @@ async function requestEmbeddingsWithRetries(
   retry: RetryOptions
 ): Promise<number[][]> {
   for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted()
+    await retry.beforeRequest()
     signal.throwIfAborted()
     try {
       return await requestEmbeddings(credentials, inputs, signal)
@@ -864,6 +924,174 @@ async function requestEmbeddingsAdaptive(
   }
 }
 
+function parseSemanticQuery(input: unknown) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new SemanticInputError('Semantic search request is required')
+  }
+  const body = input as Record<string, unknown>
+  const query = stringField(body.query, 'Query', 1000)
+  let scope
+  try { scope = parseSearchScope(body.scope) }
+  catch { throw new SemanticInputError('Invalid search scope') }
+  if (!Array.isArray(body.modules) || body.modules.length < 1 || body.modules.length > 50) {
+    throw new SemanticInputError('Modules must contain between 1 and 50 names')
+  }
+  const requested = body.modules.map((module, index) => stringField(module, `Module ${index + 1}`, 200))
+  const limit = body.limit === undefined ? 50 : Number(body.limit)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new SemanticInputError('Result limit must be between 1 and 100')
+  }
+  return { query, scope, requested, limit }
+}
+
+function rankSemanticQuery(
+  db: MachairaDatabase, table: string, chunks: 'semantic_chunks' | 'shared_semantic_chunks',
+  runId: string, vector: readonly number[], modules: readonly string[],
+  scope: ReturnType<typeof parseSemanticQuery>['scope'], limit: number
+): SemanticSearchHit[] {
+  const nearest = db.prepare(`
+    SELECT chunk_id, distance FROM ${table}
+    WHERE embedding MATCH ? AND k = ? AND run_id = ? AND module = ?
+    ORDER BY distance
+  `)
+  // For a book-level scope, filter the indexed chunks before computing the top-k.
+  // Scalar distance uses the same cosine metric as the unscoped vec0 query.
+  const scopedNearest = scope === 'apocrypha' ? db.prepare(`
+    SELECT v.chunk_id, vec_distance_cosine(v.embedding, ?) AS distance
+    FROM ${chunks} c JOIN ${table} v ON v.chunk_id = c.id
+    WHERE c.run_id = ? AND c.module = ? AND c.kind = 'scripture'
+      AND c.book NOT IN (${CANONICAL_BOOKS.map(() => '?').join(',')})
+    ORDER BY distance, v.chunk_id LIMIT ?
+  `) : null
+  const ranked: Array<{ chunkId: number | bigint; distance: number }> = []
+  const queryVector = Buffer.from(new Float32Array(vector).buffer)
+  for (const module of modules) {
+    const rows = (scopedNearest
+      ? scopedNearest.all(queryVector, runId, module, ...CANONICAL_BOOKS, limit)
+      : nearest.all(queryVector, limit, runId, module)) as Array<{
+      chunk_id: number | bigint
+      distance: number
+    }>
+    ranked.push(...rows.map((row) => ({ chunkId: row.chunk_id, distance: row.distance })))
+  }
+  ranked.sort((left, right) => left.distance - right.distance)
+
+  const getChunk = db.prepare(`
+    SELECT module, book, book_name, chapter, verse, content, kind, locator
+    FROM ${chunks} WHERE id = ? AND run_id = ?
+  `)
+  return ranked.slice(0, limit).flatMap<SemanticSearchHit>((match) => {
+    const chunk = getChunk.get(match.chunkId, runId) as {
+      module: string
+      book: string
+      book_name: string
+      chapter: number
+      verse: number
+      content: string
+      kind: 'scripture' | 'general-book'
+      locator: string | null
+    } | undefined
+    if (!chunk) return []
+    return chunk.kind === 'general-book' ? [{
+      kind: 'general-book' as const,
+      module: chunk.module,
+      key: chunk.locator ?? chunk.book,
+      title: chunk.book_name,
+      content: chunk.content,
+      distance: match.distance
+    }] : [{
+      kind: 'scripture' as const,
+      module: chunk.module,
+      book: chunk.book,
+      bookName: chunk.book_name,
+      chapter: chunk.chapter,
+      verse: chunk.verse,
+      content: chunk.content,
+      distance: match.distance
+    }]
+  })
+}
+
+type SharedSearchRun = Pick<RunRow, 'id' | 'provider_signature' | 'module_signature' | 'dimension' | 'chunk_count'>
+
+function sharedIndexedModules(db: MachairaDatabase, run: SharedSearchRun, eligible: RepoModuleInfo[]): RepoModuleInfo[] | null {
+  if (run.module_signature !== sharedModuleSignature(eligible)) return null
+  const byName = new Map(eligible.map((module) => [module.name, module]))
+  const indexed = db.prepare(`
+    SELECT DISTINCT module, kind FROM shared_semantic_chunks WHERE run_id = ?
+  `).all(run.id) as { module: string; kind: string }[]
+  const members: RepoModuleInfo[] = []
+  for (const { module, kind } of indexed) {
+    const current = byName.get(module)
+    if (!current || current.kind !== kind) return null
+    members.push(current)
+  }
+  return members
+}
+
+/** Query a published deployment index. This reader never uses personal provider or index state. */
+export class SharedSemanticIndexSearch {
+  private readonly corpus: SharedSemanticCorpus
+
+  constructor(
+    private readonly db: MachairaDatabase,
+    private readonly providers: SharedEmbeddingProviderService,
+    private readonly sources: Pick<SemanticSources, 'installed'> = DEFAULT_SOURCES
+  ) {
+    this.corpus = new SharedSemanticCorpus(db)
+  }
+
+  private snapshot(catalog: RepoModuleInfo[]) {
+    if (this.db.prepare("SELECT 1 FROM shared_semantic_index_runs WHERE status = 'building'").get()) {
+      throw new SemanticStateError('The shared semantic index is building; wait until it is ready')
+    }
+    const credentials = this.providers.credentials()
+    const active = this.db.prepare(`
+      SELECT run.id, run.provider_signature, run.module_signature, run.dimension, run.chunk_count
+      FROM shared_semantic_active_index AS pointer
+      JOIN shared_semantic_index_runs AS run ON run.id = pointer.run_id
+      WHERE pointer.id = 1 AND run.status = 'ready'
+    `).get() as SharedSearchRun | undefined
+    if (!active) throw new SemanticStateError('Build the shared semantic index in Administration first')
+
+    const eligible = this.corpus.eligibleModules(catalog)
+    const members = sharedIndexedModules(this.db, active, eligible)
+    if (active.provider_signature !== providerSignature(credentials.config) || !members) {
+      throw new SemanticStateError('The shared semantic index is stale; rebuild it in Administration')
+    }
+
+    const table = active.dimension === null ? null : 'shared_' + vectorTable(active.dimension)
+    if ((!table && active.chunk_count !== 0) || (table &&
+        !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))) {
+      throw new SemanticStateError('The shared semantic index is incomplete; rebuild it in Administration')
+    }
+    return { active, credentials, members, table }
+  }
+
+  async search(_userId: string, input: unknown, signal?: AbortSignal): Promise<SemanticSearchHit[]> {
+    const { query, scope, requested, limit } = parseSemanticQuery(input)
+    const initial = this.snapshot(await this.sources.installed())
+    if (!initial.table) return []
+    const names = new Set(initial.members.filter((module) => scopeIncludesKind(scope, module.kind)).map((module) => module.name))
+    const modules = [...new Set(requested)].filter((module) => names.has(module))
+    if (modules.length === 0) return []
+
+    const [vector] = await requestEmbeddings(initial.credentials, [query], signal)
+    const current = this.snapshot(await this.sources.installed())
+    if (current.active.id !== initial.active.id ||
+        current.active.provider_signature !== initial.active.provider_signature ||
+        current.active.module_signature !== initial.active.module_signature ||
+        current.credentials.apiKey !== initial.credentials.apiKey || !current.table) {
+      throw new SemanticStateError('The shared semantic index or its configuration changed during search; try again')
+    }
+    if (vector.length !== current.active.dimension) {
+      throw new SemanticStateError('The provider embedding dimension changed; rebuild the index')
+    }
+    return rankSemanticQuery(this.db, current.table, 'shared_semantic_chunks',
+      current.active.id, vector, modules, scope, limit)
+  }
+}
+
 export interface SemanticIndexOptions {
   retryBackoffMs?: readonly number[]
   logError?: (error: unknown) => void
@@ -873,25 +1101,41 @@ export class SemanticIndexService {
   private readonly jobs = new Map<string, { controller: AbortController; done: Promise<void> }>()
   private readonly starting = new Set<string>()
   private stopping = false
+  private readonly sharedCorpus?: SharedSemanticCorpus
+  private readonly sharedSearch?: SharedSemanticIndexSearch
+  private readonly prefix: '' | 'shared_'
+  private readonly ownerColumn: 'user_id' | 'deployment_id'
 
   constructor(
     private readonly db: MachairaDatabase,
-    private readonly providers: EmbeddingProviderService,
+    private readonly providers: EmbeddingProviderService | SharedEmbeddingProviderService,
     private readonly sources: SemanticSources = DEFAULT_SOURCES,
     private readonly options: SemanticIndexOptions = {}
-  ) {}
+  ) {
+    if (providers instanceof SharedEmbeddingProviderService) {
+      this.sharedCorpus = new SharedSemanticCorpus(db)
+      this.sharedSearch = new SharedSemanticIndexSearch(db, providers, sources)
+    }
+    this.prefix = this.sharedCorpus ? 'shared_' : ''
+    this.ownerColumn = this.sharedCorpus ? 'deployment_id' : 'user_id'
+  }
+
+  private owner(userId: string): string | number {
+    return this.sharedCorpus ? 1 : userId
+  }
 
   startInterruptedJobs(): void {
     const interrupted = this.db.prepare(`
-      SELECT * FROM semantic_index_runs WHERE status = 'building'
+      SELECT * FROM ${this.prefix}semantic_index_runs WHERE status = 'building'
     `).all() as RunRow[]
     for (const run of interrupted) {
-      if (this.jobs.has(run.user_id)) continue
+      const userId = this.sharedCorpus ? '' : run.user_id
+      if (this.jobs.has(userId)) continue
       this.db.prepare(`
-        UPDATE semantic_index_runs SET restarted = 1, trigger = 'restart', restart_status = NULL
+        UPDATE ${this.prefix}semantic_index_runs SET restarted = 1, trigger = 'restart', restart_status = NULL
         WHERE id = ?
       `).run(run.id)
-      this.launch(run.user_id, run.id)
+      this.launch(userId, run.id)
     }
   }
 
@@ -920,13 +1164,7 @@ export class SemanticIndexService {
   }
 
   setCorpusPreference(userId: string, input: unknown): { module: string; enabled: boolean } {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new SemanticInputError('Corpus preference is required')
-    const body = input as Record<string, unknown>
-    const module = stringField(body.module, 'Module', 200)
-    if (typeof body.enabled !== 'boolean') throw new SemanticInputError('enabled must be a boolean')
-    if (body.enabled && body.licenseAcknowledged !== true) {
-      throw new SemanticInputError('Acknowledge the module license before enabling AI processing')
-    }
+    const { module, enabled } = parseCorpusPreference(input)
     this.db.prepare(`
       INSERT INTO corpus_module_preferences
         (user_id, module, ai_enabled, license_acknowledged_at, updated_at)
@@ -938,13 +1176,27 @@ export class SemanticIndexService {
           ELSE corpus_module_preferences.license_acknowledged_at
         END,
         updated_at = excluded.updated_at
-    `).run(userId, module, body.enabled ? 1 : 0, body.enabled ? Date.now() : null, Date.now())
-    return { module, enabled: body.enabled }
+    `).run(userId, module, enabled ? 1 : 0, enabled ? Date.now() : null, Date.now())
+    return { module, enabled }
+  }
+
+  async readCorpusPreferences(userId: string): Promise<Record<string, boolean>> {
+    return this.sharedCorpus
+      ? this.sharedCorpus.preferences(await this.sources.installed())
+      : this.corpusPreferences(userId)
+  }
+
+  async writeCorpusPreference(userId: string, input: unknown): Promise<{ module: string; enabled: boolean }> {
+    return this.sharedCorpus
+      ? this.sharedCorpus.setPreference(input, await this.sources.installed())
+      : this.setCorpusPreference(userId, input)
   }
 
   private async eligibleModules(userId: string): Promise<RepoModuleInfo[]> {
+    const installed = await this.sources.installed()
+    if (this.sharedCorpus) return this.sharedCorpus.eligibleModules(installed)
     const preferences = this.corpusPreferences(userId)
-    return (await this.sources.installed())
+    return installed
       .filter((module) => !module.locked && (module.kind === 'scripture' || module.kind === 'general-book'))
       .filter((module) => module.aiEligibility === 'public-domain' || preferences[module.name] === true)
       .sort((left, right) => left.name.localeCompare(right.name))
@@ -952,17 +1204,17 @@ export class SemanticIndexService {
 
   private buildingRun(userId: string): RunRow | null {
     return this.db.prepare(`
-      SELECT * FROM semantic_index_runs WHERE user_id = ? AND status = 'building'
+      SELECT * FROM ${this.prefix}semantic_index_runs WHERE ${this.ownerColumn} = ? AND status = 'building'
       ORDER BY created_at DESC, rowid DESC LIMIT 1
-    `).get(userId) as RunRow | undefined ?? null
+    `).get(this.owner(userId)) as RunRow | undefined ?? null
   }
 
   private failOrphanedRun(run: RunRow): void {
     this.db.transaction(() => {
       this.cleanupVectors(run.id, run.dimension)
-      this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(run.id)
+      this.db.prepare(`DELETE FROM ${this.prefix}semantic_chunks WHERE run_id = ?`).run(run.id)
       this.db.prepare(`
-        UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?, checkpoint_json = NULL,
+        UPDATE ${this.prefix}semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?, checkpoint_json = NULL,
           indexed_source_count = NULL, skipped_empty_count = 0, skipped_too_long_count = NULL, split_count = 0, truncated_count = 0
         WHERE id = ?
       `).run(Date.now(), SEMANTIC_FAILURE_MESSAGES.orphaned, 'orphaned', run.id)
@@ -971,9 +1223,9 @@ export class SemanticIndexService {
 
   private nextManualRebuildAt(userId: string, now = Date.now()): number | null {
     const starts = this.db.prepare(`
-      SELECT started_at FROM semantic_manual_starts WHERE user_id = ? AND started_at > ?
+      SELECT started_at FROM ${this.prefix}semantic_manual_starts WHERE ${this.ownerColumn} = ? AND started_at > ?
       ORDER BY started_at DESC LIMIT 2
-    `).all(userId, now - MANUAL_REBUILD_WINDOW_MS) as { started_at: number }[]
+    `).all(this.owner(userId), now - MANUAL_REBUILD_WINDOW_MS) as { started_at: number }[]
     return starts.length === 2 ? starts[1].started_at + MANUAL_REBUILD_WINDOW_MS : null
   }
 
@@ -985,9 +1237,10 @@ export class SemanticIndexService {
     const failure = latest?.status === 'failed' ? latest : null
     const failureMessage = failure ? storedFailure(failure.error_code, failure.error).message : null
     const staleReason = active && provider
-      ? active.provider_signature !== providerSignature(provider)
-        ? 'embedding provider changed'
-        : active.module_signature !== (modules ? moduleSignature(modules) : running?.module_signature ?? active.module_signature)
+      ? active.provider_signature !== providerSignature(provider) ? 'embedding provider changed'
+        : (modules && this.sharedCorpus
+            ? sharedIndexedModules(this.db, active, modules) === null
+            : active.module_signature !== (modules ? moduleSignature(modules) : running?.module_signature ?? active.module_signature))
           ? 'library changed' : null
       : null
     return {
@@ -1021,13 +1274,15 @@ export class SemanticIndexService {
   }
 
   async status(userId: string): Promise<SemanticIndexStatus> {
+    if (this.sharedCorpus) userId = ''
     if (this.buildingRun(userId) || !this.providers.get(userId)) return this.statusFromRows(userId)
     return this.statusFromRows(userId, await this.eligibleModules(userId))
   }
 
   async rebuild(userId: string): Promise<SemanticIndexStatus> {
+    if (this.sharedCorpus) userId = ''
     const run = this.buildingRun(userId)
-    if (this.starting.has(userId) || this.jobs.has(userId) || (run && this.stopping)) {
+    if (this.starting.has(userId) || this.jobs.has(userId) || (run && (this.stopping || this.sharedCorpus))) {
       throw new SemanticStateError('An index rebuild is already running')
     }
     // A building row without a live job or a start in flight is orphaned.
@@ -1044,16 +1299,24 @@ export class SemanticIndexService {
       const runId = randomUUID()
       const now = Date.now()
       this.db.transaction(() => {
+        // A shared building row remains owned by the startup/recovery path.
+        // Serialize admission against other connections to the same database.
+        if (this.sharedCorpus) {
+          if (this.buildingRun(userId)) throw new SemanticStateError('An index rebuild is already running')
+          const next = this.nextManualRebuildAt(userId, now)
+          if (next !== null) throw new SemanticRebuildLimitError(next)
+        }
         this.db.prepare(`
-          INSERT INTO semantic_index_runs
-            (id, user_id, provider_signature, module_signature, status, created_at, trigger)
+          INSERT INTO ${this.prefix}semantic_index_runs
+            (id, ${this.ownerColumn}, provider_signature, module_signature, status, created_at, trigger)
           VALUES (?, ?, ?, ?, 'building', ?, 'manual')
-        `).run(runId, userId, providerSignature(credentials.config), moduleSignature(modules), now)
-        this.db.prepare('DELETE FROM semantic_manual_starts WHERE user_id = ? AND started_at <= ?')
-          .run(userId, now - MANUAL_REBUILD_WINDOW_MS)
-        this.db.prepare('INSERT INTO semantic_manual_starts (run_id, user_id, started_at) VALUES (?, ?, ?)')
-          .run(runId, userId, now)
-      })()
+        `).run(runId, this.owner(userId), providerSignature(credentials.config),
+          this.sharedCorpus ? sharedModuleSignature(modules) : moduleSignature(modules), now)
+        this.db.prepare(`DELETE FROM ${this.prefix}semantic_manual_starts WHERE ${this.ownerColumn} = ? AND started_at <= ?`)
+          .run(this.owner(userId), now - MANUAL_REBUILD_WINDOW_MS)
+        this.db.prepare(`INSERT INTO ${this.prefix}semantic_manual_starts (run_id, ${this.ownerColumn}, started_at) VALUES (?, ?, ?)`)
+          .run(runId, this.owner(userId), now)
+      }).immediate()
       this.launch(userId, runId, { credentials, modules })
       return this.statusFromRows(userId, modules)
     } finally {
@@ -1062,9 +1325,10 @@ export class SemanticIndexService {
   }
 
   async cancel(userId: string): Promise<SemanticIndexStatus> {
+    if (this.sharedCorpus) userId = ''
     const job = this.jobs.get(userId)
     const run = this.buildingRun(userId)
-    if (!run || (!job && (this.starting.has(userId) || this.stopping))) {
+    if (!run || (!job && (this.starting.has(userId) || this.stopping || this.sharedCorpus))) {
       throw new SemanticStateError('No index rebuild is running')
     }
     if (job) {
@@ -1094,7 +1358,7 @@ export class SemanticIndexService {
   private saveBatchCheckpoint(runId: string, dimension: number | null, processed: number, planned: number,
     summary: RebuildSummary, checkpoint: RebuildCheckpoint): void {
     this.db.prepare(`
-      UPDATE semantic_index_runs SET dimension = ?, chunk_count = ?, planned = ?, indexed_source_count = ?,
+      UPDATE ${this.prefix}semantic_index_runs SET dimension = ?, chunk_count = ?, planned = ?, indexed_source_count = ?,
         skipped_empty_count = ?, skipped_too_long_count = ?, split_count = ?, truncated_count = ?, checkpoint_json = ?
       WHERE id = ?
     `).run(dimension, processed, planned, summary.indexedSourceCount, summary.skippedEmptyCount,
@@ -1102,10 +1366,10 @@ export class SemanticIndexService {
   }
 
   private checkpointCountsMatch(run: RunRow): boolean {
-    const count = this.db.prepare('SELECT count(*) AS n FROM semantic_chunks WHERE run_id = ?').get(run.id) as { n: number }
+    const count = this.db.prepare(`SELECT count(*) AS n FROM ${this.prefix}semantic_chunks WHERE run_id = ?`).get(run.id) as { n: number }
     if (count.n !== run.chunk_count) return false
     if (run.dimension === null) return true
-    const table = vectorTable(run.dimension)
+    const table = this.prefix + vectorTable(run.dimension)
     if (!this.db.prepare('SELECT 1 FROM sqlite_master WHERE name = ? AND type = ?').get(table, 'table')) return false
     const vectors = this.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE run_id = ?`).get(run.id) as { n: number }
     return vectors.n === run.chunk_count
@@ -1117,8 +1381,8 @@ export class SemanticIndexService {
     signal: AbortSignal,
     setup?: { credentials: ReturnType<EmbeddingProviderService['credentials']>; modules: RepoModuleInfo[] }
   ): Promise<void> {
-    const run = this.db.prepare('SELECT * FROM semantic_index_runs WHERE id = ? AND user_id = ?')
-      .get(runId, userId) as RunRow | undefined
+    const run = this.db.prepare(`SELECT * FROM ${this.prefix}semantic_index_runs WHERE id = ? AND ${this.ownerColumn} = ?`)
+      .get(runId, this.owner(userId)) as RunRow | undefined
     if (!run) return
     let dimension = run.dimension
     let previous: RunRow | null
@@ -1129,7 +1393,8 @@ export class SemanticIndexService {
       const modules = setup?.modules ?? await this.eligibleModules(userId)
       if (modules.length === 0) throw new SemanticStateError('Install a public-domain corpus or enable an installed module for AI processing first')
       const providerSig = providerSignature(credentials.config)
-      const moduleSig = moduleSignature(modules)
+      const signatureFor = this.sharedCorpus ? sharedModuleSignature : moduleSignature
+      const moduleSig = signatureFor(modules)
 
       // Stage the exact corpus once so the denominator and embedded content agree.
       const chunks: StagedChunk[][] = []
@@ -1193,7 +1458,7 @@ export class SemanticIndexService {
         summary.truncatedCount = run.truncated_count
         effectiveBatchSize = Math.min(checkpoint.effectiveBatchSize, credentials.config.batchSize)
         lengthRetries.calls = checkpoint.lengthRetryCalls
-        this.db.prepare('UPDATE semantic_index_runs SET restart_status = ? WHERE id = ?')
+        this.db.prepare(`UPDATE ${this.prefix}semantic_index_runs SET restart_status = ? WHERE id = ?`)
           .run(restartStatus, runId)
       } else {
         // Old, incompatible or damaged checkpoints cannot retain any staged
@@ -1201,21 +1466,44 @@ export class SemanticIndexService {
         this.db.transaction(() => {
           if (!setup) {
             this.cleanupVectors(runId, dimension)
-            this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(runId)
+            this.db.prepare(`DELETE FROM ${this.prefix}semantic_chunks WHERE run_id = ?`).run(runId)
             dimension = null
-            this.db.prepare('UPDATE semantic_index_runs SET retries = 0, created_at = ?, restart_status = ? WHERE id = ?')
+            this.db.prepare(`UPDATE ${this.prefix}semantic_index_runs SET retries = 0, created_at = ?, restart_status = ? WHERE id = ?`)
               .run(Date.now(), restartStatus, runId)
           }
-          this.db.prepare('UPDATE semantic_index_runs SET provider_signature = ?, module_signature = ? WHERE id = ?')
+          this.db.prepare(`UPDATE ${this.prefix}semantic_index_runs SET provider_signature = ?, module_signature = ? WHERE id = ?`)
             .run(providerSig, moduleSig, runId)
           this.saveBatchCheckpoint(runId, dimension, processed, planned, summary,
             checkpointAt(chunks, cursor, planSignature, effectiveBatchSize, lengthRetries.calls))
         })()
       }
+      const requiresConsent = modules
+        .filter((module) => module.aiEligibility !== 'public-domain')
+        .map((module) => module.name)
+      const verifyRebuildInputs = () => {
+        const current = this.providers.credentials(userId)
+        if (providerSignature(current.config) !== providerSig || current.apiKey !== credentials.apiKey) {
+          throw new SemanticStateError(SEMANTIC_FAILURE_MESSAGES.rebuild_provider_changed)
+        }
+        if (requiresConsent.length > 0) {
+          const preferences = this.sharedCorpus
+            ? this.sharedCorpus.preferences(modules)
+            : this.corpusPreferences(userId)
+          if (requiresConsent.some((name) => preferences[name] !== true)) {
+            throw new SemanticStateError(SEMANTIC_FAILURE_MESSAGES.rebuild_corpus_changed)
+          }
+        }
+      }
       const retry: RetryOptions = {
         backoffMs: this.options.retryBackoffMs ?? REBUILD_BACKOFF_MS,
+        beforeRequest: async () => {
+          if (this.sharedCorpus && sharedModuleSignature(await this.eligibleModules(userId)) !== moduleSig) {
+            throw new SemanticStateError(SEMANTIC_FAILURE_MESSAGES.rebuild_corpus_changed)
+          }
+          verifyRebuildInputs()
+        },
         onRetry: () => {
-          this.db.prepare('UPDATE semantic_index_runs SET retries = retries + 1 WHERE id = ?').run(runId)
+          this.db.prepare(`UPDATE ${this.prefix}semantic_index_runs SET retries = retries + 1 WHERE id = ?`).run(runId)
         }
       }
       while (cursor.moduleIndex < chunks.length) {
@@ -1238,9 +1526,9 @@ export class SemanticIndexService {
             else if (batchDimension !== dimension) {
               throw new EmbeddingProviderError(fixedFailure('rebuild_dimension_changed'))
             }
-            const table = ensureVectorTable(this.db, dimension)
+            const table = ensureVectorTable(this.db, dimension, this.prefix)
             const insertChunk = this.db.prepare(`
-              INSERT INTO semantic_chunks
+              INSERT INTO ${this.prefix}semantic_chunks
                 (run_id, module, book, book_name, chapter, verse, content, kind, locator, part)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `)
@@ -1269,20 +1557,27 @@ export class SemanticIndexService {
         cursor = next
       }
 
+      const currentModules = await this.eligibleModules(userId)
       signal.throwIfAborted()
+      verifyRebuildInputs()
+      if (signatureFor(currentModules) !== moduleSig) {
+        throw new SemanticStateError(SEMANTIC_FAILURE_MESSAGES.rebuild_corpus_changed)
+      }
       if (summary.indexedSourceCount === 0) throw new SemanticStateError(NOTHING_INDEXED)
       previous = this.activeRun(userId)
       this.db.transaction(() => {
         this.db.prepare(`
-          UPDATE semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL, error_code = NULL, checkpoint_json = NULL,
+          UPDATE ${this.prefix}semantic_index_runs SET status = 'ready', chunk_count = ?, completed_at = ?, error = NULL, error_code = NULL, checkpoint_json = NULL,
             indexed_source_count = ?, skipped_empty_count = ?, skipped_too_long_count = ?, split_count = ?, truncated_count = ?
           WHERE id = ?
         `).run(processed, Date.now(), summary.indexedSourceCount, summary.skippedEmptyCount,
           summary.skippedTooLongCount, summary.splitCount, summary.truncatedCount, runId)
+        const pointer = this.sharedCorpus ? 'id' : 'user_id'
+        const table = this.sharedCorpus ? 'shared_semantic_active_index' : 'semantic_active_indexes'
         this.db.prepare(`
-          INSERT INTO semantic_active_indexes (user_id, run_id) VALUES (?, ?)
-          ON CONFLICT(user_id) DO UPDATE SET run_id = excluded.run_id
-        `).run(userId, runId)
+          INSERT INTO ${table} (${pointer}, run_id)
+          VALUES (?, ?) ON CONFLICT(${pointer}) DO UPDATE SET run_id = excluded.run_id
+        `).run(this.owner(userId), runId)
       })()
     } catch (error) {
       // Shutdown leaves the durable row and committed checkpoint building.
@@ -1295,9 +1590,9 @@ export class SemanticIndexService {
           : error instanceof SemanticStateError ? knownFailure(error.message) : fixedFailure('rebuild_failed')
       this.db.transaction(() => {
         this.cleanupVectors(runId, dimension)
-        this.db.prepare('DELETE FROM semantic_chunks WHERE run_id = ?').run(runId)
+        this.db.prepare(`DELETE FROM ${this.prefix}semantic_chunks WHERE run_id = ?`).run(runId)
         this.db.prepare(`
-          UPDATE semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?, checkpoint_json = NULL,
+          UPDATE ${this.prefix}semantic_index_runs SET status = 'failed', chunk_count = 0, completed_at = ?, error = ?, error_code = ?, checkpoint_json = NULL,
           indexed_source_count = NULL, skipped_empty_count = 0, skipped_too_long_count = NULL, split_count = 0, truncated_count = 0
           WHERE id = ?
         `).run(Date.now(), failure.message, failure.code, runId)
@@ -1316,26 +1611,12 @@ export class SemanticIndexService {
   }
 
   async search(userId: string, input: unknown, signal?: AbortSignal): Promise<SemanticSearchHit[]> {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      throw new SemanticInputError('Semantic search request is required')
-    }
-    const body = input as Record<string, unknown>
-    const query = stringField(body.query, 'Query', 1000)
-    let scope
-    try { scope = parseSearchScope(body.scope) }
-    catch { throw new SemanticInputError('Invalid search scope') }
-    if (!Array.isArray(body.modules) || body.modules.length < 1 || body.modules.length > 50) {
-      throw new SemanticInputError('Modules must contain between 1 and 50 names')
-    }
-    const requested = body.modules.map((module, index) => stringField(module, `Module ${index + 1}`, 200))
-    const limit = body.limit === undefined ? 50 : Number(body.limit)
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-      throw new SemanticInputError('Result limit must be between 1 and 100')
-    }
+    if (this.sharedSearch) return this.sharedSearch.search(userId, input, signal)
+    const { query, scope, requested, limit } = parseSemanticQuery(input)
 
+    const installed = await this.eligibleModules(userId)
     if (this.buildingRun(userId)) throw new SemanticStateError('The semantic index is building; wait until it is ready')
     const credentials = this.providers.credentials(userId)
-    const installed = await this.eligibleModules(userId)
     const original = this.activeRun(userId)
     if (!original) throw new SemanticStateError('Build the semantic index in Settings first')
     if (
@@ -1367,68 +1648,8 @@ export class SemanticIndexService {
     if (vector.length !== active.dimension) {
       throw new SemanticStateError('The provider embedding dimension changed; rebuild the index')
     }
-    const table = ensureVectorTable(this.db, active.dimension)
-    const nearest = this.db.prepare(`
-      SELECT chunk_id, distance FROM ${table}
-      WHERE embedding MATCH ? AND k = ? AND run_id = ? AND module = ?
-      ORDER BY distance
-    `)
-    // For a book-level scope, filter the indexed chunks before computing the top-k.
-    // Scalar distance uses the same cosine metric as the unscoped vec0 query.
-    const scopedNearest = scope === 'apocrypha' ? this.db.prepare(`
-      SELECT v.chunk_id, vec_distance_cosine(v.embedding, ?) AS distance
-      FROM semantic_chunks c JOIN ${table} v ON v.chunk_id = c.id
-      WHERE c.run_id = ? AND c.module = ? AND c.kind = 'scripture'
-        AND c.book NOT IN (${CANONICAL_BOOKS.map(() => '?').join(',')})
-      ORDER BY distance, v.chunk_id LIMIT ?
-    `) : null
-    const ranked: Array<{ chunkId: number | bigint; distance: number }> = []
-    const queryVector = Buffer.from(new Float32Array(vector).buffer)
-    for (const module of modules) {
-      const rows = (scopedNearest
-        ? scopedNearest.all(queryVector, active.id, module, ...CANONICAL_BOOKS, limit)
-        : nearest.all(queryVector, limit, active.id, module)) as Array<{
-        chunk_id: number | bigint
-        distance: number
-      }>
-      ranked.push(...rows.map((row) => ({ chunkId: row.chunk_id, distance: row.distance })))
-    }
-    ranked.sort((left, right) => left.distance - right.distance)
-
-    const getChunk = this.db.prepare(`
-      SELECT module, book, book_name, chapter, verse, content, kind, locator
-      FROM semantic_chunks WHERE id = ? AND run_id = ?
-    `)
-    return ranked.slice(0, limit).flatMap<SemanticSearchHit>((match) => {
-      const chunk = getChunk.get(match.chunkId, active.id) as {
-        module: string
-        book: string
-        book_name: string
-        chapter: number
-        verse: number
-        content: string
-        kind: 'scripture' | 'general-book'
-        locator: string | null
-      } | undefined
-      if (!chunk) return []
-      return chunk.kind === 'general-book' ? [{
-        kind: 'general-book' as const,
-        module: chunk.module,
-        key: chunk.locator ?? chunk.book,
-        title: chunk.book_name,
-        content: chunk.content,
-        distance: match.distance
-      }] : [{
-        kind: 'scripture' as const,
-        module: chunk.module,
-        book: chunk.book,
-        bookName: chunk.book_name,
-        chapter: chunk.chapter,
-        verse: chunk.verse,
-        content: chunk.content,
-        distance: match.distance
-      }]
-    })
+    const table = ensureVectorTable(this.db, active.dimension, this.prefix)
+    return rankSemanticQuery(this.db, table, 'semantic_chunks', active.id, vector, modules, scope, limit)
   }
 
   /**
@@ -1448,9 +1669,9 @@ export class SemanticIndexService {
 
     const active = this.activeRun(userId)
     if (!active || active.dimension === null) return { state: status.state, results: [] }
-    const table = ensureVectorTable(this.db, active.dimension)
+    const table = ensureVectorTable(this.db, active.dimension, this.prefix)
     const sourceChunks = this.db.prepare(`
-      SELECT id, verse FROM semantic_chunks
+      SELECT id, verse FROM ${this.prefix}semantic_chunks
       WHERE run_id = ? AND module = ? AND book = ? AND chapter = ?
         AND (? IS NULL OR verse >= ?)
         AND (? IS NULL OR verse <= ?)
@@ -1494,7 +1715,7 @@ export class SemanticIndexService {
     const sourceIds = new Set(sourceChunks.map((chunk) => String(chunk.id)))
     const getChunk = this.db.prepare(`
       SELECT module, book, book_name, chapter, verse, content, kind
-      FROM semantic_chunks WHERE id = ? AND run_id = ?
+      FROM ${this.prefix}semantic_chunks WHERE id = ? AND run_id = ?
     `)
     return {
       state: status.state,
@@ -1535,7 +1756,7 @@ export class SemanticIndexService {
     if (status.state !== 'ready' || !status.modules.includes(module)) return empty
     const active = this.activeRun(userId)
     if (!active?.dimension) return empty
-    const table = ensureVectorTable(this.db, active.dimension)
+    const table = ensureVectorTable(this.db, active.dimension, this.prefix)
     const byScope = new Map<string, string[]>()
     for (const node of nodes) {
       const key = `${node.book}/${node.chapter ?? ''}/${node.verse ?? ''}`
@@ -1546,7 +1767,7 @@ export class SemanticIndexService {
     }
     const sums = new Map<string, { sum: Float64Array; count: number }>()
     const rows = this.db.prepare(`SELECT c.book, c.chapter, c.verse, v.embedding
-      FROM semantic_chunks c JOIN ${table} v ON v.chunk_id = c.id AND v.run_id = c.run_id
+      FROM ${this.prefix}semantic_chunks c JOIN ${table} v ON v.chunk_id = c.id AND v.run_id = c.run_id
       WHERE c.run_id = ? AND c.module = ? AND c.kind = 'scripture'`).iterate(active.id, module)
     for (const raw of rows) {
       const row = raw as { book: string; chapter: number; verse: number; embedding: Buffer }
@@ -1573,33 +1794,35 @@ export class SemanticIndexService {
   }
 
   private activeRun(userId: string): RunRow | null {
+    const pointer = this.sharedCorpus ? 'id' : 'user_id'
+    const table = this.sharedCorpus ? 'shared_semantic_active_index' : 'semantic_active_indexes'
     return this.db.prepare(`
-      SELECT r.* FROM semantic_active_indexes a
-      JOIN semantic_index_runs r ON r.id = a.run_id
-      WHERE a.user_id = ? AND r.status = 'ready'
-    `).get(userId) as RunRow | undefined ?? null
+      SELECT r.* FROM ${table} a
+      JOIN ${this.prefix}semantic_index_runs r ON r.id = a.run_id
+      WHERE a.${pointer} = ? AND r.status = 'ready'
+    `).get(this.owner(userId)) as RunRow | undefined ?? null
   }
 
   private latestFinishedRun(userId: string): RunRow | null {
     return this.db.prepare(`
-      SELECT * FROM semantic_index_runs WHERE user_id = ? AND status != 'building' ORDER BY completed_at DESC, rowid DESC LIMIT 1
-    `).get(userId) as RunRow | undefined ?? null
+      SELECT * FROM ${this.prefix}semantic_index_runs WHERE ${this.ownerColumn} = ? AND status != 'building' ORDER BY completed_at DESC, rowid DESC LIMIT 1
+    `).get(this.owner(userId)) as RunRow | undefined ?? null
   }
 
   private runModules(runId: string): string[] {
     return (this.db.prepare(`
-      SELECT DISTINCT module FROM semantic_chunks WHERE run_id = ? ORDER BY module
+      SELECT DISTINCT module FROM ${this.prefix}semantic_chunks WHERE run_id = ? ORDER BY module
     `).all(runId) as Array<{ module: string }>).map((row) => row.module)
   }
 
   private cleanupVectors(runId: string, dimension: number | null): void {
     if (dimension === null) return
-    const table = ensureVectorTable(this.db, dimension)
+    const table = ensureVectorTable(this.db, dimension, this.prefix)
     this.db.prepare(`DELETE FROM ${table} WHERE run_id = ?`).run(runId)
   }
 
   private removeRun(run: RunRow): void {
     this.cleanupVectors(run.id, run.dimension)
-    this.db.prepare('DELETE FROM semantic_index_runs WHERE id = ?').run(run.id)
+    this.db.prepare(`DELETE FROM ${this.prefix}semantic_index_runs WHERE id = ?`).run(run.id)
   }
 }

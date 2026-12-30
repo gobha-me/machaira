@@ -126,6 +126,7 @@ export const useSemanticIndex = defineStore('semanticIndex', {
     generation: 0,
     revision: 0,
     provider: null as EmbeddingProviderConfig | null,
+    providerLoaded: false,
     status: { ...EMPTY_STATUS } as SemanticIndexStatus,
     loading: false,
     pending: false,
@@ -219,6 +220,7 @@ export const useSemanticIndex = defineStore('semanticIndex', {
         ])
         if (generation !== this.generation || revision !== this.revision) return
         this.provider = provider
+        this.providerLoaded = true
         this.applyStatus(status)
       } catch (error) {
         if (generation !== this.generation || revision !== this.revision) return
@@ -325,6 +327,7 @@ export const useSemanticIndex = defineStore('semanticIndex', {
       this.revision += 1
       this.stopPolling()
       this.provider = null
+      this.providerLoaded = false
       this.status = { ...EMPTY_STATUS }
       this.loading = false
       this.pending = false
