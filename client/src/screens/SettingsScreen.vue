@@ -3089,6 +3089,9 @@ async function cancelSemanticIndex(): Promise<void> {
             id="storage-clear-description"
             class="row-sub"
           >
+            <template v-if="storageConfirmation.module">
+              This removes audio used only by this translation.
+            </template>
             Audio will be generated again the next time anyone plays it.
           </p>
           <div class="storage-dialog-actions">

@@ -88,7 +88,9 @@ test('Storage rows and keyboard confirmation fit at 320px', async ({ browser }) 
     const dialog = page.getByRole('dialog', { name: `Clear ${module} audio?` })
     const cancel = dialog.getByRole('button', { name: 'Cancel' })
     await expect(cancel).toBeFocused()
-    await expect(dialog).toHaveAccessibleDescription('Audio will be generated again the next time anyone plays it.')
+    await expect(dialog).toHaveAccessibleDescription(
+      'This removes audio used only by this translation. Audio will be generated again the next time anyone plays it.'
+    )
     expect(await dialog.locator('.storage-dialog').evaluate(element => {
       const bounds = element.getBoundingClientRect()
       return bounds.left >= 0 && bounds.right <= window.innerWidth && element.scrollWidth <= element.clientWidth + 1

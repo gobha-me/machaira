@@ -1290,7 +1290,8 @@ describe('Administration storage', () => {
     const clear = getByRole(storage, 'button', { name: 'Clear WEB+test audio' })
     await user.click(clear)
     const dialog = getByRole(document.body, 'dialog', {
-      name: 'Clear WEB+test audio?', description: 'Audio will be generated again the next time anyone plays it.'
+      name: 'Clear WEB+test audio?',
+      description: 'This removes audio used only by this translation. Audio will be generated again the next time anyone plays it.'
     })
     expect(document.activeElement).toBe(getByRole(dialog, 'button', { name: 'Cancel' }))
     await user.keyboard('{Escape}')
@@ -1327,7 +1328,10 @@ describe('Administration storage', () => {
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await user.click(clearAll)
-      const dialog = getByRole(document.body, 'dialog', { name: 'Clear all cached audio?' })
+      const dialog = getByRole(document.body, 'dialog', {
+        name: 'Clear all cached audio?',
+        description: 'Audio will be generated again the next time anyone plays it.'
+      })
       await user.click(getByRole(dialog, 'button', { name: 'Clear all' }))
       await flushPromises()
       if (attempt === 0) {
