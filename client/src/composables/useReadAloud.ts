@@ -1,13 +1,17 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from 'vue'
+import { normalizeSpeechText, splitSpeechText, type VerseSpeechReference } from '@machaira/scripture'
 import { api, ApiError, type TtsConfig, type TtsTier } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
-import { speechWordAt, splitSpeechText } from '../utils/speechChunks'
+import { speechWordAt } from '../utils/speechChunks'
 
 export interface SpokenVerse {
   n: number
   text: string
   module?: string
+  reference?: Omit<VerseSpeechReference, 'chunk'>
 }
+
+type QueuedVerse = Omit<SpokenVerse, 'reference'> & { reference?: VerseSpeechReference }
 
 interface SpeechBoundaryEventLike {
   name?: string
@@ -66,7 +70,9 @@ export interface ReadAloudEnvironment {
     setSource: (blob: Blob) => () => void
     dispose: () => void
   }) | null
-  fetchAudio: (provider: 'local' | 'cloud', text: string, signal: AbortSignal, module?: string) => Promise<Blob>
+  fetchAudio: (
+    provider: 'local' | 'cloud', text: string, signal: AbortSignal, module?: string, verseRef?: VerseSpeechReference
+  ) => Promise<Blob>
 }
 
 export interface ReadAloudOptions {
@@ -104,7 +110,7 @@ class RemoteAudioBuffer {
   private cancelled = false
 
   constructor(
-    private readonly verses: readonly SpokenVerse[],
+    private readonly verses: readonly QueuedVerse[],
     private readonly capacity: number,
     private readonly fetchAudio: ReadAloudEnvironment['fetchAudio'],
     private readonly onReady: (index: number) => void,
@@ -187,11 +193,13 @@ class RemoteAudioBuffer {
     try {
       // Race the whole download, not just headers. Abort alone cannot settle a
       // stalled adapter; the race also frees its concurrency slot on cancellation.
-      const { text, module } = this.verses[entry.index]!
+      const { text, module, reference } = this.verses[entry.index]!
       const signal = entry.controller.signal
-      const downloading = module === undefined
-        ? this.fetchAudio(entry.tier, text, signal)
-        : this.fetchAudio(entry.tier, text, signal, module)
+      const downloading = reference
+        ? this.fetchAudio(entry.tier, text, signal, reference.module, reference)
+        : module === undefined
+          ? this.fetchAudio(entry.tier, text, signal)
+          : this.fetchAudio(entry.tier, text, signal, module)
       const blob = await Promise.race([interrupted, downloading])
       if (this.entries.get(entry.key) !== entry) return
       entry.ready = true
@@ -425,7 +433,7 @@ export function createReadAloudController(
   let generation = 0
   let playbackGeneration = 0
   let config: TtsConfig | null = null
-  let verses: readonly SpokenVerse[] = []
+  let verses: readonly QueuedVerse[] = []
   // Offset of each queued chunk within its verse's whitespace-normalized text.
   let chunkOffsets: number[] = []
   // Count each verse once all its chunks are playable or already heard, including
@@ -881,7 +889,7 @@ export function createReadAloudController(
     const queued = chapterVerses.slice(Math.max(0, found)).flatMap((verse) => {
       const parts = splitSpeechText(verse.text)
       chunked ||= parts.length > 1
-      const normalized = verse.text.trim().replace(/\s+/g, ' ')
+      const normalized = normalizeSpeechText(verse.text)
       let cursor = 0
       for (const part of parts) {
         const at = normalized.indexOf(part, cursor)
@@ -889,7 +897,9 @@ export function createReadAloudController(
         offsets.push(offset)
         cursor = offset + part.length
       }
-      return parts.map((text) => ({ ...verse, text }))
+      return parts.map((text, chunk) => ({
+        ...verse, text, reference: verse.reference && { ...verse.reference, chunk }
+      }))
     })
     if (!queued.length) {
       stop()

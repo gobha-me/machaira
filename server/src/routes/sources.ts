@@ -20,14 +20,15 @@ import {
 } from '../sword.js'
 import { importSwordZip, SwordImportError, validSwordModuleName } from '../sword-import.js'
 import type { SharedSemanticCorpus } from '../semantic-corpus.js'
-import type { TtsAudioCache } from '../tts-cache.js'
+import { TtsCacheConfirmationRequired, type TtsAudioCache } from '../tts-cache.js'
+import { cacheConfirmationResponse, confirmedCacheBytes, type CacheConfirmationQuery } from './tts-cache.js'
 
 const VALID_TYPES: ModuleType[] = ['BIBLE', 'GENBOOK', 'DICT', 'COMMENTARY']
 
 export async function registerSources(
   app: FastifyInstance,
   corpus?: Pick<SharedSemanticCorpus, 'catalogForConsent' | 'invalidateModuleSource'>,
-  audioCache?: Pick<TtsAudioCache, 'removeModule'>
+  audioCache?: Pick<TtsAudioCache, 'removeModule' | 'withConfirmedModuleRemoval'>
 ): Promise<void> {
   const consentCatalog = (modules: RepoModuleInfo[]) => corpus?.catalogForConsent(modules) ?? modules
   app.get('/api/repositories', async () => {
@@ -95,27 +96,35 @@ export async function registerSources(
     return { visible: personal.visible, references: personal.references }
   })
 
-  app.delete<{ Params: { module: string } }>('/api/sources/:module', async (req, reply) => {
+  app.delete<{ Params: { module: string }; Querystring: CacheConfirmationQuery }>('/api/sources/:module', async (req, reply) => {
     if (req.authUser?.role !== 'admin') return reply.code(403).send({ error: 'Administrator access required' })
     const moduleName = req.params.module
     // The URL path reserves the current and parent directory segments.
     if (!validSwordModuleName(moduleName) || moduleName === '.' || moduleName === '..') {
       return reply.code(400).send({ error: 'Invalid module' })
     }
+    const confirmed = confirmedCacheBytes(req.query.confirmedCacheBytes)
+    if (confirmed === null) return reply.code(400).send({ error: 'Invalid confirmed cache bytes' })
+    if (!audioCache && typeof confirmed === 'number' && confirmed !== 0) {
+      return cacheConfirmationResponse(reply, new TtsCacheConfirmationRequired(0, null))
+    }
     let cleanupFailed = false
-    const cleanup = audioCache && (async () => {
+    const cleanup = (remove: () => Promise<void>) => async () => {
       try {
-        await audioCache.removeModule(moduleName)
+        await remove()
       } catch (error) {
         cleanupFailed = true
         req.log.error({ err: error }, 'Speech cache cleanup failed')
       }
-    })
+    }
     try {
       const invalidate = corpus && (() => corpus.invalidateModuleSource(moduleName))
       let removed: boolean
-      if (cleanup) {
-        removed = await uninstallModule(moduleName, invalidate, cleanup)
+      if (audioCache && typeof confirmed === 'number') {
+        removed = await uninstallModule(moduleName, invalidate, undefined,
+          remove => audioCache.withConfirmedModuleRemoval(moduleName, confirmed, removeEntries => remove(cleanup(removeEntries))))
+      } else if (audioCache) {
+        removed = await uninstallModule(moduleName, invalidate, cleanup(() => audioCache.removeModule(moduleName)))
       } else {
         removed = invalidate ? await uninstallModule(moduleName, invalidate) : await uninstallModule(moduleName)
       }
@@ -125,6 +134,7 @@ export async function registerSources(
       if (!removed) return reply.code(404).send({ error: 'Module is not installed' })
       return { ok: true }
     } catch (error) {
+      if (error instanceof TtsCacheConfirmationRequired) return cacheConfirmationResponse(reply, error)
       req.log.error({ err: error }, 'Module uninstall failed')
       return reply.code(500).send({ error: 'Could not remove module' })
     }

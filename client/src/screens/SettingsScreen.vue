@@ -147,18 +147,22 @@ const deploymentProviders = ref<DeploymentProviderMap>({})
 const deploymentProviderError = ref('')
 
 type StorageClearTarget = { module?: string }
+type StorageConfirmation = StorageClearTarget & { bytes: number; size: string; translationCount: number }
 const storageHeading = ref<HTMLElement | null>(null)
 const storageUsage = ref<TtsCacheUsage>()
 const storageActivity = ref<'loading' | 'clearing'>()
-const storageConfirmation = ref<StorageClearTarget & { size: string; translationCount: number }>()
+const storageConfirmation = ref<StorageConfirmation>()
 const storageError = ref('')
 const storageStatus = ref('')
 let storageRequest: AbortController | undefined
 const hasStoredAudio = computed(() => (storageUsage.value?.totalBytes ?? 0) > 0 || !!storageUsage.value?.voices.length)
 
-function canClearStorage({ module }: StorageClearTarget): boolean {
-  return auth.isAdmin && activeTab.value === 'administration' && !storageActivity.value
-    && (module === undefined ? hasStoredAudio.value : !!storageUsage.value?.translations.some(row => row.module === module))
+function hasStorageTarget({ module }: StorageClearTarget): boolean {
+  return module === undefined ? hasStoredAudio.value : !!storageUsage.value?.translations.some(row => row.module === module)
+}
+
+function canClearStorage(target: StorageClearTarget): boolean {
+  return auth.isAdmin && activeTab.value === 'administration' && !storageActivity.value && hasStorageTarget(target)
 }
 
 function confirmStorageClear(event: MouseEvent, target: StorageClearTarget): void {
@@ -171,7 +175,7 @@ function confirmStorageClear(event: MouseEvent, target: StorageClearTarget): voi
   if (bytes === undefined) return
   // Safari can leave focus on the previous element after a button click.
   if (event.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus()
-  storageConfirmation.value = { ...target, size: storageSize(bytes), translationCount: usage.translations.length }
+  storageConfirmation.value = { ...target, bytes, size: storageSize(bytes), translationCount: usage.translations.length }
 }
 
 async function readStorage(signal: AbortSignal): Promise<void> {
@@ -190,7 +194,7 @@ function retryStorage(): void {
   void updateStorage()
 }
 
-async function updateStorage(target?: StorageClearTarget): Promise<void> {
+async function updateStorage(target?: StorageConfirmation): Promise<void> {
   if (!auth.isAdmin || activeTab.value !== 'administration' || storageActivity.value) return
   if (target && !canClearStorage(target)) return
   const request = new AbortController()
@@ -208,14 +212,29 @@ async function updateStorage(target?: StorageClearTarget): Promise<void> {
     void nextTick(() => {
       if (!signal.aborted && activeTab.value === 'administration') storageHeading.value?.focus()
     })
-    const usage = await api.clearTtsCache(target.module, signal)
+    const usage = await api.clearTtsCache(target.module, signal, target.bytes)
     if (signal.aborted) return
     storageUsage.value = usage
     storageStatus.value = target.module ? `${target.module} audio cleared.` : 'Speech cache cleared.'
   } catch (error) {
     if (signal.aborted) return
-    storageError.value = error instanceof ApiError ? error.message : 'Could not confirm the speech cache was cleared.'
-    storageUsage.value = error instanceof ApiError ? error.body.usage ?? undefined : undefined
+    const confirmation = error instanceof ApiError ? error.cacheConfirmation : undefined
+    const readback = error instanceof ApiError ? error.body.usage ?? undefined : undefined
+    if (target && typeof confirmation === 'number' && readback) {
+      storageUsage.value = readback
+      if (!hasStorageTarget(target)) {
+        storageStatus.value = target.module ? `No cached audio remains for ${target.module}.` : 'No cached audio remains.'
+      } else if (activeTab.value === 'administration') {
+        storageConfirmation.value = {
+          module: target.module, bytes: confirmation, size: storageSize(confirmation),
+          translationCount: readback.translations.length
+        }
+      }
+      return
+    }
+    storageError.value = confirmation === 'unknown' ? 'Could not read speech cache size.'
+      : error instanceof ApiError ? error.message : 'Could not confirm the speech cache was cleared.'
+    storageUsage.value = readback
     // Without a readback, the old snapshot cannot tell us what the DELETE changed.
     if (!storageUsage.value) await readStorage(signal)
   } finally {
@@ -3102,7 +3121,9 @@ async function cancelSemanticIndex(): Promise<void> {
             <template v-else>
               Frees {{ storageConfirmation.size }} across {{ storageConfirmation.translationCount }} translations for everyone on this server.
             </template>
-            Audio will be generated again the next time anyone plays it.
+            {{ storageConfirmation.bytes === 0 && storageConfirmation.module
+              ? 'Audio shared with other translations stays in the cache.'
+              : 'Audio will be generated again the next time anyone plays it.' }}
           </p>
           <div class="storage-dialog-actions">
             <button

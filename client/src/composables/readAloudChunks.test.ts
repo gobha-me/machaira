@@ -29,7 +29,7 @@ function setup(verses: SpokenVerse[], startVerse: number | null = null) {
   }
   const environment: ReadAloudEnvironment = {
     synthesis: null, createUtterance: null, createAudio,
-    fetchAudio: (tier, text, signal) => fetchAudio(tier, text, signal)
+    fetchAudio
   }
   const controller = createReadAloudController({ verses: () => verses, startVerse: () => startVerse, config: () => config }, environment)
   controllers.push(controller)
@@ -38,7 +38,8 @@ function setup(verses: SpokenVerse[], startVerse: number | null = null) {
 
 describe('read-aloud chunk queue', () => {
   it('serializes capped syntheses, prefetches ahead of playback, and reuses one audio element', async () => {
-    const { controller, fetchAudio, audio, createAudio, setSource } = setup([{ n: 7, text: longText }])
+    const reference = { module: 'WEB', book: 'Gen', chapter: 1, verse: 7 }
+    const { controller, fetchAudio, audio, createAudio, setSource } = setup([{ n: 7, text: longText, reference }])
     const pending: Array<(blob: Blob) => void> = []
     fetchAudio.mockImplementation(() => new Promise((resolve) => { pending.push(resolve) }))
     controller.start()
@@ -66,6 +67,8 @@ describe('read-aloud chunk queue', () => {
     await vi.waitFor(() => expect(controller.completed.value).toBe(true))
     expect(fetchAudio.mock.calls.map((call) => call[1]).join('')).toBe(longText)
     expect(fetchAudio.mock.calls.every((call) => call[1].length <= MAX_SPEECH_CHARS)).toBe(true)
+    expect(fetchAudio.mock.calls.map(([, , , , verseRef]) => verseRef))
+      .toEqual([0, 1, 2].map(chunk => ({ ...reference, chunk })))
     expect(createAudio).toHaveBeenCalledOnce()
     expect(setSource).toHaveBeenCalledTimes(3)
   })

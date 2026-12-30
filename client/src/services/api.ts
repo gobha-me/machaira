@@ -1,6 +1,6 @@
 // Typed client for the local SWORD backend (proxied at /api in dev).
 
-import type { StudyCitation, ChapterVerseMapping, CrossReferenceMapScope, CrossReferenceMapPayload, CrossReferenceMapSimilarity, ReadingCursor, UserPreferences, ScriptureTarget } from '@machaira/scripture'
+import type { StudyCitation, ChapterVerseMapping, CrossReferenceMapScope, CrossReferenceMapPayload, CrossReferenceMapSimilarity, ReadingCursor, UserPreferences, ScriptureTarget, VerseSpeechReference } from '@machaira/scripture'
 export type { ScriptureTarget } from '@machaira/scripture'
 export type SearchScope = 'all' | 'scripture' | 'apocrypha' | 'ancient-writings'
 
@@ -641,7 +641,10 @@ export interface ApiErrorBody {
   nextAllowedAt?: number
   config?: TtsConfig
   usage?: TtsCacheUsage | null
+  reclaimableBytes?: number | null
 }
+
+type ConfirmedCacheBytes = number | 'unknown'
 
 export class ApiError extends Error {
   status: number
@@ -651,6 +654,17 @@ export class ApiError extends Error {
     this.status = status
     this.body = body
   }
+
+  get cacheConfirmation(): ConfirmedCacheBytes | undefined {
+    if (this.status !== 409 || this.body.code !== 'TTS_CACHE_CONFIRMATION_REQUIRED') return
+    const bytes = this.body.reclaimableBytes
+    if (bytes === null) return 'unknown'
+    if (typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0) return bytes
+  }
+}
+
+function cacheConfirmationQuery(bytes?: ConfirmedCacheBytes): string {
+  return bytes === undefined ? '' : `?confirmedCacheBytes=${bytes}`
 }
 
 const preferencesUrl = '/api/me/preferences?readerTypography=1'
@@ -695,8 +709,8 @@ export const api = {
     return requestJson<TranslationAccess>(`/api/sources/${encodeURIComponent(module)}/pin`, json('PUT', { pinned }))
   },
 
-  uninstall(module: string): Promise<void> {
-    return requestVoid(`/api/sources/${encodeURIComponent(module)}`, { method: 'DELETE' })
+  uninstall(module: string, confirmedBytes?: ConfirmedCacheBytes): Promise<void> {
+    return requestVoid(`/api/sources/${encodeURIComponent(module)}${cacheConfirmationQuery(confirmedBytes)}`, { method: 'DELETE' })
   },
 
   /** Install a module, streaming progress via SSE. Resolves when done. */
@@ -905,13 +919,15 @@ export const api = {
     return requestJson<TtsCacheUsage>('/api/tts/cache', { signal })
   },
 
-  clearTtsCache(module?: string, signal?: AbortSignal): Promise<TtsCacheUsage> {
+  clearTtsCache(module?: string, signal?: AbortSignal, confirmedBytes?: ConfirmedCacheBytes): Promise<TtsCacheUsage> {
     const path = module === undefined ? '/api/tts/cache' : `/api/tts/cache/${encodeURIComponent(module)}`
-    return requestJson<TtsCacheUsage>(path, { method: 'DELETE', signal })
+    return requestJson<TtsCacheUsage>(path + cacheConfirmationQuery(confirmedBytes), { method: 'DELETE', signal })
   },
 
-  async ttsSpeech(provider: 'local' | 'cloud', text: string, signal?: AbortSignal, module?: string): Promise<Blob> {
-    const response = await request('/api/tts/speech', { ...json('POST', { provider, text, module }), signal })
+  async ttsSpeech(
+    provider: 'local' | 'cloud', text: string, signal?: AbortSignal, module?: string, verseRef?: VerseSpeechReference
+  ): Promise<Blob> {
+    const response = await request('/api/tts/speech', { ...json('POST', { provider, text, module, verseRef }), signal })
     if (!response.ok) {
       throw new ApiError(
         response.status,

@@ -42,6 +42,11 @@ test('app startup creates and reuses the disk cache, applies a new cap, and hono
   const cachePath = join(directory, 'state', 'tts-audio-cache')
   const lookup = t.mock.method(NodeSwordInterface.prototype, 'getLocalModule', (name: string) =>
     ({ name, type: 'Biblical Texts' }))
+  t.mock.method(NodeSwordInterface.prototype, 'getBookList', () => ['Gen'])
+  t.mock.method(NodeSwordInterface.prototype, 'getBookChapterCount', () => 1)
+  t.mock.method(NodeSwordInterface.prototype, 'getChapterText', (moduleCode: string) => [
+    { moduleCode, bibleBookShortTitle: 'Gen', chapter: 1, verseNr: 1, content: 'Synthetic verse' }
+  ])
   let requests = 0
   t.mock.method(globalThis, 'fetch', async () => new Response(`fixture audio ${++requests}`, {
     headers: { 'content-type': 'audio/mpeg' }
@@ -54,7 +59,10 @@ test('app startup creates and reuses the disk cache, applies a new cap, and hono
   })
   const speech = (app: Awaited<ReturnType<typeof open>>, cookie: string) => app.inject({
     method: 'POST', url: '/api/tts/speech', headers: { cookie },
-    payload: { provider: 'local', text: 'Synthetic verse', module: 'Fixture' }
+    payload: {
+      provider: 'local', text: 'Synthetic verse',
+      verseRef: { module: 'Fixture', book: 'Gen', chapter: 1, verse: 1, chunk: 0 }
+    }
   })
 
   let cookie: string

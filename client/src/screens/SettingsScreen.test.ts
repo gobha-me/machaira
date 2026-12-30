@@ -1216,6 +1216,11 @@ describe('Administration storage', () => {
     ]
   }
   const empty: TtsCacheUsage = { enabled: false, totalBytes: 0, voices: [], translations: [] }
+  const kjvOnly: TtsCacheUsage = {
+    ...initial, totalBytes: voice.bytes, voices: [voice], translations: [
+      { ...initial.translations[1], reclaimableBytes: voice.bytes }
+    ]
+  }
   const url = '/api/tts/cache'
   const fetchCache = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
   let wrapper: VueWrapper
@@ -1301,7 +1306,7 @@ describe('Administration storage', () => {
     await user.click(clearShared)
     const sharedDialog = getByRole(document.body, 'dialog', {
       name: 'Clear audio for KJV?',
-      description: 'Frees 0 MB. Audio will be generated again the next time anyone plays it.'
+      description: 'Frees 0 MB. Audio shared with other translations stays in the cache.'
     })
     expect(getByRole(sharedDialog, 'button', { name: 'Clear 0 MB' })).toBeDefined()
     await user.click(getByRole(sharedDialog, 'button', { name: 'Cancel' }))
@@ -1320,7 +1325,7 @@ describe('Administration storage', () => {
 
     await user.click(clear)
     await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear 1 MB' }))
-    expect(fetchCache).toHaveBeenNthCalledWith(2, `${url}/WEB%2Btest`, expect.objectContaining({ method: 'DELETE' }))
+    expect(fetchCache).toHaveBeenNthCalledWith(2, `${url}/WEB%2Btest?confirmedCacheBytes=1000000`, expect.objectContaining({ method: 'DELETE' }))
     const buttons = getAllByRole<HTMLButtonElement>(storage, 'button')
     expect(buttons.every(button => button.disabled)).toBe(true)
     expect(getByRole(storage, 'status').textContent).toContain('Clearing audio…')
@@ -1335,6 +1340,114 @@ describe('Administration storage', () => {
     expect(storage.textContent).toContain('KJV · 2 MB')
     expect(queryByRole(storage, 'button', { name: 'Clear WEB+test audio' })).toBeNull()
     expect(getByRole(storage, 'status').textContent).toContain('WEB+test audio cleared.')
+  })
+
+  it('asks again when playback increases the bytes a translation clear would free', async () => {
+    const updated = { ...initial, translations: [
+      initial.translations[0], { ...initial.translations[1], reclaimableBytes: 2_000_000 }
+    ] }
+    fetchCache.mockResolvedValueOnce(Response.json(initial))
+      .mockResolvedValueOnce(Response.json({
+        code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: 2_000_000, usage: updated
+      }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(empty))
+    mountFor('admin')
+    const storage = await openStorage()
+    const user = userEvent.setup()
+    await user.click(getByRole(storage, 'button', { name: 'Clear KJV audio' }))
+    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear 0 MB' }))
+    await flushPromises()
+    expect(fetchCache).toHaveBeenCalledTimes(2)
+    const confirmation = getByRole(document.body, 'dialog', {
+      name: 'Clear audio for KJV?',
+      description: 'Frees 2 MB. Audio will be generated again the next time anyone plays it.'
+    })
+    expect(document.activeElement).toBe(getByRole(confirmation, 'button', { name: 'Cancel' }))
+    await user.click(getByRole(confirmation, 'button', { name: 'Clear 2 MB' }))
+    await flushPromises()
+    expect(fetchCache).toHaveBeenNthCalledWith(2, `${url}/KJV?confirmedCacheBytes=0`, expect.objectContaining({ method: 'DELETE' }))
+    expect(fetchCache).toHaveBeenNthCalledWith(3, `${url}/KJV?confirmedCacheBytes=2000000`, expect.objectContaining({ method: 'DELETE' }))
+  })
+
+  it.each([
+    { bytes: 500_000, size: '0.5 MB', impact: 'Audio will be generated again the next time anyone plays it.' },
+    { bytes: 0, size: '0 MB', impact: 'Audio shared with other translations stays in the cache.' }
+  ])('asks again when a translation clear would free $size', async ({ bytes, size, impact }) => {
+    const voices = bytes ? [voice, { ...historical, bytes }] : [voice]
+    const updated = {
+      ...initial, totalBytes: voice.bytes + bytes, voices, translations: [
+        { ...initial.translations[0], bytes: voice.bytes + bytes, voices, reclaimableBytes: bytes }, initial.translations[1]
+      ]
+    }
+    fetchCache.mockResolvedValueOnce(Response.json(initial))
+      .mockResolvedValueOnce(Response.json({
+        code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: bytes, usage: updated
+      }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(kjvOnly))
+    mountFor('admin')
+    const storage = await openStorage()
+    const user = userEvent.setup()
+    await user.click(getByRole(storage, 'button', { name: 'Clear WEB+test audio' }))
+    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear 1 MB' }))
+    await flushPromises()
+    expect(fetchCache).toHaveBeenCalledTimes(2)
+    const updatedDialog = getByRole(document.body, 'dialog', {
+      name: 'Clear audio for WEB+test?', description: `Frees ${size}. ${impact}`
+    })
+    await user.click(getByRole(updatedDialog, 'button', { name: `Clear ${size}` }))
+    await flushPromises()
+    expect(fetchCache).toHaveBeenNthCalledWith(2, `${url}/WEB%2Btest?confirmedCacheBytes=1000000`, expect.objectContaining({ method: 'DELETE' }))
+    expect(fetchCache).toHaveBeenNthCalledWith(3, `${url}/WEB%2Btest?confirmedCacheBytes=${bytes}`, expect.objectContaining({ method: 'DELETE' }))
+    expect(queryByRole(document.body, 'dialog')).toBeNull()
+    expect(getByRole(storage, 'status').textContent).toContain('WEB+test audio cleared.')
+    expect(getByRole(storage, 'button', { name: 'Clear KJV audio' })).toBeDefined()
+  })
+
+  it('re-prompts clear all with the smaller total and current translation count', async () => {
+    fetchCache.mockResolvedValueOnce(Response.json(initial))
+      .mockResolvedValueOnce(Response.json({
+        code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: voice.bytes, usage: kjvOnly
+      }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(empty))
+    mountFor('admin')
+    const storage = await openStorage()
+    const user = userEvent.setup()
+    await user.click(getByRole(storage, 'button', { name: 'Clear all' }))
+    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear all' }))
+    await flushPromises()
+    expect(fetchCache).toHaveBeenCalledTimes(2)
+    const updated = getByRole(document.body, 'dialog', {
+      name: 'Clear all audio cache?',
+      description: 'Frees 2 MB across 1 translations for everyone on this server. Audio will be generated again the next time anyone plays it.'
+    })
+    await user.click(getByRole(updated, 'button', { name: 'Clear all' }))
+    await flushPromises()
+    expect(fetchCache).toHaveBeenNthCalledWith(2, `${url}?confirmedCacheBytes=3000000`, expect.objectContaining({ method: 'DELETE' }))
+    expect(fetchCache).toHaveBeenNthCalledWith(3, `${url}?confirmedCacheBytes=2000000`, expect.objectContaining({ method: 'DELETE' }))
+    expect(queryByRole(document.body, 'dialog')).toBeNull()
+    expect(storage.textContent).toContain('No cached audio.')
+  })
+
+  it.each([
+    { opener: 'Clear all', action: 'Clear all', usage: empty, status: 'No cached audio remains.' },
+    { opener: 'Clear WEB+test audio', action: 'Clear 1 MB', usage: kjvOnly, status: 'No cached audio remains for WEB+test.' }
+  ])('refreshes Storage when the target of $opener is already empty', async ({ opener, action, usage, status }) => {
+    fetchCache.mockResolvedValueOnce(Response.json(initial))
+      .mockResolvedValueOnce(Response.json({
+        code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: 0, usage
+      }, { status: 409 }))
+    mountFor('admin')
+    const storage = await openStorage()
+    const user = userEvent.setup()
+    await user.click(getByRole(storage, 'button', { name: opener }))
+    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: action }))
+    await flushPromises()
+    expect(queryByRole(document.body, 'dialog')).toBeNull()
+    expect(fetchCache).toHaveBeenCalledTimes(2)
+    expect(getByRole(storage, 'status').textContent?.trim()).toBe(status)
+    expect(document.activeElement).toBe(getByRole(storage, 'heading', { name: 'Storage' }))
+    expect(queryByRole(storage, 'button', { name: 'Clear WEB+test audio' })).toBeNull()
+    expect(getByRole<HTMLButtonElement>(storage, 'button', { name: 'Clear all' }).disabled).toBe(usage.totalBytes === 0)
   })
 
   it('clears with playback caching off and keeps partial-failure readback actionable', async () => {
@@ -1371,16 +1484,25 @@ describe('Administration storage', () => {
       }
     }
     expect(fetchCache.mock.calls.map(([path, init]) => [path, init.method ?? 'GET'])).toEqual([
-      [url, 'GET'], [url, 'DELETE'], [url, 'DELETE']
+      [url, 'GET'], [`${url}?confirmedCacheBytes=3000000`, 'DELETE'], [`${url}?confirmedCacheBytes=5000`, 'DELETE']
     ])
     expect(getByRole(storage, 'alert').textContent).toBe('')
     expect(storage.textContent).toContain('No cached audio.')
     expect(clearAll.disabled).toBe(true)
   })
 
-  it('drops stale sizes after a failed readback and can retry the storage read', async () => {
+  it.each([
+    {
+      status: 500, body: { error: 'Speech cache cleared, but its size could not be read', usage: null },
+      message: 'Speech cache cleared, but its size could not be read'
+    },
+    {
+      status: 409, body: { code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: null, usage: null },
+      message: 'Could not read speech cache size.'
+    }
+  ])('drops stale sizes after a $status without usage and can retry the storage read', async ({ status, body, message }) => {
     fetchCache.mockResolvedValueOnce(Response.json(initial))
-      .mockResolvedValueOnce(Response.json({ error: 'Speech cache cleared, but its size could not be read', usage: null }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json(body, { status }))
       .mockResolvedValueOnce(Response.json({ error: 'Could not read speech cache size' }, { status: 500 }))
       .mockResolvedValueOnce(Response.json(empty))
     mountFor('admin')
@@ -1390,14 +1512,15 @@ describe('Administration storage', () => {
     await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear all' }))
     await flushPromises()
 
-    expect(getByRole(storage, 'alert').textContent).toContain('Speech cache cleared, but its size could not be read')
+    expect(getByRole(storage, 'alert').textContent).toContain(message)
+    expect(queryByRole(document.body, 'dialog')).toBeNull()
     expect(storage.textContent).not.toContain('MB')
     expect(storage.textContent).not.toContain('No cached audio.')
     expect(queryByRole(storage, 'button', { name: 'Clear all' })).toBeNull()
     await user.click(getByRole(storage, 'button', { name: 'Retry reading storage usage' }))
     await flushPromises()
     expect(fetchCache.mock.calls.map(([path, init]) => [path, init.method ?? 'GET'])).toEqual([
-      [url, 'GET'], [url, 'DELETE'], [url, 'GET'], [url, 'GET']
+      [url, 'GET'], [`${url}?confirmedCacheBytes=3000000`, 'DELETE'], [url, 'GET'], [url, 'GET']
     ])
     expect(storage.textContent).toContain('No cached audio.')
   })

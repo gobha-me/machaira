@@ -36,7 +36,7 @@ import { ConnectionsService } from './connections.js'
 import { registerConnections } from './routes/connections.js'
 import { TtsService } from './tts.js'
 import type { TtsAudioCache } from './tts-cache.js'
-import { createTtsAudioCache, createTtsCacheCleanup, createTtsCacheMaintenance, type TtsCacheConfig } from './tts-cache-startup.js'
+import { createTtsAudioCache, createTtsCacheMaintenance, type TtsCacheConfig } from './tts-cache-startup.js'
 import { registerTts } from './routes/tts.js'
 import { registerTtsCache } from './routes/tts-cache.js'
 import { SttService } from './stt.js'
@@ -146,7 +146,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     : undefined
   const connections = new ConnectionsService(semanticIndex, undefined, crossReferences)
   const tts = new TtsService(db, secrets, defaults.tts, ttsAudioCache && {
-    cache: ttsAudioCache, isInstalledBible: sword.isInstalledBible
+    cache: ttsAudioCache, readVerse: sword.readVerseForSpeech
   })
   const stt = new SttService(db, secrets, defaults.stt)
   const providerDiscovery = new ProviderDiscoveryService(db, secrets)
@@ -197,16 +197,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerSemantic(app, embeddingProviders, semanticIndex)
   await registerConnections(app, connections)
   await registerTts(app, tts)
-  const savedAudioCache = ttsAudioCache ?? options.ttsAudioCache
-  registerTtsCache(app, savedAudioCache ?? createTtsCacheMaintenance(options.databasePath), ttsAudioCache !== undefined)
+  const savedAudioCache = ttsAudioCache ?? options.ttsAudioCache ?? createTtsCacheMaintenance(options.databasePath)
+  registerTtsCache(app, savedAudioCache, ttsAudioCache !== undefined)
   await registerStt(app, stt)
   await registerProviderDiscovery(app, providerDiscovery)
   await registerDeploymentProviders(app, deploymentProviders)
 
   if (options.registerFeatureRoutes ?? true) {
     await registerCrossReferenceMap(app, new CrossReferenceMapService(crossReferences!), semanticIndex)
-    const ttsCacheCleanup = savedAudioCache ?? createTtsCacheCleanup(options.databasePath)
-    await registerSources(app, new SharedSemanticCorpus(db), ttsCacheCleanup)
+    await registerSources(app, new SharedSemanticCorpus(db), savedAudioCache)
     await registerRead(app, crossReferences!)
     await registerStudy(app)
     await registerCommentary(app)

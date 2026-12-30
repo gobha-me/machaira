@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import type { VerseSpeechReference } from '@machaira/scripture'
 import { openDatabase } from '../src/database.ts'
 import { SecretStore } from '../src/secrets.ts'
 import { MAX_TTS_AUDIO_BYTES, TtsProviderError, TtsService } from '../src/tts.ts'
@@ -13,7 +14,11 @@ const bundled = {
   source: 'bundled' as const, engine: 'kokoro',
   baseUrl: 'http://127.0.0.1:8880/v1', model: 'kokoro', voice: 'af_heart'
 }
-const input = { provider: 'local', text: 'Synthetic verse', module: 'WEB' }
+const input = {
+  provider: 'local', text: 'Synthetic verse',
+  verseRef: { module: 'WEB', book: 'Gen', chapter: 1, verse: 1, chunk: 0 }
+}
+const canonical = (module: string) => ({ ...input, verseRef: { ...input.verseRef, module } })
 const audioResponse = (text: string) => new Response(text, { headers: { 'content-type': 'audio/mpeg' } })
 
 async function readCacheEntry(directory: string) {
@@ -34,7 +39,7 @@ async function cacheDirectory(t: TestContext) {
   return directory
 }
 
-async function fixture(t: TestContext, isInstalledBible = async (_module: string) => true) {
+async function fixture(t: TestContext, readVerse = async (_reference: VerseSpeechReference): Promise<string | undefined> => input.text) {
   const directory = await cacheDirectory(t)
   const db = openDatabase(':memory:')
   t.after(() => db.close())
@@ -44,7 +49,7 @@ async function fixture(t: TestContext, isInstalledBible = async (_module: string
   }
   const secrets = new SecretStore(db, Buffer.alloc(32, 5))
   const service = (root = directory) => new TtsService(db, secrets, bundled, {
-    cache: new TtsAudioCache(root, MAX_TTS_AUDIO_BYTES), isInstalledBible
+    cache: new TtsAudioCache(root, MAX_TTS_AUDIO_BYTES), readVerse
   })
   return { directory, service }
 }
@@ -54,7 +59,7 @@ test('reuses persisted audio across services and records additional modules with
   const provider = t.mock.method(globalThis, 'fetch', async () => audioResponse('first audio'))
 
   const initial = await service().speech('first', input, undefined, false)
-  const replay = await service().speech('second', { ...input, module: 'KJV' }, undefined, false)
+  const replay = await service().speech('second', canonical('KJV'), undefined, false)
   const again = await service().speech('first', input, undefined, false)
 
   assert.deepEqual(replay, initial)
@@ -144,7 +149,7 @@ test('coalesces two subscribers and lets one leave without aborting synthesis', 
 
   const controller = new AbortController()
   const departing = tts.speech('first', input, controller.signal, false)
-  const staying = tts.speech('second', { ...input, module: 'KJV' }, undefined, false)
+  const staying = tts.speech('second', canonical('KJV'), undefined, false)
   const providerSignal = await started
   controller.abort()
   await assert.rejects(departing, /cancelled/)
@@ -186,34 +191,34 @@ test('keeps bounded associations and persists overflow across cache hits and res
   const tts = service()
   const provider = t.mock.method(globalThis, 'fetch', async () => audioResponse('one synthesis'))
   const names = Array.from({ length: 256 }, (_, i) => 'module-' + String(i).padStart(3, '0'))
-  await Promise.all(names.map((module) => tts.speech('first', { ...input, module }, undefined, false)))
+  await Promise.all(names.map((module) => tts.speech('first', canonical(module), undefined, false)))
   const complete = (await readCacheEntry(directory)).metadata
   assert.equal(complete.associationsIncomplete, false)
   assert.deepEqual(complete.modules, names)
 
-  const overflow = await tts.speech('first', { ...input, module: 'overflow' }, undefined, false)
+  const overflow = await tts.speech('first', canonical('overflow'), undefined, false)
   assert.equal(overflow.audio.toString(), 'one synthesis')
   assert.deepEqual((await readCacheEntry(directory)).metadata, { ...complete, associationsIncomplete: true })
-  assert.deepEqual(await service().speech('second', { ...input, module: names[0] }, undefined, false), overflow)
+  assert.deepEqual(await service().speech('second', canonical(names[0]), undefined, false), overflow)
   assert.deepEqual((await readCacheEntry(directory)).metadata, { ...complete, associationsIncomplete: true })
   assert.equal(provider.mock.callCount(), 1)
 })
 
-test('bypasses disk for uninstalled modules, previews, and unavailable installation checks', async (t) => {
+test('keeps legacy speech and unavailable verses uncached', async (t) => {
   let installed = false
-  const lookup = t.mock.fn(async (module: string) => {
+  const lookup = t.mock.fn(async ({ module }: VerseSpeechReference) => {
     if (module === 'Unavailable') throw new Error('fixture lookup failure')
-    return installed && module === input.module
+    return installed && module === input.verseRef.module ? input.text : undefined
   })
   const { directory, service } = await fixture(t, lookup)
   const tts = service()
   let generation = 0
   t.mock.method(globalThis, 'fetch', async () => audioResponse('audio ' + ++generation))
-  const { module: _module, ...preview } = input
+  const { verseRef: _reference, ...preview } = input
   const speak = async (request: object) => (await tts.speech('first', request, undefined, false)).audio.toString()
 
   assert.equal(await speak(preview), 'audio 1')
-  assert.equal(await speak({ ...input, module: ' ' }), 'audio 2')
+  assert.equal(await speak({ ...preview, module: 'WEB' }), 'audio 2')
   assert.equal(lookup.mock.callCount(), 0)
   assert.equal(await speak(input), 'audio 3')
   assert.deepEqual(await readdir(directory), [])
@@ -226,16 +231,16 @@ test('bypasses disk for uninstalled modules, previews, and unavailable installat
   installed = false
   assert.equal(await speak(input), 'audio 5')
   assert.equal(await speak(preview), 'audio 6')
-  assert.equal(await speak({ ...input, module: 'Unavailable' }), 'audio 7')
+  assert.equal(await speak(canonical('Unavailable')), 'audio 7')
   assert.deepEqual(await readCacheEntry(directory), entry)
-  assert.deepEqual(lookup.mock.calls.map(call => call.arguments), [
-    ['WEB'], ['WEB'], ['WEB'], ['WEB'], ['Unavailable']
+  assert.deepEqual(lookup.mock.calls.map(call => call.arguments[0].module), [
+    'WEB', 'WEB', 'WEB', 'WEB', 'Unavailable'
   ])
 })
 
 test('cancels speech during pending translation lookup', async (t) => {
-  let finishLookup!: (installed: boolean) => void
-  const lookup = new Promise<boolean>(resolve => { finishLookup = resolve })
+  let finishLookup!: (text: string) => void
+  const lookup = new Promise<string>(resolve => { finishLookup = resolve })
   const { directory, service } = await fixture(t, () => lookup)
   const provider = t.mock.method(globalThis, 'fetch', async () => audioResponse('unused'))
   const controller = new AbortController()
@@ -248,7 +253,7 @@ test('cancels speech during pending translation lookup', async (t) => {
     assert.ok(error instanceof TtsProviderError)
     assert.equal(error.message, 'TTS request was cancelled')
   } finally {
-    finishLookup(true)
+    finishLookup(input.text)
     await result
   }
   assert.equal(provider.mock.callCount(), 0)
@@ -256,9 +261,9 @@ test('cancels speech during pending translation lookup', async (t) => {
 })
 
 test('delivers speech without caching a lookup that became stale during uninstall', { timeout: 10_000 }, async (t) => {
-  let finishLookup!: (installed: boolean) => void
-  const pending = new Promise<boolean>(resolve => { finishLookup = resolve })
-  const lookup = t.mock.fn(async (_module: string) => true)
+  let finishLookup!: (text: string) => void
+  const pending = new Promise<string>(resolve => { finishLookup = resolve })
+  const lookup = t.mock.fn(async (_reference: VerseSpeechReference) => input.text)
   lookup.mock.mockImplementationOnce(() => pending)
   const { directory, service } = await fixture(t, lookup)
   let calls = 0
@@ -270,7 +275,7 @@ test('delivers speech without caching a lookup that became stale during uninstal
   try {
     await new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES).removeModule('WEB')
   } finally {
-    finishLookup(true)
+    finishLookup(input.text)
   }
   assert.deepEqual(await speech, cachedAudio('fixture audio 1'))
   assert.deepEqual(await readdir(directory), [])
@@ -315,7 +320,7 @@ test('failed association persistence regenerates on one flight without cancellin
   const rename = t.mock.method(fs, 'rename', async () => { throw new Error('synthetic rename failure') })
   syncBuiltinESMExports()
   try {
-    const changed = { ...input, module: 'KJV' }
+    const changed = canonical('KJV')
     const controller = new AbortController()
     const departing = tts.speech('first', changed, controller.signal, false)
     const staying = tts.speech('second', changed, undefined, false)

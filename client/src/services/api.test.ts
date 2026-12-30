@@ -89,18 +89,23 @@ describe('shared corpus preferences', () => {
 })
 
 describe('TTS downloads', () => {
-  it('forwards translation identity to the app and omits it for previews', async () => {
+  it('forwards Reader verse references and preserves legacy and preview request bodies', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('audio'))
     vi.stubGlobal('fetch', fetchMock)
     const signal = new AbortController().signal
 
+    const verseRef = { module: 'WEB', book: 'Gen', chapter: 1, verse: 1, chunk: 0 }
+    await api.ttsSpeech('local', 'Verse text', signal, 'WEB', verseRef)
     await api.ttsSpeech('local', 'Verse text', signal, 'WEB')
     await api.ttsSpeech('local', 'Voice preview', signal)
 
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/tts/speech', expect.objectContaining({
-      signal, body: JSON.stringify({ provider: 'local', text: 'Verse text', module: 'WEB' })
+      signal, body: JSON.stringify({ provider: 'local', text: 'Verse text', module: 'WEB', verseRef })
     }))
     expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/tts/speech', expect.objectContaining({
+      signal, body: JSON.stringify({ provider: 'local', text: 'Verse text', module: 'WEB' })
+    }))
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/tts/speech', expect.objectContaining({
       signal, body: JSON.stringify({ provider: 'local', text: 'Voice preview' })
     }))
   })

@@ -9,7 +9,7 @@ import Fastify from 'fastify'
 import { AuthService, SESSION_COOKIE } from '../src/auth.ts'
 import { openDatabase } from '../src/database.ts'
 import { registerTtsCache } from '../src/routes/tts-cache.ts'
-import { TtsAudioCache } from '../src/tts-cache.ts'
+import { TtsAudioCache, type TtsCacheUsage } from '../src/tts-cache.ts'
 import { createTtsCacheMaintenance } from '../src/tts-cache-startup.ts'
 
 const url = '/api/tts/cache'
@@ -80,6 +80,13 @@ test('admin cache API measures shared audio and clears one translation across vo
   })
 
   const clear = () => app.inject({ method: 'DELETE', url: url + '/WEB', headers: owner })
+  const staleClear = await app.inject({ method: 'DELETE', url: url + '/WEB?confirmedCacheBytes=0', headers: owner })
+  assert.equal(staleClear.statusCode, 409)
+  assert.deepEqual(staleClear.json(), {
+    error: 'Confirm speech cache removal', code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: solo,
+    usage: initial.json()
+  })
+  assert.deepEqual((await get()).json(), initial.json())
   const rename = t.mock.method(fs, 'rename', async () => { throw new Error('fixture private filesystem details') })
   syncBuiltinESMExports()
   try {
@@ -92,7 +99,7 @@ test('admin cache API measures shared audio and clears one translation across vo
     syncBuiltinESMExports()
   }
 
-  const cleared = await clear()
+  const cleared = await app.inject({ method: 'DELETE', url: url + `/WEB?confirmedCacheBytes=${solo}`, headers: owner })
   assert.equal(cleared.statusCode, 200)
   const bytes = (await lstat(join(root, key('A')))).size
   const voices = [{ voice: 'alto', bytes }]
@@ -148,6 +155,79 @@ test('admin cache usage and clear report low space without filesystem details an
   }
 })
 
+test('translation clear rejects a decrease to zero and accepts an exact zero for shared audio', async (t) => {
+  const root = await directory(t)
+  const cache = new TtsAudioCache(root, 1024)
+  const { app, owner } = await fixture(t, cache, true)
+  const get = async () => (await app.inject({ method: 'GET', url, headers: owner })).json<TtsCacheUsage>()
+  const clear = (bytes: number) => app.inject({
+    method: 'DELETE', url: `${url}/WEB?confirmedCacheBytes=${bytes}`, headers: owner
+  })
+  await cache.getOrCreate(key('A'), 'WEB', undefined, generate)
+  const confirmed = (await get()).translations[0].reclaimableBytes
+  assert.ok(confirmed > 0)
+  await cache.getOrCreate(key('A'), 'KJV', undefined, generate)
+  const current = await get()
+  const stale = await clear(confirmed)
+  assert.equal(stale.statusCode, 409)
+  assert.deepEqual(stale.json(), {
+    error: 'Confirm speech cache removal', code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: 0, usage: current
+  })
+  assert.deepEqual(await get(), current)
+
+  const cleared = await clear(0)
+  assert.equal(cleared.statusCode, 200)
+  assert.deepEqual(cleared.json<TtsCacheUsage>().translations.map(row => row.module), ['KJV'])
+  assert.deepEqual(await readdir(root), [key('A')])
+})
+
+test('clear all requires the exact total after cache growth, a partial clear, and an empty readback', async (t) => {
+  const root = await directory(t)
+  const cache = new TtsAudioCache(root, 1024)
+  const { app, owner } = await fixture(t, cache, true)
+  const get = async () => (await app.inject({ method: 'GET', url, headers: owner })).json<TtsCacheUsage>()
+  const clear = (bytes: number, module?: string) => app.inject({
+    method: 'DELETE', url: `${url}${module ? `/${module}` : ''}?confirmedCacheBytes=${bytes}`, headers: owner
+  })
+  await cache.getOrCreate(key('A'), 'WEB', undefined, generate)
+  const initial = await get()
+  await cache.getOrCreate(key('B'), 'KJV', undefined, generate)
+  const grown = await get()
+
+  const conflict = async (confirmed: number, current: TtsCacheUsage) => {
+    const response = await clear(confirmed)
+    assert.equal(response.statusCode, 409)
+    assert.deepEqual(response.json(), {
+      error: 'Confirm speech cache removal', code: 'TTS_CACHE_CONFIRMATION_REQUIRED',
+      reclaimableBytes: current.totalBytes, usage: current
+    })
+    assert.deepEqual(await get(), current)
+  }
+  await conflict(initial.totalBytes, grown)
+  assert.equal((await clear(grown.totalBytes - initial.totalBytes, 'KJV')).statusCode, 200)
+  await conflict(grown.totalBytes, initial)
+  const cleared = await clear(initial.totalBytes)
+  assert.equal(cleared.statusCode, 200)
+  const empty = { enabled: true, ...emptyUsage }
+  assert.deepEqual(cleared.json(), empty)
+  await conflict(initial.totalBytes, empty)
+  assert.equal((await clear(0)).statusCode, 200)
+})
+
+test('without a configured cache, clear confirms only zero or the compatibility values', async (t) => {
+  const { app, owner } = await fixture(t, undefined, false)
+  for (const path of [url, `${url}/WEB`]) {
+    const clear = (query: string) => app.inject({ method: 'DELETE', url: path + query, headers: owner })
+    const stale = await clear('?confirmedCacheBytes=1')
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.json().reclaimableBytes, 0)
+    assert.deepEqual(stale.json().usage, { enabled: false, ...emptyUsage })
+    for (const query of ['', '?confirmedCacheBytes=unknown', '?confirmedCacheBytes=0']) {
+      assert.equal((await clear(query)).statusCode, 200)
+    }
+  }
+})
+
 test('admin clear all can reclaim disabled cache files and leaves unrelated paths alone', async (t) => {
   const root = await directory(t)
   const database = join(root, 'machaira.sqlite')
@@ -193,7 +273,7 @@ test('admin clear all can reclaim disabled cache files and leaves unrelated path
     failRemoval.mock.restore()
     syncBuiltinESMExports()
   }
-  const cleared = await clear()
+  const cleared = await app.inject({ method: 'DELETE', url: url + '?confirmedCacheBytes=unknown', headers: owner })
   assert.equal(cleared.statusCode, 200)
   assert.deepEqual(cleared.json(), { enabled: false, ...emptyUsage })
   assert.deepEqual((await readdir(cachePath)).sort(), [key('C'), key('D'), 'unrelated'])
@@ -201,6 +281,11 @@ test('admin clear all can reclaim disabled cache files and leaves unrelated path
   await rm(cachePath, { recursive: true })
   await writeFile(join(root, key('A')), 'retain target')
   await symlink(root, cachePath)
+  const unknown = await app.inject({ method: 'DELETE', url: url + '?confirmedCacheBytes=0', headers: owner })
+  assert.equal(unknown.statusCode, 409)
+  assert.deepEqual(unknown.json(), {
+    error: 'Confirm speech cache removal', code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: null, usage: null
+  })
   const failed = await clear()
   assert.equal(failed.statusCode, 500)
   assert.deepEqual(failed.json(), { error: 'Could not clear speech cache', usage: null })

@@ -29,22 +29,6 @@ function cachePath(databasePath: string): string {
   return join(dirname(databasePath), 'tts-audio-cache')
 }
 
-export function createTtsCacheCleanup(databasePath: string): Pick<TtsAudioCache, 'removeModule'> | undefined {
-  if (databasePath === ':memory:') return
-  const directory = cachePath(databasePath)
-  return {
-    async removeModule(module: string) {
-      const existing = await lstat(directory).catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      })
-      if (!existing) return
-      if (!existing.isDirectory()) throw new Error('Cache path must be a directory')
-      // Playback can be disabled while previous entries still need uninstall cleanup.
-      await new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES).removeModule(module)
-    }
-  }
-}
-
 export function createTtsCacheMaintenance(databasePath: string): TtsAudioCache | undefined {
   if (databasePath === ':memory:') return
   // Saved audio remains available to maintenance when playback caching is off.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
-import { register } from 'node:module'
+import fs, { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { register, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { before, test, type Mock, type TestContext } from 'node:test'
@@ -26,7 +26,7 @@ const mockSwordUrl = `data:text/javascript,${encodeURIComponent(`
   export const SWORD_DATA_DIR = ''
 `)}`
 let uninstallModule: Mock<(
-  module: string, invalidate?: () => void, cleanup?: () => Promise<void>
+  ...args: Parameters<typeof import('../src/sword.js').uninstallModule>
 ) => Promise<boolean>>
 let registerSources: typeof import('../src/routes/sources.js').registerSources
 
@@ -45,23 +45,26 @@ before(async () => {
 
 const key = (letter: string) => letter.repeat(43)
 
-async function fixture(t: TestContext, fail = false, cleanupFailsFirst = false) {
+async function fixture(t: TestContext, { fail = false, cleanupFailsFirst = false, hasCache = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'machaira-uninstall-cache-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const cache = new TtsAudioCache(directory, 1024)
   const calls: string[] = []
   const removed = new Set<string>()
-  uninstallModule.mock.mockImplementation(async (module, invalidate, cleanup) => {
-    if (module === 'MissingFixture' || removed.has(module)) {
-      await cleanup?.()
-      return false
+  uninstallModule.mock.mockImplementation(async (module, invalidate, cleanup, guard) => {
+    const remove = async (afterAbsent = cleanup) => {
+      if (module === 'MissingFixture' || removed.has(module)) {
+        await afterAbsent?.()
+        return false
+      }
+      invalidate?.()
+      if (fail) throw new Error('Fixture uninstall failure')
+      removed.add(module)
+      calls.push(`removed ${module}`)
+      await afterAbsent?.()
+      return true
     }
-    invalidate?.()
-    if (fail) throw new Error('Fixture uninstall failure')
-    removed.add(module)
-    calls.push(`removed ${module}`)
-    await cleanup?.()
-    return true
+    return guard ? guard(remove) : remove()
   })
 
   const app = Fastify()
@@ -73,25 +76,29 @@ async function fixture(t: TestContext, fail = false, cleanupFailsFirst = false) 
       role: request.headers['x-test-role'] === 'admin' ? 'admin' : 'member'
     }
   })
+  async function cleanup(module: string, remove: () => Promise<void>) {
+    calls.push(`clean up ${module}`)
+    if (cleanupFailsFirst) {
+      cleanupFailsFirst = false
+      throw new Error('Fixture cleanup failure')
+    }
+    await remove()
+  }
   await registerSources(app, {
     catalogForConsent: (modules) => modules,
     invalidateModuleSource: (module) => { calls.push(`invalidate ${module}`) }
-  }, {
-    removeModule: (module) => {
-      calls.push(`clean up ${module}`)
-      if (cleanupFailsFirst) {
-        cleanupFailsFirst = false
-        return Promise.reject(new Error('Fixture cleanup failure'))
-      }
-      return cache.removeModule(module)
-    }
-  })
+  }, hasCache ? {
+    withConfirmedModuleRemoval: (module, bytes, remove) =>
+      cache.withConfirmedModuleRemoval(module, bytes, removeEntries => remove(() => cleanup(module, removeEntries))),
+    removeModule: (module) => cleanup(module, () => cache.removeModule(module))
+  } : undefined)
   registerTtsCache(app, cache, true)
   const put = (letter: string, module?: string) => cache.getOrCreate(key(letter), module, undefined, async () => ({
     audio: Buffer.from(`fixture audio ${letter}`), contentType: 'audio/mpeg'
   }))
-  const drop = (module: string, role = 'admin') => app.inject({
-    method: 'DELETE', url: `/api/sources/${module}`, headers: { 'x-test-role': role }
+  const drop = (module: string, role = 'admin', confirmedBytes?: number | 'unknown') => app.inject({
+    method: 'DELETE', url: `/api/sources/${module}${confirmedBytes === undefined ? '' : `?confirmedCacheBytes=${confirmedBytes}`}`,
+    headers: { 'x-test-role': role }
   })
   const usage = () => app.inject({ method: 'GET', url: '/api/tts/cache', headers: { 'x-test-role': 'admin' } })
   const record = (letter: string) => readFile(join(directory, key(letter)))
@@ -137,7 +144,7 @@ test('admin usage reports the bytes of the files a mixed shared and exclusive un
 })
 
 test('only an admin can clean stale links and a failed uninstall preserves installed links', async (t) => {
-  const { calls, put, drop, record } = await fixture(t, true)
+  const { calls, put, drop, record } = await fixture(t, { fail: true })
   await put('A', 'WEB')
   await put('B', 'MissingFixture')
   const installed = await record('A')
@@ -153,9 +160,104 @@ test('only an admin can clean stale links and a failed uninstall preserves insta
   await assert.rejects(record('B'), { code: 'ENOENT' })
 })
 
+test('rechecks zero-byte uninstall against normal cache writes and lets pending playback finish', async (t) => {
+  const { cache, calls, put, drop, usage, record } = await fixture(t)
+  await put('A', 'KJV')
+  await put('A', 'EmptyFixture')
+  assert.equal((await drop('EmptyFixture', 'admin', 0)).statusCode, 200)
+  await record('A')
+
+  const snapshot = (await usage()).json<TtsCacheUsage>()
+  assert.equal(snapshot.translations.some(row => row.module === 'WEB'), false)
+  const updated = await put('B', 'WEB')
+  const bytes = (await record('B')).length
+  const denied = await drop('WEB', 'admin', 0)
+  assert.equal(denied.statusCode, 409)
+  assert.deepEqual(denied.json(), {
+    error: 'Confirm speech cache removal', code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: bytes
+  })
+  assert.equal(calls.includes('invalidate WEB'), false)
+  assert.equal((await record('B')).length, bytes)
+
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let began!: () => void
+  const started = new Promise<void>(resolve => { began = resolve })
+  const playing = cache.getOrCreate(key('C'), 'WEB', undefined, async () => {
+    began()
+    await pending
+    return updated
+  })
+  await started
+  try {
+    assert.equal((await drop('WEB', 'admin', bytes)).statusCode, 200)
+  } finally {
+    finish()
+  }
+  assert.deepEqual(await playing, updated)
+  for (const letter of ['B', 'C']) await assert.rejects(record(letter), { code: 'ENOENT' })
+})
+
+test('a newly shared entry reduces the exact uninstall confirmation, including to zero', async (t) => {
+  const { calls, put, drop, usage, record } = await fixture(t)
+  await put('A', 'WEB')
+  await put('B', 'WEB')
+  const reclaimable = async () => (await usage()).json<TtsCacheUsage>().translations
+    .find(row => row.module === 'WEB')?.reclaimableBytes
+  let confirmed = await reclaimable()
+  assert.equal(confirmed, (await record('A')).length + (await record('B')).length)
+  for (const [letter, bytes] of [['A', (await record('B')).length], ['B', 0]] as const) {
+    await put(letter, 'KJV')
+    const shared = await record(letter)
+    const response = await drop('WEB', 'admin', confirmed)
+    assert.equal(response.statusCode, 409)
+    assert.deepEqual(response.json(), {
+      error: 'Confirm speech cache removal', code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: bytes
+    })
+    assert.deepEqual(calls, [])
+    assert.deepEqual(await record(letter), shared)
+    assert.equal(await reclaimable(), bytes)
+    confirmed = bytes
+  }
+
+  assert.equal((await drop('WEB', 'admin', confirmed)).statusCode, 200)
+  assert.deepEqual(calls, ['invalidate WEB', 'removed WEB', 'clean up WEB'])
+  const readback = (await usage()).json<TtsCacheUsage>()
+  assert.deepEqual(readback.translations.map(row => row.module), ['KJV'])
+  assert.equal(readback.totalBytes, (await record('A')).length + (await record('B')).length)
+})
+
+test('unmeasurable uninstall usage requires another confirmation and permits explicit unknown', async (t) => {
+  const { calls, put, drop, record } = await fixture(t)
+  await put('A', 'WEB')
+  const scan = t.mock.method(fs, 'readdir', async () => { throw new Error('Fixture usage read failed') })
+  syncBuiltinESMExports()
+  try {
+    const response = await drop('WEB', 'admin', (await record('A')).length)
+    assert.equal(response.statusCode, 409)
+    assert.deepEqual(response.json(), {
+      error: 'Confirm speech cache removal', code: 'TTS_CACHE_CONFIRMATION_REQUIRED', reclaimableBytes: null
+    })
+    assert.deepEqual(calls, [])
+  } finally {
+    scan.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal((await drop('WEB', 'admin', 'unknown')).statusCode, 200)
+  await assert.rejects(record('A'), { code: 'ENOENT' })
+})
+
+test('without a configured cache an uninstall still requires an exact numeric confirmation of zero', async (t) => {
+  const { calls, drop } = await fixture(t, { hasCache: false })
+  const response = await drop('WEB', 'admin', 1)
+  assert.equal(response.statusCode, 409)
+  assert.equal(response.json().reclaimableBytes, 0)
+  assert.deepEqual(calls, [])
+  assert.equal((await drop('WEB', 'admin', 0)).statusCode, 200)
+})
 
 test('retries cache cleanup after a translation was removed before storage recovered', async (t) => {
-  const { cache, calls, put, drop, record } = await fixture(t, false, true)
+  const { cache, calls, put, drop, record } = await fixture(t, { cleanupFailsFirst: true })
   await put('A', 'WEB')
   await put('A', 'KJV')
   await put('B', 'WEB')
@@ -163,8 +265,9 @@ test('retries cache cleanup after a translation was removed before storage recov
   const sole = await record('B')
 
   await cache.withModuleAdmission('WEB', async current => {
-    const first = await drop('WEB')
+    const first = await drop('WEB', 'admin', sole.length)
     assert.equal(first.statusCode, 500)
+    assert.deepEqual(first.json(), { error: 'Module is not installed. Speech cache cleanup failed.' })
     assert.deepEqual(await record('A'), shared)
     assert.deepEqual(await record('B'), sole)
 

@@ -25,7 +25,10 @@ const healthOpen = ref(false)
 const importMessage = ref('')
 const removeError = ref('')
 const checkingUninstall = shallowRef<{ name: string; controller: AbortController }>()
-const uninstallConfirmation = shallowRef<{ name: string; cacheImpact: string; opener: HTMLButtonElement }>()
+const uninstallConfirmation = shallowRef<{
+  name: string; bytes: number | 'unknown'; cacheImpact: string; opener: HTMLButtonElement
+}>()
+let uninstallView = 0
 const indexingError = ref('')
 const savingIndexPreference = ref(new Set<string>())
 
@@ -53,6 +56,7 @@ onBeforeUnmount(disarmUninstall)
 watch([selectedId, () => auth.isAdmin ? auth.user?.id : undefined], disarmUninstall, { flush: 'sync' })
 
 function disarmUninstall(): void {
+  uninstallView++
   checkingUninstall.value?.controller.abort()
   checkingUninstall.value = undefined
   uninstallConfirmation.value = undefined
@@ -95,32 +99,45 @@ async function requestUninstall(name: string, trigger: MouseEvent): Promise<void
   const translations = Array.isArray(usage?.translations) ? usage.translations : undefined
   const translation = translations?.find(row => row.module === name)
   if (translations && (!translation || translation.reclaimableBytes === 0)) {
-    await uninstall(name)
+    await uninstall(name, 0, opener)
     return
   }
 
   const bytes = translation?.reclaimableBytes
-  const cacheImpact = typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0
-    ? `Its cached audio (${storageSize(bytes)}) will also be removed.`
-    : 'Its cached audio will also be removed.'
-  uninstallConfirmation.value = { name, cacheImpact, opener }
+  openUninstallConfirmation(name, typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 'unknown', opener)
+}
+
+function openUninstallConfirmation(name: string, bytes: number | 'unknown', opener: HTMLButtonElement): void {
+  const cacheImpact = bytes === 'unknown' ? 'Its cached audio will also be removed.'
+    : bytes === 0 ? 'No cache space will be freed.'
+      : `Its cached audio (${storageSize(bytes)}) will also be removed.`
+  uninstallConfirmation.value = { name, bytes, cacheImpact, opener }
 }
 
 function confirmUninstall(): void {
   const confirmation = uninstallConfirmation.value
   if (!confirmation) return
   uninstallConfirmation.value = undefined
-  void uninstall(confirmation.name)
+  void uninstall(confirmation.name, confirmation.bytes, confirmation.opener)
 }
 
-async function uninstall(name: string): Promise<void> {
+async function uninstall(name: string, confirmedBytes: number | 'unknown', opener: HTMLButtonElement): Promise<void> {
   if (!auth.isAdmin || !library.isInstalled(name) || library.removing.has(name)) return
+  const view = uninstallView
   const fromDetails = selected.value?.name === name
   if (fromDetails) removeError.value = ''
   try {
-    await library.uninstall(name)
+    await library.uninstall(name, confirmedBytes)
     if (selected.value?.name === name) selectedId.value = null
   } catch (error) {
+    const confirmation = error instanceof ApiError ? error.cacheConfirmation : undefined
+    if (confirmation !== undefined) {
+      if (view === uninstallView && auth.isAdmin && opener.isConnected && library.isInstalled(name)
+        && !uninstallConfirmation.value && !checkingUninstall.value) {
+        openUninstallConfirmation(name, confirmation, opener)
+      }
+      return
+    }
     const status = error instanceof ApiError ? error.status : null
     const message = status === 403
       ? 'Only an administrator can remove translations.'

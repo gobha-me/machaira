@@ -193,12 +193,13 @@ export const useLibrary = defineStore('library', {
         if (generation === this.generation) this.changingVisibility.delete(name)
       }
     },
-    async uninstall(name: string): Promise<void> {
+    async uninstall(name: string, confirmedBytes?: number | 'unknown'): Promise<void> {
       if (this.removing.has(name)) return
       const generation = this.generation
       this.removing.add(name)
       try {
-        const cacheCleanupFailed = await api.uninstall(name).then(() => false, (error: unknown) => {
+        const removal = confirmedBytes === undefined ? api.uninstall(name) : api.uninstall(name, confirmedBytes)
+        const cacheCleanupFailed = await removal.then(() => false, (error: unknown) => {
           if (error instanceof ApiError && error.status === 500
             && error.body?.error === 'Module is not installed. Speech cache cleanup failed.') return true
           throw error

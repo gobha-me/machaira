@@ -40,6 +40,14 @@ export interface TtsCacheUsage {
   translations: { module: string; bytes: number; reclaimableBytes: number; voices: VoiceUsage[] }[]
 }
 
+export type ConfirmedCacheBytes = number | 'unknown'
+
+export class TtsCacheConfirmationRequired extends Error {
+  constructor(readonly reclaimableBytes: number | null, readonly usage: TtsCacheUsage | null) {
+    super('Confirm speech cache removal')
+  }
+}
+
 interface Associations {
   modules: Set<string>
   incomplete: boolean
@@ -225,6 +233,18 @@ export class TtsAudioCache {
     return this.withDirectory(() => this.removeModuleEntries(module))
   }
 
+  withConfirmedModuleRemoval(
+    module: string, confirmedBytes: number,
+    remove: (cleanup: () => Promise<void>) => Promise<boolean>
+  ): Promise<boolean> {
+    // Called under the SWORD lock. Cache lookups and writes use the directory
+    // queue only after releasing SWORD. Keep the recheck and cleanup in one turn.
+    return this.withDirectory(async () => {
+      await this.requireConfirmation(module, confirmedBytes)
+      return remove(() => this.removeModuleEntries(module))
+    })
+  }
+
   getUsage(): Promise<TtsCacheUsage> {
     return this.withDirectory(() => this.measureUsage())
   }
@@ -240,13 +260,26 @@ export class TtsAudioCache {
     return this.withDirectory(async () => this.cleanStagingFiles(await this.listNames()))
   }
 
-  clear(module?: string): Promise<{ cleared: boolean; usage: TtsCacheUsage | null }> {
+  clear(module?: string, confirmedBytes?: ConfirmedCacheBytes): Promise<{ cleared: boolean; usage: TtsCacheUsage | null }> {
     return this.withDirectory(async () => {
+      await this.requireConfirmation(module, confirmedBytes)
       const removal = module === undefined ? this.removeAllEntries() : this.removeModuleEntries(module, true)
       const cleared = await removal.then(() => true, () => false)
       // A failed clear can have removed some entries. Read back the state before any queued writes.
       return { cleared, usage: await this.measureUsage().catch(() => null) }
     })
+  }
+
+  private async requireConfirmation(module: string | undefined, confirmedBytes: ConfirmedCacheBytes | undefined): Promise<void> {
+    // Legacy calls omit confirmation. The Library can also confirm when usage is unavailable.
+    if (typeof confirmedBytes !== 'number') return
+    const usage = await this.measureUsage().catch(() => null)
+    const reclaimableBytes = usage && (module === undefined
+      ? usage.totalBytes
+      : usage.translations.find(row => row.module === module)?.reclaimableBytes ?? 0)
+    if (reclaimableBytes !== confirmedBytes) {
+      throw new TtsCacheConfirmationRequired(reclaimableBytes, usage)
+    }
   }
 
   private async listNames(): Promise<string[]> {
