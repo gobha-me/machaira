@@ -358,6 +358,132 @@ test('reuses legacy audio and reports its bytes without assigning the current vo
   })
 })
 
+test('usage verifies the tail of large records before attributing their bytes', async (t) => {
+  const directory = await cacheDirectory(t)
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: 10 * 1024 * 1024 })
+  const audio = Buffer.alloc(2 * 1024 * 1024 + 17, 0x41)
+  const generate = async () => ({ audio, contentType: 'audio/mpeg' })
+  await cache.getOrCreate(key('A'), 'WEB', undefined, generate, 'alto')
+  await cache.getOrCreate(key('A'), 'KJV', undefined, generate)
+  await cache.getOrCreate(key('B'), 'WEB', undefined, generate, 'soprano')
+
+  const path = join(directory, key('B'))
+  const file = await fs.open(path, 'r+')
+  try {
+    await file.write(Buffer.from([0x42]), 0, 1, (await file.stat()).size - 1)
+  } finally {
+    await file.close()
+  }
+  const valid = await lstat(join(directory, key('A')))
+  const corrupt = await lstat(path)
+  const voices = [{ voice: 'alto', bytes: valid.size }]
+  assert.deepEqual(await cache.getUsage(), {
+    totalBytes: valid.size + corrupt.size,
+    voices: [...voices, { voice: null, bytes: corrupt.size }],
+    translations: [{ module: 'KJV', bytes: valid.size, voices }, { module: 'WEB', bytes: valid.size, voices }]
+  })
+  assert.equal((await lstat(join(directory, key('A')))).mtimeMs, valid.mtimeMs)
+})
+
+test('a usage read failure drains the other reads before releasing the queue', { timeout: 10_000 }, async (t) => {
+  const directory = await cacheDirectory(t)
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)
+  await put(cache, 'A')
+  await put(cache, 'B')
+
+  let markFailed!: () => void
+  let markPaused!: () => void
+  let resume!: () => void
+  const failed = new Promise<void>(resolve => { markFailed = resolve })
+  const started = new Promise<void>(resolve => { markPaused = resolve })
+  const paused = new Promise<void>(resolve => { resume = resolve })
+  const originalOpen = fs.open
+  const open = t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    if (args[0] === join(directory, key('A'))) {
+      markFailed()
+      throw new Error('synthetic read failure')
+    }
+    if (args[0] === join(directory, key('B'))) {
+      markPaused()
+      await paused
+    }
+    return originalOpen(...args)
+  })
+  syncBuiltinESMExports()
+  let usageSettled = false
+  const usage = assert.rejects(cache.getUsage(), /synthetic read failure/).then(() => { usageSettled = true })
+  try {
+    await Promise.race([Promise.all([failed, started]), usage])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(usageSettled, false)
+    resume()
+    await usage
+  } finally {
+    resume()
+    await Promise.allSettled([usage])
+    open.mock.restore()
+    syncBuiltinESMExports()
+  }
+  await hit(cache, 'B')
+})
+
+test('clear readback sees the serialized removal before a queued disk hit records another link', { timeout: 10_000 }, async (t) => {
+  const directory = await cacheDirectory(t)
+  const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { maxTotalBytes: 1024 * 1024 })
+  const generate = async () => cachedAudio('synthetic playback')
+  const buffered = await cache.getOrCreate(key('A'), 'WEB', undefined, generate, 'alto')
+  await cache.getOrCreate(key('B'), 'WEB', undefined, generate, 'alto')
+  await cache.getOrCreate(key('B'), 'KJV', undefined, generate)
+
+  let markReadback!: () => void
+  let resume!: () => void
+  const entered = new Promise<void>(resolve => { markReadback = resolve })
+  const paused = new Promise<void>(resolve => { resume = resolve })
+  const originalLstat = fs.lstat
+  let scans = 0
+  const stat = t.mock.method(fs, 'lstat', async (path: string) => {
+    if (path === directory && ++scans === 2) {
+      markReadback()
+      await paused
+    }
+    return originalLstat(path)
+  })
+  syncBuiltinESMExports()
+  const clear = cache.clear('WEB')
+  let hit: ReturnType<TtsAudioCache['getOrCreate']> | undefined
+  try {
+    await Promise.race([entered, clear.then(() => assert.fail('expected a clear readback scan'))])
+    assert.deepEqual(await readdir(directory), [key('B')])
+    assert.deepEqual(buffered, cachedAudio('synthetic playback'))
+    const { size } = await lstat(join(directory, key('B')))
+    let hitFinished = false
+    const playback = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES, { initialize: false })
+    hit = playback.getOrCreate(key('B'), 'ASV', undefined, async () => {
+      assert.fail('expected a disk cache hit')
+    }).then(audio => {
+      hitFinished = true
+      return audio
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(hitFinished, false)
+    resume()
+
+    const voices = [{ voice: 'alto', bytes: size }]
+    assert.deepEqual(await clear, {
+      cleared: true, usage: { totalBytes: size, voices, translations: [{ module: 'KJV', bytes: size, voices }] }
+    })
+    assert.deepEqual(await hit, buffered)
+    const usage = await cache.getUsage()
+    assert.deepEqual(usage.translations.map(({ module }) => module), ['ASV', 'KJV'])
+    assert.equal(usage.totalBytes, (await lstat(join(directory, key('B')))).size)
+  } finally {
+    resume()
+    await Promise.allSettled([clear, hit])
+    stat.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
 test('clearing a translation keeps existing shared playback and discards its in-flight writes', { timeout: 10_000 }, async (t) => {
   const directory = await cacheDirectory(t)
   const cache = new TtsAudioCache(directory, MAX_TTS_AUDIO_BYTES)

@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
-import { lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, rename, unlink, type FileHandle } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 const DIGEST_BYTES = 32
 const HEADER_BYTES = DIGEST_BYTES + 4
 const MAX_METADATA_BYTES = 256 * 1024
+const USAGE_READ_BYTES = 1024 * 1024
+const USAGE_READERS = 4
 const MAX_MODULES = 256
 const CACHE_KEY = /^[A-Za-z0-9_-]{43}$/
 const STAGING_FILE = /^\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
@@ -43,9 +45,14 @@ interface Associations {
   incomplete: boolean
 }
 
-interface StoredAudio extends TtsAudio {
+interface EntryMetadata {
+  contentType: string
   associations: Associations
   voice?: string
+}
+
+interface StoredAudio extends EntryMetadata {
+  audio: Buffer
 }
 
 interface CacheAccess {
@@ -106,6 +113,15 @@ async function removeFile(path: string): Promise<void> {
   await unlink(path).catch((error: unknown) => {
     if (!isMissing(error)) throw error
   })
+}
+
+async function readFully(file: FileHandle, buffer: Buffer, length: number, position: number): Promise<boolean> {
+  for (let offset = 0; offset < length;) {
+    const { bytesRead } = await file.read(buffer, offset, length - offset, position + offset)
+    if (!bytesRead) return false
+    offset += bytesRead
+  }
+  return true
 }
 
 function nextAccessTime(): number {
@@ -236,16 +252,28 @@ export class TtsAudioCache {
     let totalBytes = 0
     const voices = new Map<string | null, number>()
     const translations = new Map<string, { bytes: number; voices: Map<string | null, number> }>()
-    for (const { key, size } of await this.scanFiles(await this.listNames())) {
-      const entry = await this.read(key)
-      const voice = entry?.voice ?? null
-      totalBytes += size
-      addVoiceBytes(voices, voice, size)
-      for (const module of entry?.associations.modules ?? []) {
-        const usage = translations.get(module) ?? { bytes: 0, voices: new Map<string | null, number>() }
-        usage.bytes += size
-        addVoiceBytes(usage.voices, voice, size)
-        translations.set(module, usage)
+    const keys = (await this.listNames()).filter(key => CACHE_KEY.test(key))
+    const buffers = keys.slice(0, USAGE_READERS).map(() => Buffer.allocUnsafe(USAGE_READ_BYTES))
+    for (let offset = 0; offset < keys.length; offset += USAGE_READERS) {
+      // Drain every read in the batch before releasing the directory queue on failure.
+      const batch = await Promise.allSettled(keys.slice(offset, offset + USAGE_READERS).map(async (key, index) => {
+        const file = await this.scanFile(key)
+        if (!file) return
+        return { size: file.size, entry: await this.read(key, undefined, buffers[index]) }
+      }))
+      for (const result of batch) {
+        if (result.status === 'rejected') throw result.reason
+        if (!result.value) continue
+        const { size, entry } = result.value
+        const voice = entry?.voice ?? null
+        totalBytes += size
+        addVoiceBytes(voices, voice, size)
+        for (const module of entry?.associations.modules ?? []) {
+          const usage = translations.get(module) ?? { bytes: 0, voices: new Map<string | null, number>() }
+          usage.bytes += size
+          addVoiceBytes(usage.voices, voice, size)
+          translations.set(module, usage)
+        }
       }
     }
     return {
@@ -427,13 +455,18 @@ export class TtsAudioCache {
     const files: CacheFile[] = []
     for (const key of names) {
       if (!CACHE_KEY.test(key)) continue
-      const info = await fileInfo(join(this.directory, key))
-      if (!info?.isFile()) continue
-      // Unreadable records still occupy disk space until replaced or evicted.
-      files.push({ key, size: info.size, mtimeMs: info.mtimeMs })
-      lastAccessMs = Math.max(lastAccessMs, info.mtimeMs)
+      const file = await this.scanFile(key)
+      if (file) files.push(file)
     }
     return files
+  }
+
+  private async scanFile(key: string): Promise<CacheFile | undefined> {
+    const info = await fileInfo(join(this.directory, key))
+    if (!info?.isFile()) return
+    // Unreadable records still occupy disk space until replaced or evicted.
+    lastAccessMs = Math.max(lastAccessMs, info.mtimeMs)
+    return { key, size: info.size, mtimeMs: info.mtimeMs }
   }
 
   private async evict(files: CacheFile[], limit: number): Promise<void> {
@@ -447,7 +480,9 @@ export class TtsAudioCache {
     }
   }
 
-  private async read(key: string, signal?: AbortSignal): Promise<StoredAudio | undefined> {
+  private read(key: string, signal?: AbortSignal): Promise<StoredAudio | undefined>
+  private read(key: string, signal: undefined, buffer: Buffer): Promise<EntryMetadata | undefined>
+  private async read(key: string, signal?: AbortSignal, buffer?: Buffer): Promise<EntryMetadata | StoredAudio | undefined> {
     signal?.throwIfAborted()
     const path = join(this.directory, key)
     try {
@@ -458,17 +493,24 @@ export class TtsAudioCache {
         if (!info.isFile() || info.size <= HEADER_BYTES || info.size > HEADER_BYTES + MAX_METADATA_BYTES + this.maxAudioBytes) {
           return undefined
         }
-        const raw = Buffer.alloc(info.size)
-        for (let offset = 0; offset < raw.length;) {
-          const { bytesRead } = await file.read(raw, offset, raw.length - offset, offset)
-          if (!bytesRead) return undefined
-          offset += bytesRead
+        const raw = buffer ?? Buffer.alloc(info.size)
+        const firstBytes = Math.min(raw.length, info.size)
+        if (!(await readFully(file, raw, firstBytes, 0))) return undefined
+        const hash = createHash('sha256').update(raw.subarray(DIGEST_BYTES, firstBytes))
+        if (firstBytes < info.size) {
+          // Preserve the digest and all possible metadata while hashing the rest of the audio.
+          const chunk = raw.subarray(HEADER_BYTES + MAX_METADATA_BYTES)
+          for (let offset = firstBytes; offset < info.size;) {
+            const length = Math.min(chunk.length, info.size - offset)
+            if (!(await readFully(file, chunk, length, offset))) return undefined
+            hash.update(chunk.subarray(0, length))
+            offset += length
+          }
         }
-        const expected = raw.subarray(0, DIGEST_BYTES)
-        if (!createHash('sha256').update(raw.subarray(DIGEST_BYTES)).digest().equals(expected)) return undefined
+        if (!hash.digest().equals(raw.subarray(0, DIGEST_BYTES))) return undefined
         const metadataBytes = raw.readUInt32BE(DIGEST_BYTES)
         const start = HEADER_BYTES + metadataBytes
-        if (!metadataBytes || metadataBytes > MAX_METADATA_BYTES || start >= raw.length || raw.length - start > this.maxAudioBytes) {
+        if (!metadataBytes || metadataBytes > MAX_METADATA_BYTES || start >= info.size || info.size - start > this.maxAudioBytes) {
           return undefined
         }
         const meta = JSON.parse(raw.toString('utf8', HEADER_BYTES, start)) as {
@@ -482,11 +524,12 @@ export class TtsAudioCache {
         if (this.maxTotalBytes !== undefined && signal && !signal.aborted) {
           await file.utimes(info.atimeMs / 1000, nextAccessTime()).catch(() => undefined)
         }
-        return {
-          contentType: meta.contentType, audio: raw.subarray(start),
+        const entry = {
+          contentType: meta.contentType,
           associations: { modules: new Set(meta.modules), incomplete: meta.associationsIncomplete },
           voice: isVoiceLabel(meta.voice) ? meta.voice : undefined
         }
+        return buffer ? entry : { ...entry, audio: raw.subarray(start) }
       } finally {
         await file.close()
       }
