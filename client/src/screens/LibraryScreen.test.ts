@@ -214,6 +214,75 @@ describe('library removal permissions', () => {
 })
 
 describe('Library cached audio confirmation', () => {
+  it.each([
+    { entry: 'row', lateUsage: cacheUsage },
+    { entry: 'details', lateUsage: { ...cacheUsage, translations: [] } }
+  ])('allows removal from the $entry after a stalled cache lookup', async ({ entry, lateUsage }) => {
+    vi.mocked(api.ttsCacheUsage).mockRestore()
+    const initialRead = deferred<Response>()
+    const retryRead = deferred<Response>()
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(initialRead.promise)
+      .mockReturnValueOnce(retryRead.promise)
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(api, 'catalog').mockResolvedValueOnce({
+      modules: [pathologicalModule],
+      diagnostics: { refreshedAt: 0, usedCachedCatalog: false, repositories: [] }
+    })
+    vi.spyOn(api, 'corpusPreferences').mockResolvedValueOnce({})
+    const page = within(document.body)
+    if (entry === 'details') await userEvent.click(page.getByRole('button', { name: 'Details' }))
+    const source = entry === 'details' ? within(page.getByRole('dialog', { name: pathologicalModule.description })) : page
+    const opener = source.getByRole('button', { name: 'Remove' })
+    const dialog = { name: uninstallTitle, description: `${uninstallDescription} Its cached audio will also be removed.` }
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await user.click(opener)
+      await user.click(opener)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith('/api/tts/cache', {
+        credentials: 'same-origin', signal: expect.any(AbortSignal)
+      })
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(opener.getAttribute('aria-busy')).toBe('true')
+      expect(page.queryByRole('dialog', { name: uninstallTitle })).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
+      expect(opener.getAttribute('aria-busy')).toBe('false')
+      const cancel = within(page.getByRole('dialog', dialog)).getByRole('button', { name: 'Cancel' })
+      expect(document.activeElement).toBe(cancel)
+      if (entry === 'row') await user.click(cancel)
+      else await user.keyboard('{Escape}')
+      expect(document.activeElement).toBe(opener)
+
+      await user.click(opener)
+      initialRead.resolve(new Response(JSON.stringify(lateUsage)))
+      await flushPromises()
+      expect(page.queryByRole('dialog', { name: uninstallTitle })).toBeNull()
+      expect(opener.getAttribute('aria-busy')).toBe('true')
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock.mock.calls[1][1]?.signal?.aborted).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      const confirmation = within(page.getByRole('dialog', dialog))
+      expect(fetchMock.mock.calls[1][1]?.signal?.aborted).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      await user.click(confirmation.getByRole('button', { name: 'Uninstall' }))
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(fetchMock).toHaveBeenLastCalledWith(`/api/sources/${encodeURIComponent(pathologicalModule.name)}`,
+        { credentials: 'same-origin', method: 'DELETE' })
+      expect(page.queryByRole('dialog')).toBeNull()
+      expect(page.getByRole<HTMLButtonElement>('button', { name: 'Install' }).disabled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['row', 'details'])('cancels removal from the %s and restores the Remove button focus', async (entry) => {
     const pending = deferred<TtsCacheUsage>()
     vi.mocked(api.ttsCacheUsage).mockReturnValueOnce(pending.promise)

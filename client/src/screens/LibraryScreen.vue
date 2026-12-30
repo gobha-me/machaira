@@ -8,6 +8,8 @@ import ModalDialog from '../components/ui/ModalDialog.vue'
 import SourceRow from '../components/ui/SourceRow.vue'
 import { storageSize } from '../utils/storageSize'
 
+const UNINSTALL_USAGE_TIMEOUT_MS = 2_000
+
 const library = useLibrary()
 const auth = useAuth()
 const ui = useUi()
@@ -71,9 +73,22 @@ async function requestUninstall(name: string, trigger: MouseEvent): Promise<void
   const opener = trigger.currentTarget
   if (!(opener instanceof HTMLButtonElement)) return
   const controller = new AbortController()
-  checkingUninstall.value = { name, controller }
-  const usage = await api.ttsCacheUsage(controller.signal).catch(() => undefined)
-  if (controller.signal.aborted) return
+  const attempt = { name, controller }
+  checkingUninstall.value = attempt
+  const { signal } = controller
+  let onAbort = () => {}
+  const interrupted = new Promise<undefined>(resolve => {
+    onAbort = () => resolve(undefined)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  const timer = setTimeout(() => controller.abort(), UNINSTALL_USAGE_TIMEOUT_MS)
+  // Race the full usage read so abort also releases a stalled adapter.
+  const usage = await Promise.race([interrupted, api.ttsCacheUsage(signal)]).catch(() => undefined).finally(() => {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onAbort)
+  })
+  // Only the current attempt can open the confirmation, including after its deadline.
+  if (checkingUninstall.value !== attempt) return
   checkingUninstall.value = undefined
   if (!opener.isConnected || !library.isInstalled(name) || library.removing.has(name)) return
 
