@@ -62,3 +62,43 @@ for (const { width, zoom } of [{ width: 320, zoom: 1 }, { width: 640, zoom: 2 }]
     } finally { await context.close() }
   })
 }
+
+test('Storage rows and keyboard confirmation fit at 320px', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 640 } })
+  try {
+    const mock = await mockApp(context, 'paper', false, { role: 'admin' })
+    const page = await context.newPage()
+    const module = 'Translation'.repeat(11)
+    const voices = [{ voice: 'voice'.repeat(40), bytes: 1_000_000 }]
+    await page.route('**/api/tts/cache', route => route.fulfill({ json: {
+      enabled: false, totalBytes: 1_000_000, voices, translations: [{ module, bytes: 1_000_000, voices }]
+    } }))
+    await page.goto('/#/settings')
+    await page.getByRole('tab', { name: 'Administration' }).click()
+    const storage = page.getByRole('region', { name: 'Storage' })
+    const clear = storage.getByRole('button', { name: `Clear ${module} audio` })
+    await expect(clear).toBeEnabled()
+    await clear.focus()
+    expect(await storage.evaluate(element => Array.from(element.querySelectorAll('.row, button, li')).every(child => {
+      const bounds = child.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= window.innerWidth && child.scrollWidth <= child.clientWidth + 1
+    }))).toBe(true)
+
+    await page.keyboard.press('Enter')
+    const dialog = page.getByRole('dialog', { name: `Clear ${module} audio?` })
+    const cancel = dialog.getByRole('button', { name: 'Cancel' })
+    await expect(cancel).toBeFocused()
+    await expect(dialog).toHaveAccessibleDescription('Audio will be generated again the next time anyone plays it.')
+    expect(await dialog.locator('.storage-dialog').evaluate(element => {
+      const bounds = element.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= window.innerWidth && element.scrollWidth <= element.clientWidth + 1
+    })).toBe(true)
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('button', { name: 'Clear', exact: true })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(cancel).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(clear).toBeFocused()
+    mock.assertMocked()
+  } finally { await context.close() }
+})

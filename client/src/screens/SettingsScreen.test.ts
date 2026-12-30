@@ -7,7 +7,7 @@ import { renderToString } from '@vue/server-renderer'
 import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError, type DiscoveredModel, type EmbeddingProviderConfig, type ProviderDiscoveryResult, type TtsConfig } from '../services/api'
+import { api, ApiError, type DiscoveredModel, type EmbeddingProviderConfig, type ProviderDiscoveryResult, type TtsCacheUsage, type TtsConfig } from '../services/api'
 import { useTtsProvider } from '../stores/ttsProvider'
 import SettingsScreen from './SettingsScreen.vue'
 import { semanticStatusCases } from '../test/fixtures/semanticStatus'
@@ -1200,5 +1200,174 @@ describe('durable semantic rebuild controls', () => {
       vi.useRealTimers()
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('Administration storage', () => {
+  const voice = { voice: 'af_heart', bytes: 2_000_000 }
+  const historical = { voice: null, bytes: 1_000_000 }
+  const initial: TtsCacheUsage = {
+    enabled: true,
+    totalBytes: 3_000_000,
+    voices: [voice, historical],
+    translations: [
+      { module: 'WEB+test', bytes: 3_000_000, voices: [voice, historical] },
+      { module: 'KJV', bytes: 2_000_000, voices: [voice] }
+    ]
+  }
+  const empty: TtsCacheUsage = { enabled: false, totalBytes: 0, voices: [], translations: [] }
+  const url = '/api/tts/cache'
+  const fetchCache = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+  let wrapper: VueWrapper
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    fetchCache.mockReset().mockRejectedValue(new Error('Unexpected request'))
+    vi.stubGlobal('fetch', fetchCache)
+    vi.spyOn(api, 'deploymentProviders').mockResolvedValue({})
+    vi.spyOn(api, 'users').mockResolvedValue([])
+  })
+
+  afterEach(() => {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function mountFor(role: 'admin' | 'member') {
+    const pinia = authenticatedPinia(role)
+    vi.spyOn(useSemanticIndex(pinia), 'load').mockResolvedValue()
+    wrapper = mount(SettingsScreen, { attachTo: document.body, global: { plugins: [pinia] } })
+    return pinia
+  }
+
+  async function openStorage() {
+    await wrapper.get('#administration-tab').trigger('click')
+    await flushPromises()
+    return getByRole(wrapper.element, 'region', { name: 'Storage' })
+  }
+
+  it('keeps Storage and its requests out of signed-in member Settings, including direct Administration links', async () => {
+    const pinia = mountFor('member')
+    useUi(pinia).openSemanticSettings()
+    await flushPromises()
+    expect(wrapper.find('#administration-tab').exists()).toBe(false)
+    expect(wrapper.find('#storage-heading').exists()).toBe(false)
+    expect(fetchCache).not.toHaveBeenCalled()
+  })
+
+  it('drops a pending Storage request when the active account loses administrator access', async () => {
+    const pending = deferred<Response>()
+    fetchCache.mockReturnValueOnce(pending.promise)
+    const pinia = mountFor('admin')
+    const storage = await openStorage()
+    expect(getByRole(storage, 'status').textContent).toContain('Loading storage…')
+    expect(getByRole<HTMLButtonElement>(storage, 'button', { name: 'Clear all' }).disabled).toBe(true)
+
+    const auth = useAuth(pinia)
+    auth.$patch({ user: { ...auth.user!, role: 'member' } })
+    pending.resolve(Response.json(initial))
+    await flushPromises()
+    expect(wrapper.find('#storage-heading').exists()).toBe(false)
+    expect(fetchCache).toHaveBeenCalledOnce()
+    expect(fetchCache.mock.calls[0][1].signal?.aborted).toBe(true)
+  })
+
+  it('loads physical and translation usage, confirms with keyboard focus, and applies the translation DELETE readback', async () => {
+    const cleared = deferred<Response>()
+    fetchCache.mockResolvedValueOnce(Response.json(initial)).mockReturnValueOnce(cleared.promise)
+    mountFor('admin')
+    expect(fetchCache).not.toHaveBeenCalled()
+    const storage = await openStorage()
+    expect(fetchCache.mock.calls.map(([path, init]) => [path, init.method ?? 'GET'])).toEqual([[url, 'GET']])
+    expect(storage.textContent).toContain('Speech cache · 3 MB total')
+    expect(storage.textContent).toContain('WEB+test · 3 MB')
+    expect(storage.textContent).toContain('KJV · 2 MB')
+    expect(storage.textContent).toContain('af_heart · 2 MB')
+    expect(storage.textContent).toContain('Unknown voice · 1 MB')
+
+    const user = userEvent.setup()
+    const clear = getByRole(storage, 'button', { name: 'Clear WEB+test audio' })
+    await user.click(clear)
+    const dialog = getByRole(document.body, 'dialog', {
+      name: 'Clear WEB+test audio?', description: 'Audio will be generated again the next time anyone plays it.'
+    })
+    expect(document.activeElement).toBe(getByRole(dialog, 'button', { name: 'Cancel' }))
+    await user.keyboard('{Escape}')
+    expect(document.activeElement).toBe(clear)
+    expect(fetchCache).toHaveBeenCalledOnce()
+
+    await user.click(clear)
+    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear' }))
+    expect(fetchCache).toHaveBeenNthCalledWith(2, `${url}/WEB%2Btest`, expect.objectContaining({ method: 'DELETE' }))
+    const buttons = getAllByRole<HTMLButtonElement>(storage, 'button')
+    expect(buttons.every(button => button.disabled)).toBe(true)
+    expect(getByRole(storage, 'status').textContent).toContain('Clearing audio…')
+    expect(document.activeElement).toBe(getByRole(storage, 'heading', { name: 'Storage' }))
+
+    cleared.resolve(Response.json({ ...initial, totalBytes: 2_000_000, voices: [voice], translations: [initial.translations[1]] }))
+    await flushPromises()
+    expect(storage.textContent).toContain('Speech cache · 2 MB total')
+    expect(storage.textContent).toContain('KJV · 2 MB')
+    expect(queryByRole(storage, 'button', { name: 'Clear WEB+test audio' })).toBeNull()
+    expect(getByRole(storage, 'status').textContent).toContain('WEB+test audio cleared.')
+  })
+
+  it('clears with playback caching off and keeps partial-failure readback actionable', async () => {
+    const remaining = { ...empty, totalBytes: 5000, voices: [{ ...historical, bytes: 5000 }] }
+    fetchCache.mockResolvedValueOnce(Response.json({ ...initial, enabled: false }))
+      .mockResolvedValueOnce(Response.json({ error: 'Could not clear speech cache', usage: remaining }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json(empty))
+    mountFor('admin')
+    const storage = await openStorage()
+    const user = userEvent.setup()
+    const clearAll = getByRole<HTMLButtonElement>(storage, 'button', { name: 'Clear all' })
+    expect(storage.textContent).toContain('Playback caching is off.')
+    expect(clearAll.disabled).toBe(false)
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await user.click(clearAll)
+      const dialog = getByRole(document.body, 'dialog', { name: 'Clear all cached audio?' })
+      await user.click(getByRole(dialog, 'button', { name: 'Clear all' }))
+      await flushPromises()
+      if (attempt === 0) {
+        expect(getByRole(storage, 'alert').textContent).toContain('Could not clear speech cache')
+        expect(getByRole(storage, 'status').textContent).toBe('')
+        expect(storage.textContent).toContain('Speech cache · <0.01 MB total')
+        expect(storage.textContent).toContain('Unknown voice · <0.01 MB')
+        expect(getAllByRole(storage, 'button')).toEqual([clearAll])
+        expect(clearAll.disabled).toBe(false)
+      }
+    }
+    expect(fetchCache.mock.calls.map(([path, init]) => [path, init.method ?? 'GET'])).toEqual([
+      [url, 'GET'], [url, 'DELETE'], [url, 'DELETE']
+    ])
+    expect(getByRole(storage, 'alert').textContent).toBe('')
+    expect(storage.textContent).toContain('No cached audio.')
+    expect(clearAll.disabled).toBe(true)
+  })
+
+  it('drops stale sizes after a failed readback and can retry the storage read', async () => {
+    fetchCache.mockResolvedValueOnce(Response.json(initial))
+      .mockResolvedValueOnce(Response.json({ error: 'Speech cache cleared, but its size could not be read', usage: null }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ error: 'Could not read speech cache size' }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json(empty))
+    mountFor('admin')
+    const storage = await openStorage()
+    const user = userEvent.setup()
+    await user.click(getByRole(storage, 'button', { name: 'Clear all' }))
+    await user.click(getByRole(getByRole(document.body, 'dialog'), 'button', { name: 'Clear all' }))
+    await flushPromises()
+
+    expect(getByRole(storage, 'alert').textContent).toContain('Speech cache cleared, but its size could not be read')
+    expect(storage.textContent).not.toContain('MB')
+    expect(storage.textContent).not.toContain('No cached audio.')
+    expect(queryByRole(storage, 'button', { name: 'Clear all' })).toBeNull()
+    await user.click(getByRole(storage, 'button', { name: 'Retry reading storage usage' }))
+    await flushPromises()
+    expect(fetchCache.mock.calls.map(([path, init]) => [path, init.method ?? 'GET'])).toEqual([
+      [url, 'GET'], [url, 'DELETE'], [url, 'GET'], [url, 'GET']
+    ])
+    expect(storage.textContent).toContain('No cached audio.')
   })
 })

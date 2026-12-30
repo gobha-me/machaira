@@ -322,6 +322,18 @@ export interface TtsConfig {
   voices?: { approved: string[]; default: string; selected: string | null }
 }
 
+interface TtsCacheVoiceUsage {
+  voice: string | null
+  bytes: number
+}
+
+export interface TtsCacheUsage {
+  enabled: boolean
+  totalBytes: number
+  voices: TtsCacheVoiceUsage[]
+  translations: { module: string; bytes: number; voices: TtsCacheVoiceUsage[] }[]
+}
+
 export interface TtsEndpointInput {
   provider: TtsProviderKind
   baseUrl: string
@@ -627,6 +639,7 @@ export interface ApiErrorBody {
   code?: string
   nextAllowedAt?: number
   config?: TtsConfig
+  usage?: TtsCacheUsage | null
 }
 
 export class ApiError extends Error {
@@ -886,6 +899,15 @@ export const api = {
     return (await requestJson<{ config: TtsConfig }>(
       '/api/tts/config', json('PUT', input)
     )).config
+  },
+
+  ttsCacheUsage(signal?: AbortSignal): Promise<TtsCacheUsage> {
+    return requestJson<TtsCacheUsage>('/api/tts/cache', { signal })
+  },
+
+  clearTtsCache(module?: string, signal?: AbortSignal): Promise<TtsCacheUsage> {
+    const path = module === undefined ? '/api/tts/cache' : `/api/tts/cache/${encodeURIComponent(module)}`
+    return requestJson<TtsCacheUsage>(path, { method: 'DELETE', signal })
   },
 
   async ttsSpeech(provider: 'local' | 'cloud', text: string, signal?: AbortSignal, module?: string): Promise<Blob> {
