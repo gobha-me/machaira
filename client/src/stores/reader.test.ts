@@ -109,10 +109,12 @@ function mockReaderApi(booksByModule: Record<string, BookEntry[]> = { WEB: stand
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => {
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((done, fail) => {
     resolve = done
+    reject = fail
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 describe('reader chapter navigation', () => {
@@ -775,7 +777,7 @@ describe('reader position', () => {
     expect(reader.$state).toEqual(before)
   })
 
-  it('discards a preflight that finishes after the account changes', async () => {
+  it.each(['resolves', 'rejects'])('discards a preflight that %s after the account changes', async settle => {
     prepareLibrary('WEB')
     mockReaderApi()
     const reader = useReader()
@@ -788,12 +790,10 @@ describe('reader position', () => {
       book: 'John', chapter: 3, verseStart: 16, verseEnd: 16
     })
     reader.activateUser('user-b')
-    pending.resolve(chapterWithVerses('WEB', 'John', 3, [16]))
+    if (settle === 'resolves') pending.resolve(chapterWithVerses('WEB', 'John', 3, [16]))
+    else pending.reject(new Error('Chapter offline'))
 
-    expect(await opening).toEqual({
-      ok: false,
-      error: 'The passage changed before this reference could open.'
-    })
+    expect(await opening).toEqual({ ok: false, superseded: true })
     expect(reader.activeUserId).toBe('user-b')
     expect(reader.data).toBeNull()
   })

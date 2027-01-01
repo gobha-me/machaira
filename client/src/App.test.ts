@@ -892,6 +892,44 @@ describe('global Study partner', () => {
     expect(document.activeElement).toBe(links[2])
   })
 
+  it.each(['resolves', 'rejects'])('ignores a citation that %s while Next chapter is pending', async settle => {
+    const { app, chats, opener, partner, body, links } = await openPartnerCitations(1280)
+    const citation = deferred<ChapterPayload>()
+    const destination = deferred<ChapterPayload>()
+    const read = vi.mocked(api.chapter)
+    read.mockClear()
+    read.mockImplementation(async (_module, _book, chapter) => {
+      if (chapter === 5) return citation.promise
+      if (chapter === 2) return destination.promise
+      return passage(chapter)
+    })
+    body.scrollTop = 57
+    const user = userEvent.setup()
+    const navigation = within(app.element as HTMLElement).getByRole('navigation', { name: 'Chapter navigation above passage' })
+    const next = within(navigation).getByRole('button', { name: /Next chapter/ })
+    await user.click(links[3])
+    await user.click(next)
+    expect(read.mock.calls.map(call => call[2])).toEqual([5, 2])
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/1')
+
+    if (settle === 'resolves') citation.resolve(passage(5))
+    else citation.reject(new Error('Chapter offline'))
+    await flushPromises()
+    expect(partner.querySelector('.reference-error')?.textContent?.trim() ?? null).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/1')
+
+    destination.resolve(passage(2))
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/2')
+    expect(useReader().loadedPassage?.chapter).toBe(2)
+    expect(document.activeElement).toBe(next)
+    expect(partner.querySelector('.reference-error')).toBeNull()
+    expect(opener.attributes('aria-expanded')).toBe('true')
+    expect(chats.activeId).toBe('saved')
+    expect(chats.draft).toBe('Unfinished question')
+    expect(body.scrollTop).toBe(57)
+  })
+
   it('updates the live context chip and sends the latest passage without losing a failed request', async () => {
     vi.mocked(api.chapter).mockImplementation(async (module, _book, chapter) => ({
       ...passage(chapter, module),

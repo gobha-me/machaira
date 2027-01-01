@@ -56,6 +56,8 @@ export type OpenReferenceResult =
   | { ok: true; notice?: string }
   | { ok: false; error: string }
 
+type OpenAvailableReferenceResult = OpenReferenceResult | { ok: false; superseded: true }
+
 function positionKey(userId: string): string {
   return `${POS_KEY_PREFIX}${encodeURIComponent(userId)}`
 }
@@ -466,45 +468,38 @@ export const useReader = defineStore('reader', {
       this.chapter = chapter
       await this.loadChapter(verse, verseEnd)
     },
-    async openAvailableRef(target: ScriptureTarget): Promise<OpenReferenceResult> {
+    async openAvailableRef(target: ScriptureTarget): Promise<OpenAvailableReferenceResult> {
       const moduleName = this.moduleName
       const userId = this.activeUserId
       if (!moduleName) return { ok: false, error: 'No current translation is available.' }
       const book = this.books.find((candidate) => candidate.code === target.book)
-      if (!book || target.chapter > book.chapters) {
-        return { ok: false, error: `This reference is not available in ${moduleName}.` }
-      }
+      const unavailable = { ok: false, error: `This reference is not available in ${moduleName}.` } as const
+      if (!book || target.chapter > book.chapters) return unavailable
 
       const generation = ++referenceOpenGeneration
       const moduleGeneration = moduleLoadGeneration
       const chapterGeneration = chapterLoadGeneration
       const originBook = this.book
       const originChapter = this.chapter
+      const isCurrent = () => generation === referenceOpenGeneration &&
+        moduleGeneration === moduleLoadGeneration &&
+        chapterGeneration === chapterLoadGeneration &&
+        this.activeUserId === userId && this.moduleName === moduleName &&
+        this.book === originBook && this.chapter === originChapter
+      const superseded = { ok: false, superseded: true } as const
       let data: ChapterPayload
       try {
         data = await api.chapter(moduleName, target.book, target.chapter)
       } catch {
-        return { ok: false, error: `This reference is not available in ${moduleName}.` }
+        return isCurrent() ? unavailable : superseded
       }
-      if (
-        generation !== referenceOpenGeneration ||
-        moduleGeneration !== moduleLoadGeneration ||
-        chapterGeneration !== chapterLoadGeneration ||
-        this.activeUserId !== userId ||
-        this.moduleName !== moduleName ||
-        this.book !== originBook ||
-        this.chapter !== originChapter
-      ) {
-        return { ok: false, error: 'The passage changed before this reference could open.' }
-      }
+      if (!isCurrent()) return superseded
 
       if (target.verseStart !== null) {
         const verses = new Set(data.verses.map((verse) => verse.n))
         const end = target.verseEnd ?? target.verseStart
         for (let verse = target.verseStart; verse <= end; verse += 1) {
-          if (!verses.has(verse)) {
-            return { ok: false, error: `This reference is not available in ${moduleName}.` }
-          }
+          if (!verses.has(verse)) return unavailable
         }
       }
 

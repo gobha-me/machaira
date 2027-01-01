@@ -193,7 +193,7 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
   const attempt = ++latestReferenceAttempt
   const result = await reader.openAvailableRef(target)
   // The Reader commits valid navigation. Only the latest activation can report a failure.
-  if (!result.ok && attempt !== latestReferenceAttempt) return
+  if ('superseded' in result || (!result.ok && attempt !== latestReferenceAttempt)) return
   const next = { ...referenceErrors.value }
   if (result.ok) {
     delete next[messageId]
