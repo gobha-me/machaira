@@ -577,7 +577,9 @@ describe('shared semantic indexing control', () => {
 
   it('asks an administrator to confirm the shared use of restricted content', async () => {
     const module = { ...restrictedModule, repository: 'Installed archive', version: '1.2', distributionLicense: 'Fixture license' }
-    useLibrary().modules = [module]
+    const library = useLibrary()
+    library.modules = [module]
+    library.preferences = { [module.name]: false }
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
     vi.stubGlobal('confirm', confirm)
     const save = vi.spyOn(api, 'setCorpusPreference').mockResolvedValue(undefined)
@@ -585,6 +587,8 @@ describe('shared semantic indexing control', () => {
     await userEvent.click(within(wrapper.get('article').element).getByRole('button', { name: 'Details' }))
     const dialog = within(within(document.body).getByRole('dialog', { name: module.description }))
     const toggle = dialog.getByRole<HTMLInputElement>('checkbox', { name: 'Allow AI and semantic indexing for everyone' })
+    const inputStates: boolean[] = []
+    toggle.addEventListener('input', () => inputStates.push(toggle.checked))
     await userEvent.click(toggle)
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('shared embedding provider'))
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('Installed archive'))
@@ -592,12 +596,16 @@ describe('shared semantic indexing control', () => {
     expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('Fixture license'))
     expect(save).not.toHaveBeenCalled()
     expect(toggle.checked).toBe(false)
+    expect(library.preferences[module.name]).toBe(false)
+    expect(document.activeElement).toBe(toggle)
+    expect(inputStates).toEqual([])
     expect(dialog.queryByRole('alert')).toBeNull()
 
     await userEvent.click(toggle)
     await flushPromises()
     expect(save).toHaveBeenCalledExactlyOnceWith(module.name, true, module.corpusSourceIdentity)
     expect(toggle.checked).toBe(true)
+    expect(library.preferences[module.name]).toBe(true)
   })
 
   it.each([false, true])('restores the committed indexing preference when a save is rejected (%s)', async (committed) => {
