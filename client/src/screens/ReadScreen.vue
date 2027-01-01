@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useReader } from '../stores/reader'
+import { routerKey } from 'vue-router'
+import { useReader, type ReaderViewport } from '../stores/reader'
 import { useLibrary } from '../stores/library'
 import { useUi } from '../stores/ui'
 import { useSettings } from '../stores/settings'
@@ -32,6 +33,7 @@ import ComparePanel from '../components/ComparePanel.vue'
 import ConnectionsPanel from '../components/ConnectionsPanel.vue'
 
 const reader = useReader()
+const router = inject(routerKey, null)
 const library = useLibrary()
 const ui = useUi()
 const settings = useSettings()
@@ -195,8 +197,16 @@ function chapterLabel(target: { book: string; chapter: number } | null): string 
 const previousChapterLabel = computed(() => chapterLabel(reader.previousChapter))
 const nextChapterLabel = computed(() => chapterLabel(reader.nextChapter))
 
+let readerMounted = true
+function currentPassageAction() {
+  const route = router?.currentRoute.value
+  const anchor = reader.returnAnchor
+  // A different history entry can have the same passage and keep this component mounted.
+  return () => readerMounted && router?.currentRoute.value === route && reader.returnAnchor === anchor
+}
+
 async function goChapter(direction: -1 | 1) {
-  const moved = await reader.stepChapter(direction)
+  const moved = await reader.stepChapter(direction, currentPassageAction())
   if (moved && bodyEl.value) bodyEl.value.scrollTop = 0
 }
 
@@ -580,7 +590,24 @@ function closeCommentary() {
 }
 
 // Selection opens connections without moving keyboard focus away from the verse.
-watch(() => reader.selectedVerses.join(','), (selection) => {
+const returnButton = ref<HTMLButtonElement | null>(null)
+watch([() => reader.selectedVerses.join(','), () => reader.loadedPassage], ([selection, passage], [, previous]) => {
+  if (reader.onDetour && passage && passage !== previous) {
+    // A linked passage can arrive with a selected verse. On phones reveal the
+    // destination in the Reader and move focus only if its tools panel owned it.
+    if (mobileTools.value) {
+      const focused = document.activeElement
+      toolsOpen.value = false
+      if (focused?.closest('#passage-tools')) {
+        void nextTick(() => {
+          if (document.activeElement === focused || document.activeElement === document.body) {
+            returnButton.value?.focus({ preventScroll: true })
+          }
+        })
+      }
+    }
+    return
+  }
   if (selection && !settings.simpleMode) {
     connectionsOpen.value = true
     toolsOpen.value = true
@@ -747,17 +774,120 @@ const {
 
 let lastPageChapter: { module: string; book: string; chapter: number } | null = null
 let renderedPassage: typeof reader.loadedPassage = null
-
-onBeforeUnmount(() => {
-  if (!bodyEl.value || reader.loadedPassage !== renderedPassage) return
-  if (paged.value) reader.rememberViewport('pages', page.value)
-  else reader.rememberViewport('scroll', bodyEl.value.scrollTop)
+const anchorLabel = computed(() => {
+  const anchor = reader.onDetour ? reader.returnAnchor : null
+  return anchor ? `${anchor.bookName} ${anchor.chapter}${anchor.verse === null ? '' : `:${anchor.verse}`}` : ''
 })
+const returning = ref(false)
+const returnError = ref('')
+const returnedVerse = ref<number | null>(null)
+let highlightTimer: ReturnType<typeof setTimeout> | undefined
+let lastScrollTop = 0
+let detourProgress = 0
+let scrollIntentUntil = 0
+
+function verseInView(verse: Element): boolean {
+  const pane = paged.value ? readingEl.value : bodyEl.value
+  const bounds = pane?.getBoundingClientRect()
+  if (!bounds) return false
+  return Array.from(verse.getClientRects()).some(rect => rect.height > 0 &&
+    rect.bottom > bounds.top && rect.top < bounds.bottom &&
+    rect.right > bounds.left && rect.left < bounds.right)
+}
+
+function viewport(): ReaderViewport | null {
+  const body = bodyEl.value
+  if (!body || !renderedPassage || renderedPassage !== reader.loadedPassage) return null
+  const selected = readingEl.value?.querySelector<HTMLElement>(`[data-verse="${reader.selectedVerse}"]`)
+  const position = selected && verseInView(selected) ? selected
+    : Array.from(readingEl.value?.querySelectorAll<HTMLElement>('[data-verse]') ?? []).find(verseInView)
+  const verse = position?.dataset.verse
+  return { mode: paged.value ? 'pages' : 'scroll', offset: paged.value ? page.value : body.scrollTop,
+    verse: verse ? Number(verse) : null }
+}
+
+const stopTrackingViewport = reader.trackViewport(viewport)
+onBeforeUnmount(() => {
+  readerMounted = false
+  const view = viewport()
+  if (view) reader.rememberViewport(view.mode, view.offset, view.verse)
+  stopTrackingViewport()
+  clearTimeout(highlightTimer)
+})
+
+function noteReadingScroll(event: Event) {
+  if (event instanceof KeyboardEvent &&
+    (!['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ||
+      (event.target instanceof Element && (event.target.closest('input, textarea, select, [contenteditable]') ||
+        (event.key === ' ' && event.target.closest('button, a')))))) return
+  if (event instanceof PointerEvent && event.target !== bodyEl.value) return
+  scrollIntentUntil = performance.now() + 1000
+}
+
+function readThroughDetour() {
+  const body = bodyEl.value
+  if (!body || !anchorLabel.value || paged.value) return
+  const movement = body.scrollTop - lastScrollTop
+  lastScrollTop = body.scrollTop
+  if (performance.now() > scrollIntentUntil) return
+  detourProgress = Math.max(0, detourProgress + movement)
+  const atEnd = body.scrollHeight - body.clientHeight - body.scrollTop <= 2
+  if (detourProgress >= body.clientHeight * 0.75 || (atEnd && detourProgress >= 32)) reader.adoptReadingPlace()
+}
+
+async function stayHere() {
+  const verse = viewport()?.verse
+  reader.adoptReadingPlace()
+  await nextTick()
+  readingEl.value?.querySelector<HTMLElement>(verse ? `[aria-label="Select verse ${verse}"]` : 'h1')
+    ?.focus({ preventScroll: true })
+}
+
+async function returnToAnchor() {
+  const anchor = reader.returnAnchor
+  if (!anchor || returning.value) return
+  const isCurrent = currentPassageAction()
+  returning.value = true
+  returnError.value = ''
+  try {
+    const result = await reader.openRoute({
+      moduleName: anchor.moduleName, book: anchor.book, chapter: anchor.chapter,
+      verseStart: anchor.verse, verseEnd: anchor.verse
+    }, isCurrent, { intent: 'return' })
+    if (!result.ok) {
+      if (isCurrent()) returnError.value = result.error
+      return
+    }
+    await nextTick()
+    if (!readerMounted) return
+    const verse = readingEl.value?.querySelector<HTMLElement>(`[data-verse="${anchor.verse}"]`)
+    const button = verse?.querySelector<HTMLButtonElement>('.vnum')
+    if (paged.value) {
+      if (anchor.mode === 'pages') showPage(anchor.offset)
+      if (anchor.verse !== null) showPagedVerse(anchor.verse)
+    } else {
+      if (bodyEl.value && anchor.mode === 'scroll') bodyEl.value.scrollTop = anchor.offset
+      if (verse && !verseInView(verse)) button?.scrollIntoView?.({ block: 'center' })
+    }
+    button?.focus({ preventScroll: true })
+    returnedVerse.value = anchor.verse
+    clearTimeout(highlightTimer)
+    highlightTimer = setTimeout(() => { returnedVerse.value = null }, 2000)
+  } finally {
+    returning.value = false
+  }
+}
 
 watch(
   [paged, () => reader.loadedPassage, readingEl, bodyEl],
   ([enabled, passage, reading, body]) => {
     if (!passage || !reading || !body) return
+    if (renderedPassage !== passage) {
+      returnedVerse.value = null
+      returnError.value = ''
+      scrollIntentUntil = 0
+      detourProgress = 0
+    }
     const offset = renderedPassage === null ? reader.viewportOffset(enabled ? 'pages' : 'scroll') : null
     if (enabled) {
       const lastPage = lastPageChapter?.module === passage.module && lastPageChapter.book === passage.book &&
@@ -774,6 +904,7 @@ watch(
       }
     }
     renderedPassage = passage
+    lastScrollTop = body.scrollTop
   },
   { flush: 'post' }
 )
@@ -800,6 +931,7 @@ async function turnPage(direction: -1 | 1) {
   const next = page.value + direction
   if (next >= 0 && next < pageCount.value) {
     showPage(next)
+    if (direction === 1 && anchorLabel.value) reader.adoptReadingPlace()
     return
   }
   const target = direction === 1 ? reader.nextChapter : reader.previousChapter
@@ -848,6 +980,7 @@ function onPageClick(event: MouseEvent) {
 }
 
 function onPageKey(event: KeyboardEvent) {
+  noteReadingScroll(event)
   if (!paged.value || event.defaultPrevented || pageGesturePaused() || event.isComposing || event.altKey ||
       event.ctrlKey || event.metaKey || !(event.target instanceof HTMLElement)) return
   if ((event.shiftKey && event.key !== ' ') || event.target.closest('input, textarea, select, [contenteditable="true"]')) return
@@ -1169,6 +1302,40 @@ function menuNote() {
       </button>
     </div>
 
+    <div
+      v-if="anchorLabel"
+      class="reader-return"
+    >
+      <div
+        class="reader-return-controls"
+        role="group"
+        :aria-label="`Return to ${anchorLabel}`"
+      >
+        <button
+          ref="returnButton"
+          type="button"
+          :aria-disabled="returning || undefined"
+          @click="returnToAnchor"
+        >
+          <span aria-hidden="true">←</span> Back to {{ anchorLabel }}
+        </button>
+        <button
+          type="button"
+          :aria-label="`Stay here, dismiss return to ${anchorLabel}`"
+          title="Stay here"
+          @click="stayHere"
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <p
+        v-if="returnError"
+        role="status"
+      >
+        {{ returnError }}
+      </p>
+    </div>
+
     <!-- body -->
     <div
       ref="bodyEl"
@@ -1177,6 +1344,10 @@ function menuNote() {
       @touchstart.passive="onSwipeStart"
       @touchend="onSwipeEnd"
       @touchcancel="onSwipeCancel"
+      @wheel.passive="noteReadingScroll"
+      @touchmove.passive="noteReadingScroll"
+      @pointerdown="noteReadingScroll"
+      @scroll.passive="readThroughDetour"
     >
       <div
         class="cols"
@@ -1268,7 +1439,10 @@ function menuNote() {
             <div class="eyebrow">
               {{ sectionLabels[reader.currentBook?.section ?? 'nt'] }}
             </div>
-            <h1 class="serif">
+            <h1
+              class="serif"
+              tabindex="-1"
+            >
               {{ reader.bookName }} <span class="accent">{{ reader.chapter }}</span>
             </h1>
             <div
@@ -1312,6 +1486,7 @@ function menuNote() {
                 <span
                   class="verse"
                   :class="verseClass(v.n)"
+                  :data-returned="returnedVerse === v.n ? '' : undefined"
                   :data-verse="v.n"
                   :style="{ background: verseBg(v.n), '--highlight-underline': highlightPresentation(v.n)?.underline }"
                   @mousedown="onVerseMouseDown"
@@ -1843,6 +2018,8 @@ function menuNote() {
 
 <style scoped>
 .read {
+  --rail-width: clamp(170px, 18vw, 225px);
+  --column-gap: 52px;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -2137,10 +2314,41 @@ function menuNote() {
   flex: 1;
   overflow-y: auto;
 }
+.reader-return {
+  flex: none;
+  padding: 4px 16px;
+  text-align: center;
+}
+.reader-return-controls {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 4px;
+}
+.reader-return-controls button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font: 600 1rem var(--font-ui);
+  cursor: pointer;
+}
+.reader-return-controls button[aria-disabled="true"] {
+  cursor: wait;
+}
+.reader-return-controls button + button {
+  font-size: 1.25rem;
+}
+.verse[data-returned] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .cols {
   display: flex;
   justify-content: center;
-  gap: 52px;
+  gap: var(--column-gap);
   padding: 60px 40px 120px;
 }
 .reading {
@@ -2349,7 +2557,7 @@ h1 {
   color: var(--muted);
 }
 .rail-side {
-  width: clamp(170px, 18vw, 225px);
+  width: var(--rail-width);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -2682,6 +2890,12 @@ h1 {
 }
 
 @media (width > 768px) {
+  .read:not(.simple-read) .reader-return {
+    padding-inline-end: calc(16px + var(--rail-width) + var(--column-gap));
+  }
+  .read:not(.simple-read):has(.paged.body) .reader-return {
+    --column-gap: clamp(16px, 3vw, 52px);
+  }
   .body {
     container-type: size;
   }

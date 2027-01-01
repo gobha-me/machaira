@@ -814,16 +814,24 @@ describe('global Study partner', () => {
     links[0].click()
     await flushPromises()
     const tools = app.get<HTMLElement>('#passage-tools')
-    expect(tools.classes()).toContain('open')
-    const toolsClose = within(tools.element).getByRole('button', { name: 'Close passage tools' })
     const expand = within(partner).getByRole('button', { name: 'Expand study partner' })
     const close = partner.querySelector<HTMLButtonElement>('.partner-peek-close')!
+    expect(tools.classes()).not.toContain('open')
+    expect(document.activeElement).toBe(expand)
+    await app.get('.tools-toggle').trigger('click')
+    await flushPromises()
+    expect(tools.classes()).toContain('open')
+    const toolsClose = within(tools.element).getByRole('button', { name: 'Close passage tools' })
     // Happy DOM has no layout. Give the visible controls geometry for the Reader's Tab handler.
     for (const button of [toolsClose, expand, close]) {
       button.style.visibility = 'visible'
       vi.spyOn(button, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 44, 44)] as unknown as DOMRectList)
     }
     const user = userEvent.setup()
+    expect(document.activeElement).toBe(toolsClose)
+    await user.tab({ shift: true })
+    expect(document.activeElement).toBe(close)
+    await user.tab({ shift: true })
     expect(document.activeElement).toBe(expand)
     await user.tab()
     expect(document.activeElement).toBe(close)

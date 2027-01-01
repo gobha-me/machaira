@@ -28,6 +28,9 @@ interface ReaderState {
   loadingChapter: boolean
   error: string | null
   ready: boolean
+  returnAnchor: ReaderReturnAnchor | null
+  onDetour: boolean
+  historyVisit: number
 }
 
 const HL_COLOR = 'rgba(201,162,39,0.25)'
@@ -45,11 +48,25 @@ let referenceOpenGeneration = 0
 const positionSyncs = new WeakMap<object, AccountCache<ReadingCursor>>()
 const highlightMutations = new WeakMap<object, Promise<void>>()
 type ViewportMode = 'scroll' | 'pages'
+export interface ReaderViewport {
+  mode: ViewportMode
+  offset: number
+  verse: number | null
+}
+interface ReaderReturnAnchor extends ReaderViewport {
+  excursionId: string
+  moduleName: string
+  book: string
+  bookName: string
+  chapter: number
+}
+const viewportReaders = new WeakMap<object, () => ReaderViewport | null>()
 const viewportPositions = new WeakMap<object, {
   owner: string | null
   passage: ChapterPayload
   mode: ViewportMode
   offset: number
+  verse: number | null
 }>()
 
 export type OpenReferenceResult =
@@ -60,6 +77,25 @@ type OpenAvailableReferenceResult = OpenReferenceResult | { ok: false; supersede
 
 function positionKey(userId: string): string {
   return `${POS_KEY_PREFIX}${encodeURIComponent(userId)}`
+}
+
+function anchorKey(userId: string): string {
+  return `sword.reader.return.v1:${encodeURIComponent(userId)}`
+}
+
+function loadAnchor(userId: string): ReaderReturnAnchor | null {
+  try {
+    const anchor = JSON.parse(sessionStorage.getItem(anchorKey(userId)) ?? 'null') as ReaderReturnAnchor | null
+    // Older anchors have no identity that can be matched to a specific history entry.
+    if (anchor && typeof anchor.excursionId === 'string' && anchor.excursionId.length > 0 &&
+      typeof anchor.bookName === 'string' &&
+      parseReadingCursor({ moduleName: anchor.moduleName, book: anchor.book, chapter: anchor.chapter, updated_at: 0 }) &&
+      (anchor.mode === 'scroll' || anchor.mode === 'pages') && Number.isFinite(anchor.offset) && anchor.offset >= 0 &&
+      (anchor.verse === null || (Number.isSafeInteger(anchor.verse) && anchor.verse > 0))) return anchor
+  } catch {
+    // A blocked or damaged browser cache must not prevent reading.
+  }
+  return null
 }
 
 function parseCachedPosition(value: unknown): ReadingCursor | null {
@@ -105,7 +141,10 @@ export const useReader = defineStore('reader', {
     highlightsLoadError: null,
     loadingChapter: false,
     error: null,
-    ready: false
+    ready: false,
+    returnAnchor: null,
+    onDetour: false,
+    historyVisit: 0
   }),
   getters: {
     installedBibles(): { name: string; description: string; label: string }[] {
@@ -194,10 +233,17 @@ export const useReader = defineStore('reader', {
     }
   },
   actions: {
-    rememberViewport(mode: ViewportMode, offset: number): void {
+    trackViewport(read: () => ReaderViewport | null): () => void {
+      const key = toRaw(this)
+      viewportReaders.set(key, read)
+      return () => {
+        if (viewportReaders.get(key) === read) viewportReaders.delete(key)
+      }
+    },
+    rememberViewport(mode: ViewportMode, offset: number, verse: number | null = null): void {
       if (!this.loadedPassage) return
       viewportPositions.set(toRaw(this), {
-        owner: this.activeUserId, passage: toRaw(this.loadedPassage), mode, offset
+        owner: this.activeUserId, passage: toRaw(this.loadedPassage), mode, offset, verse
       })
     },
     viewportOffset(mode: ViewportMode): number | null {
@@ -205,6 +251,44 @@ export const useReader = defineStore('reader', {
       if (!saved || saved.owner !== this.activeUserId ||
         saved.mode !== mode || saved.passage !== toRaw(this.loadedPassage)) return null
       return saved.offset
+    },
+    saveReturnAnchor(anchor: ReaderReturnAnchor | null): void {
+      this.returnAnchor = anchor
+      if (!this.activeUserId) return
+      try {
+        const key = anchorKey(this.activeUserId)
+        if (anchor) sessionStorage.setItem(key, JSON.stringify(anchor))
+        else sessionStorage.removeItem(key)
+      } catch {
+        // The active anchor remains usable in memory.
+      }
+    },
+    beginReference(target: PassageLocation): void {
+      const origin = this.loadedPassage
+      if (!origin) return
+      const sameChapter = origin.module === target.moduleName &&
+        origin.book === target.book && origin.chapter === target.chapter
+      if (sameChapter && (this.selectionBounds?.lo ?? null) === target.verseStart &&
+        (this.selectionBounds?.hi ?? null) === target.verseEnd) return
+      if (!this.returnAnchor) {
+        const saved = viewportPositions.get(toRaw(this))
+        const view = viewportReaders.get(toRaw(this))?.() ??
+          (saved?.owner === this.activeUserId && saved.passage === toRaw(origin) ? saved : null)
+        this.saveReturnAnchor({
+          excursionId: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+          moduleName: origin.module, book: origin.book, chapter: origin.chapter, bookName: this.bookName,
+          mode: view?.mode ?? 'scroll', offset: view?.offset ?? 0,
+          verse: view?.verse ?? this.selectedVerse ?? origin.verses[0]?.n ?? null
+        })
+      }
+      this.onDetour = true
+      this.historyVisit += 1
+    },
+    adoptReadingPlace(): void {
+      if (!this.loadedPassage) return
+      this.onDetour = false
+      if (this.returnAnchor) this.saveReturnAnchor(null)
+      this.persistPos()
     },
     async reconcileInstalled(): Promise<void> {
       if (!this.activeUserId || !this.ready) return
@@ -226,7 +310,10 @@ export const useReader = defineStore('reader', {
         this.error = null
       }
     },
-    async init(initialPassage?: PassageLocation): Promise<OpenReferenceResult | undefined> {
+    async init(
+      initialPassage?: PassageLocation,
+      intent: 'read' | 'history' | 'history-detour' = 'history'
+    ): Promise<OpenReferenceResult | undefined> {
       const userId = this.activeUserId
       const generation = readerGeneration
       if (!userId) return
@@ -244,7 +331,7 @@ export const useReader = defineStore('reader', {
       // an explicit URL on this load. Resolve foreign links before restoring a saved cursor.
       let initialResult: OpenReferenceResult | undefined
       if (initialPassage) {
-        const result = await this.openRoute(initialPassage, undefined, { fallbackToDefault: true })
+        const result = await this.openRoute(initialPassage, undefined, { fallbackToDefault: true, intent })
         initialResult = result
         if (generation !== readerGeneration || this.activeUserId !== userId) return
         if (result.ok) {
@@ -253,14 +340,16 @@ export const useReader = defineStore('reader', {
         }
       }
       const saved = positionSyncs.get(toRaw(this))?.current
+      // Startup can be on another screen while Back still leads to the active detour.
+      // Loading a baseline passage here must leave the excursion available to history.
       if (saved && bibles.some((m) => m.name === saved.moduleName)) {
         // Set book/chapter first so setModule can preserve a fully valid saved passage.
         this.book = saved.book
         this.chapter = saved.chapter
-        await this.setModule(saved.moduleName)
+        await this.setModule(saved.moduleName, 'restore')
       } else {
         const preferred = this.effectiveDefaultModule
-        if (preferred) await this.setModule(preferred)
+        if (preferred) await this.setModule(preferred, 'restore')
       }
       if (generation === readerGeneration && this.activeUserId === userId) this.ready = true
       return initialResult
@@ -304,7 +393,10 @@ export const useReader = defineStore('reader', {
     async openRoute(
       target: PassageLocation,
       isCurrent: () => boolean = () => true,
-      { fallbackToDefault = false }: { fallbackToDefault?: boolean } = {}
+      { fallbackToDefault = false, intent = 'read' }: {
+        fallbackToDefault?: boolean
+        intent?: 'read' | 'reference' | 'return' | 'history-detour' | 'history'
+      } = {}
     ): Promise<OpenReferenceResult> {
       const generation = ++referenceOpenGeneration
       const accountGeneration = readerGeneration
@@ -346,6 +438,9 @@ export const useReader = defineStore('reader', {
           }
           const module = this.installedBibles.find((candidate) => candidate.name === moduleName)
           if (!module) return unavailable
+          if (intent === 'reference') this.beginReference({
+            ...target, moduleName, book: book.code, verseEnd: target.verseEnd ?? target.verseStart
+          })
           moduleLoadGeneration += 1
           chapterLoadGeneration += 1
           this.moduleName = moduleName
@@ -353,11 +448,15 @@ export const useReader = defineStore('reader', {
           this.book = book.code
           this.chapter = target.chapter
           this.data = data
-          this.selectedVerse = target.verseStart
-          this.rangeEnd = target.verseEnd ?? target.verseStart
+          this.selectedVerse = intent === 'return' ? null : target.verseStart
+          this.rangeEnd = intent === 'return' ? null : target.verseEnd ?? target.verseStart
           this.loadingChapter = false
           this.error = null
-          this.persistPos()
+          if (intent === 'return') this.historyVisit += 1
+          if (intent === 'read' || intent === 'return' || (intent === 'reference' && !this.onDetour)) {
+            this.adoptReadingPlace()
+          }
+          if (intent === 'history' || intent === 'history-detour') this.restoreHistoryPlace(intent === 'history-detour')
           const label = module.label
           const ref = formatPassageRef({ ...target, book: book.name, moduleName: null })
           if (moduleName !== target.moduleName) {
@@ -371,7 +470,7 @@ export const useReader = defineStore('reader', {
       }
       return unavailable
     },
-    async setModule(name: string): Promise<void> {
+    async setModule(name: string, intent: 'read' | 'restore' = 'read'): Promise<void> {
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
       const moduleGeneration = ++moduleLoadGeneration
@@ -410,7 +509,7 @@ export const useReader = defineStore('reader', {
         this.book = target?.code ?? null
         this.chapter = 1
       }
-      if (this.book) await this.loadChapter()
+      if (this.book) await this.loadChapter(undefined, undefined, intent)
       else {
         this.data = null
         this.clearSelection()
@@ -468,7 +567,11 @@ export const useReader = defineStore('reader', {
       this.chapter = chapter
       await this.loadChapter(verse, verseEnd)
     },
-    async openAvailableRef(target: ScriptureTarget): Promise<OpenAvailableReferenceResult> {
+    async openAvailableRef(
+      target: ScriptureTarget,
+      intent: 'reference' | 'read' = 'reference',
+      isCurrent: () => boolean = () => true
+    ): Promise<OpenAvailableReferenceResult> {
       const moduleName = this.moduleName
       const userId = this.activeUserId
       if (!moduleName) return { ok: false, error: 'No current translation is available.' }
@@ -481,7 +584,7 @@ export const useReader = defineStore('reader', {
       const chapterGeneration = chapterLoadGeneration
       const originBook = this.book
       const originChapter = this.chapter
-      const isCurrent = () => generation === referenceOpenGeneration &&
+      const current = () => isCurrent() && generation === referenceOpenGeneration &&
         moduleGeneration === moduleLoadGeneration &&
         chapterGeneration === chapterLoadGeneration &&
         this.activeUserId === userId && this.moduleName === moduleName &&
@@ -491,9 +594,9 @@ export const useReader = defineStore('reader', {
       try {
         data = await api.chapter(moduleName, target.book, target.chapter)
       } catch {
-        return isCurrent() ? unavailable : superseded
+        return current() ? unavailable : superseded
       }
-      if (!isCurrent()) return superseded
+      if (!current()) return superseded
 
       if (target.verseStart !== null) {
         const verses = new Set(data.verses.map((verse) => verse.n))
@@ -504,6 +607,9 @@ export const useReader = defineStore('reader', {
       }
 
       // Invalidate an older chapter fetch only once this preflight is known to be valid.
+      if (intent === 'reference') this.beginReference({
+        ...target, moduleName, verseEnd: target.verseEnd ?? target.verseStart
+      })
       chapterLoadGeneration += 1
       this.loadingChapter = false
       this.book = target.book
@@ -512,21 +618,21 @@ export const useReader = defineStore('reader', {
       this.selectedVerse = target.verseStart
       this.rangeEnd = target.verseStart === null ? null : (target.verseEnd ?? target.verseStart)
       this.error = null
-      this.persistPos()
+      if (intent === 'read' || !this.onDetour) this.adoptReadingPlace()
       return { ok: true }
     },
     // Move to the previous (-1) or next (1) chapter, crossing book boundaries. No-op at the ends.
-    async stepChapter(direction: -1 | 1): Promise<boolean> {
+    async stepChapter(direction: -1 | 1, isCurrent?: () => boolean): Promise<boolean> {
       const target = direction === 1 ? this.nextChapter : this.previousChapter
       if (!target) return false
-      const result = await this.openAvailableRef({ ...target, verseStart: null, verseEnd: null })
+      const result = await this.openAvailableRef({ ...target, verseStart: null, verseEnd: null }, 'read', isCurrent)
       return result.ok
     },
     async setChapter(n: number): Promise<void> {
       this.chapter = n
       await this.loadChapter()
     },
-    async loadChapter(verse?: number, verseEnd?: number): Promise<void> {
+    async loadChapter(verse?: number, verseEnd?: number, intent: 'read' | 'restore' = 'read'): Promise<void> {
       if (!this.moduleName || !this.book) return
       const userId = this.activeUserId
       const readerLoadGeneration = readerGeneration
@@ -551,7 +657,6 @@ export const useReader = defineStore('reader', {
         this.selectedVerse = verse ?? null
         this.rangeEnd = verse == null ? null : verseEnd ?? verse
         this.data = data
-        this.persistPos()
       } catch (e) {
         if (stale()) return
         this.data = null
@@ -559,11 +664,14 @@ export const useReader = defineStore('reader', {
       } finally {
         if (!stale()) this.loadingChapter = false
       }
+      if (stale() || !this.loadedPassage) return
+      if (intent === 'restore') this.restoreHistoryPlace(false)
+      else this.adoptReadingPlace()
     },
     async restorePosition(): Promise<void> {
       // Reconnect is background work. A chapter, module or preflight reference navigation
       // begun while the cursor request is in flight owns the reader, even before it persists.
-      if (!this.ready || this.loadingChapter) return
+      if (!this.ready || this.loadingChapter || this.onDetour || this.returnAnchor) return
       const account = readerGeneration
       const module = moduleLoadGeneration
       const chapter = chapterLoadGeneration
@@ -576,6 +684,10 @@ export const useReader = defineStore('reader', {
     persistPos(): void {
       if (!this.activeUserId || !this.moduleName || !this.book) return
       positionSyncs.get(toRaw(this))?.update({ moduleName: this.moduleName, book: this.book, chapter: this.chapter })
+    },
+    restoreHistoryPlace(detour: boolean): void {
+      this.onDetour = detour && !!this.returnAnchor
+      if (!this.returnAnchor) this.persistPos()
     },
     // Plain click: single-verse select, toggling off only when re-clicking a lone verse.
     // Clicking within an existing range collapses back to a single anchor.
@@ -665,6 +777,8 @@ export const useReader = defineStore('reader', {
       this.loadingChapter = false
       this.error = null
       this.ready = false
+      this.returnAnchor = userId ? loadAnchor(userId) : null
+      this.onDetour = false
       discardLegacyPos()
       const sync = new AccountCache<ReadingCursor>({
         key: positionKey,
@@ -672,7 +786,8 @@ export const useReader = defineStore('reader', {
         get: () => api.readingCursor(),
         put: (value) => api.saveReadingCursor(value),
         apply: (value) => {
-          if (!this.ready || !this.installedBibles.some((module) => module.name === value.moduleName)) return
+          if (!this.ready || this.onDetour || this.returnAnchor ||
+            !this.installedBibles.some((module) => module.name === value.moduleName)) return
           if (this.moduleName === value.moduleName && this.book === value.book && this.chapter === value.chapter) return
           void this.openRef(value.moduleName, value.book, value.chapter)
         }

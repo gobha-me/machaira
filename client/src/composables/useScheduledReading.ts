@@ -26,7 +26,7 @@ export function useScheduledReading() {
     requested.value = reading
     error.value = null
     try {
-      const result = await reader.openAvailableRef({ ...reading, verseStart: null, verseEnd: null })
+      const result = await reader.openAvailableRef({ ...reading, verseStart: null, verseEnd: null }, 'read')
       if (result.ok) return true
       if (token === generation && reader.moduleName === module && reader.data === origin && !reader.loadingChapter) {
         error.value = `Could not open ${bookName(reading.book)} ${reading.chapter} in ${module}. Choose a translation that contains the assignment and try again.`
