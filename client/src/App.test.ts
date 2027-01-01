@@ -622,6 +622,37 @@ describe('reading comfort', () => {
 })
 
 describe('global Study partner', () => {
+  async function openPartnerCitations(width: number, focusOpener = true) {
+    const matchMedia = window.matchMedia.bind(window)
+    if (width === 390) vi.spyOn(window, 'matchMedia').mockImplementation(query =>
+      matchMedia(query === '(max-width: 768px)' ? '(min-width: 0px)' : query)
+    )
+    vi.mocked(api.chapter).mockImplementation(async (_module, _book, chapter) => passage(chapter))
+    vi.mocked(api.aiProvider).mockResolvedValue({ available: true })
+    const app = await startApp('/read/WEB/Gen/1')
+    document.body.append(app.element)
+    const chats = useChatConversations()
+    const chapters = [2, 3, 4, 5]
+    const labels = chapters.map(chapter => `Genesis ${chapter}:2`)
+    const opener = app.get<HTMLButtonElement>('.global-toolbar button')
+    chats.activeId = 'saved'
+    chats.current = { id: 'saved', title: 'Saved', createdAt: 1, updatedAt: 1, messages: [{
+      id: 'reply', role: 'assistant', content: labels.join(', '), passage: null, replyToMessageId: null,
+      status: 'completed', error: null, createdAt: 1, updatedAt: 1,
+      citations: labels.map(label => ({ label, sourceId: 'S1' }))
+    }] }
+    chats.draft = 'Unfinished question'
+    if (focusOpener) opener.element.focus()
+    else expect(document.activeElement).toBe(document.body)
+    await opener.trigger('click')
+    await flushPromises()
+    const partner = document.getElementById('study-partner')!
+    const body = partner.querySelector<HTMLElement>('.partner-body')!
+    const links = Array.from(body.querySelectorAll<HTMLAnchorElement>('a.scripture-reference'))
+    expect(links.map(link => link.textContent)).toEqual(labels)
+    return { app, chapters, chats, opener, partner, body, links }
+  }
+
   it('keeps a single stateful toolbar toggle through repeated opens, shortcut closes and navigation', async () => {
     const app = await startApp()
     const toggle = app.get('.global-toolbar button')
@@ -709,6 +740,194 @@ describe('global Study partner', () => {
     await app.get('.global-toolbar button').trigger('click')
     expect(chats.activeId).toBe('saved')
     expect(chats.draft).toBe('Unfinished question')
+  })
+
+  it.each([1280, 390])('keeps one conversation open through four Reader citations at %ipx', async width => {
+    const { app, chapters, chats, opener, partner, body, links } = await openPartnerCitations(width)
+    for (const [index, link] of links.entries()) {
+      if (width === 390 && index === 1) {
+        // Reproduce a tap after the swipe which delivers touch events and no click.
+        const point = { identifier: 2, clientX: 100, clientY: 230 } as Touch
+        const start = () => link.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [point] }))
+        const end = () => link.dispatchEvent(new TouchEvent('touchend', {
+          bubbles: true, cancelable: true, changedTouches: [point]
+        }))
+        start()
+        link.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, touches: [{ ...point, clientY: 190 }] }))
+        expect(end()).toBe(true)
+        await flushPromises()
+        expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/2/2')
+        start()
+        expect(end()).toBe(false)
+      } else link.click()
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe(`/read/WEB/Gen/${chapters[index]}/2`)
+      expect(opener.attributes('aria-expanded')).toBe('true')
+      if (width === 390) {
+        const expand = partner.querySelector<HTMLButtonElement>('.partner-expand')!
+        expect(document.activeElement).toBe(expand)
+        expect(document.querySelector('[role="dialog"]')).toBeNull()
+        expect(app.element.closest('[inert]')).toBeNull()
+        if (index === 0) {
+          const start = { identifier: 1, clientX: 110, clientY: 730 }
+          const end = { ...start, clientY: 665 }
+          expand.dispatchEvent(new TouchEvent('touchstart', { touches: [start as Touch] }))
+          const move = new TouchEvent('touchmove', { touches: [end as Touch], cancelable: true })
+          expand.dispatchEvent(move)
+          expect(move.defaultPrevented).toBe(true)
+          expand.dispatchEvent(new TouchEvent('touchend', { changedTouches: [end as Touch], cancelable: true }))
+        } else expand.click()
+        await flushPromises()
+        expect(partner.closest('[role="dialog"]')).not.toBeNull()
+      }
+      expect(document.activeElement).toBe(link)
+      expect(partner.querySelector('.partner-body')).toBe(body)
+      expect(chats.activeId).toBe('saved')
+      expect(partner.querySelector('input')?.value).toBe('Unfinished question')
+    }
+    partner.querySelector<HTMLButtonElement>('.close-partner')!.click()
+    await flushPromises()
+    expect(opener.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(opener.element)
+  })
+
+  it.each(['peek', 'expanded'])('restores toolbar focus after opening from body and closing from %s', async closeFrom => {
+    const { opener, partner, links } = await openPartnerCitations(390, false)
+    links[0].click()
+    await flushPromises()
+    const expand = within(partner).getByRole('button', { name: 'Expand study partner' })
+    expect(document.activeElement).toBe(expand)
+    if (closeFrom === 'expanded') {
+      expand.click()
+      await flushPromises()
+      expect(document.activeElement).toBe(links[0])
+    }
+    const close = closeFrom === 'peek' ? '.partner-peek-close' : '.close-partner'
+    partner.querySelector<HTMLButtonElement>(close)!.click()
+    await flushPromises()
+    expect(opener.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(opener.element)
+  })
+
+  it('keeps both peek controls in the Tab order with Passage tools open and yields to More', async () => {
+    const { app, links, partner } = await openPartnerCitations(390)
+    links[0].click()
+    await flushPromises()
+    const tools = app.get<HTMLElement>('#passage-tools')
+    expect(tools.classes()).toContain('open')
+    const toolsClose = within(tools.element).getByRole('button', { name: 'Close passage tools' })
+    const expand = within(partner).getByRole('button', { name: 'Expand study partner' })
+    const close = partner.querySelector<HTMLButtonElement>('.partner-peek-close')!
+    // Happy DOM has no layout. Give the visible controls geometry for the Reader's Tab handler.
+    for (const button of [toolsClose, expand, close]) {
+      button.style.visibility = 'visible'
+      vi.spyOn(button, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 44, 44)] as unknown as DOMRectList)
+    }
+    const user = userEvent.setup()
+    expect(document.activeElement).toBe(expand)
+    await user.tab()
+    expect(document.activeElement).toBe(close)
+    await user.tab({ shift: true })
+    expect(document.activeElement).toBe(expand)
+    await user.tab()
+    await user.tab()
+    expect(document.activeElement).toBe(toolsClose)
+    await user.tab({ shift: true })
+    expect(document.activeElement).toBe(close)
+
+    const more = within(app.element as HTMLElement).getByRole('button', { name: 'More' })
+    await user.click(more)
+    await flushPromises()
+    const dialog = getByRole(document.body, 'dialog', { name: 'More' })
+    expect(partner.closest('[inert]')).not.toBeNull()
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await user.tab()
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await user.tab({ shift: true })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await user.keyboard('{Escape}')
+    await flushPromises()
+    expect(dialog.isConnected).toBe(false)
+    expect(document.activeElement).toBe(more)
+    expect(tools.classes()).toContain('open')
+    await user.tab({ shift: true })
+    expect(document.activeElement).toBe(close)
+  })
+
+  it.each(['resolves', 'rejects'])('ignores an older citation that %s after a newer one opens', async settle => {
+    const { chats, opener, partner, body, links } = await openPartnerCitations(1280)
+    const older = deferred<ChapterPayload>()
+    vi.mocked(api.chapter).mockImplementation(async (_module, _book, chapter) => {
+      if (chapter === 2) return older.promise
+      if (chapter === 4) throw new Error('Chapter offline')
+      return passage(chapter)
+    })
+    body.scrollTop = 57
+    links[0].focus()
+    links[0].click()
+    links[1].focus()
+    links[1].click()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/3/2')
+    expect(document.activeElement).toBe(links[1])
+    if (settle === 'resolves') older.resolve(passage(2))
+    else older.reject(new Error('Chapter offline'))
+    await flushPromises()
+
+    expect(partner.querySelector('.reference-error')).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/3/2')
+    expect(useReader().selectedVerse).toBe(2)
+    expect(document.activeElement).toBe(links[1])
+    expect(opener.attributes('aria-expanded')).toBe('true')
+    expect(chats.activeId).toBe('saved')
+    expect(body.scrollTop).toBe(57)
+    expect(within(partner).getByRole<HTMLInputElement>('textbox', { name: 'Ask the study partner' }).value)
+      .toBe('Unfinished question')
+
+    links[2].focus()
+    links[2].click()
+    await flushPromises()
+    expect(partner.querySelector('.reference-error')?.textContent?.trim()).toBe('This reference is not available in WEB.')
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/3/2')
+    expect(document.activeElement).toBe(links[2])
+  })
+
+  it.each(['resolves', 'rejects'])('ignores a citation that %s while Next chapter is pending', async settle => {
+    const { app, chats, opener, partner, body, links } = await openPartnerCitations(1280)
+    const citation = deferred<ChapterPayload>()
+    const destination = deferred<ChapterPayload>()
+    const read = vi.mocked(api.chapter)
+    read.mockClear()
+    read.mockImplementation(async (_module, _book, chapter) => {
+      if (chapter === 5) return citation.promise
+      if (chapter === 2) return destination.promise
+      return passage(chapter)
+    })
+    body.scrollTop = 57
+    const user = userEvent.setup()
+    const navigation = within(app.element as HTMLElement).getByRole('navigation', { name: 'Chapter navigation above passage' })
+    const next = within(navigation).getByRole('button', { name: /Next chapter/ })
+    await user.click(links[3])
+    await user.click(next)
+    expect(read.mock.calls.map(call => call[2])).toEqual([5, 2])
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/1')
+
+    if (settle === 'resolves') citation.resolve(passage(5))
+    else citation.reject(new Error('Chapter offline'))
+    await flushPromises()
+    expect(partner.querySelector('.reference-error')?.textContent?.trim() ?? null).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/1')
+
+    destination.resolve(passage(2))
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/2')
+    expect(useReader().loadedPassage?.chapter).toBe(2)
+    expect(document.activeElement).toBe(next)
+    expect(partner.querySelector('.reference-error')).toBeNull()
+    expect(opener.attributes('aria-expanded')).toBe('true')
+    expect(chats.activeId).toBe('saved')
+    expect(chats.draft).toBe('Unfinished question')
+    expect(body.scrollTop).toBe(57)
   })
 
   it('updates the live context chip and sends the latest passage without losing a failed request', async () => {

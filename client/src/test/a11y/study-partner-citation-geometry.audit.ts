@@ -186,6 +186,7 @@ test('768px citations and Copy keep their full targets and receive their own inp
   await expect(links.first()).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog', { name: 'Study partner' })).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Expand study partner' })).toBeInViewport()
   mock.assertMocked()
 })
 

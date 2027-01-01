@@ -540,6 +540,7 @@ watch([() => auth.user?.id, passwordRequired, setupRequired], ([userId, changePa
 }
 .app-workspace { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .app-content { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.app-content:has(> .partner-slot.mobile-open) { margin-bottom: var(--study-partner-peek-height); }
 .global-toolbar { display: flex; justify-content: flex-end; flex-shrink: 0; padding: 4px 12px; border-bottom: 1px solid var(--line); }
 .global-toolbar button { min-height: 44px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--ink); cursor: pointer; font: inherit; font-size: 13px; }
 .simple-toolbar { justify-content: flex-start; flex-wrap: wrap; gap: 8px; padding: 8px 12px; }

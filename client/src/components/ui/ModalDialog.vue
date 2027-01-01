@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { activateModal, deactivateModal, isForeground } from './modalStack'
 
-defineProps<{ labelledby: string; placement?: 'end' | 'above-phone-bar' }>()
+const props = withDefaults(defineProps<{
+  labelledby: string
+  placement?: 'end' | 'above-phone-bar'
+  active?: boolean
+  dismissOnBackdrop?: boolean
+}>(), { placement: undefined, active: true, dismissOnBackdrop: true })
 const emit = defineEmits<{ (event: 'close'): void }>()
 const root = ref<HTMLElement | null>(null)
 const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -52,16 +57,22 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function closeForeground(): void {
-  if (isForeground(entry)) emit('close')
+  if (props.dismissOnBackdrop && isForeground(entry)) emit('close')
 }
 
 onMounted(() => {
-  if (!root.value) return
-  entry = activateModal(root.value, opener, focusFirst)
   document.addEventListener('focusin', containFocus)
   // A removed focused control can leave focus on body; keep Tab contained there too.
   document.addEventListener('keydown', onKeydown)
-  focusFirst()
+  watch(() => props.active, (active) => {
+    if (active && root.value) {
+      entry = activateModal(root.value, opener, focusFirst)
+      focusFirst()
+    } else if (entry) {
+      deactivateModal(entry, { remainsMounted: true })
+      entry = undefined
+    }
+  }, { immediate: true, flush: 'post' })
 })
 
 onBeforeUnmount(() => {
@@ -76,12 +87,15 @@ onBeforeUnmount(() => {
     <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Backdrop dismissal supplements the dialog Escape handler and explicit close controls. -->
     <div
       ref="root"
-      class="dialog-backdrop"
-      :class="{ 'at-end': placement === 'end', 'above-phone-bar': placement === 'above-phone-bar' }"
-      role="dialog"
-      aria-modal="true"
-      :aria-labelledby="labelledby"
-      tabindex="-1"
+      :class="{
+        'dialog-backdrop': active,
+        'at-end': active && placement === 'end',
+        'above-phone-bar': active && placement === 'above-phone-bar'
+      }"
+      :role="active ? 'dialog' : undefined"
+      :aria-modal="active ? 'true' : undefined"
+      :aria-labelledby="active ? labelledby : undefined"
+      :tabindex="active ? -1 : undefined"
       @click.self="closeForeground"
     >
       <slot />
