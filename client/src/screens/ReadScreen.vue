@@ -865,19 +865,29 @@ function onPageKey(event: KeyboardEvent) {
   void turnPage(direction)
 }
 
-// The floating actions sit above the phone drawer. Wrap at the edges only
-// so the browser handles ordinary Tab stops and scrolling within the panel.
-function wrapPanelTab(event: KeyboardEvent, panel: Element) {
+function panelTabBounds(panel: Element) {
   const stops = Array.from(panel.querySelectorAll<HTMLElement>(
     'button, a[href], input, select, textarea, [tabindex]'
   )).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') &&
     el.getClientRects().length && getComputedStyle(el).visibility === 'visible')
   const first = stops[0]
   const last = stops.at(-1)
-  if (!first || !last) return
-  if (panel.contains(document.activeElement) && document.activeElement !== (event.shiftKey ? first : last)) return
+  return first && last ? [{ panel, first, last }] : []
+}
+
+// Leave Tab within each panel to the browser. Move focus across panels at their edges.
+function wrapPanelTab(event: KeyboardEvent, panel: Element, peek: Element | null = null) {
+  const panels = [...panelTabBounds(panel), ...(peek ? panelTabBounds(peek) : [])]
+  if (!panels.length) return
+  const active = document.activeElement
+  const index = panels.findIndex(({ panel }) => panel.contains(active))
+  const current = panels[index]
+  if (current && active !== (event.shiftKey ? current.first : current.last)) return
+  const nextIndex = index < 0 ? (event.shiftKey ? panels.length - 1 : 0)
+    : (index + (event.shiftKey ? -1 : 1) + panels.length) % panels.length
+  const next = panels[nextIndex]
+  const target = event.shiftKey ? next.last : next.first
   event.preventDefault()
-  const target = event.shiftKey ? last : first
   target.focus()
 }
 
@@ -890,8 +900,13 @@ function onReaderKey(event: KeyboardEvent) {
     if (menuOpen.value && drawer) toolsOpen.value = false
     return
   }
-  const panel = menuOpen.value ? document.querySelector('.passage-actions') : drawer ? toolsEl.value : null
-  if (panel) wrapPanelTab(event, panel)
+  if (menuOpen.value) {
+    const menu = document.querySelector('.passage-actions')
+    if (menu) wrapPanelTab(event, menu)
+  } else if (drawer && toolsEl.value) {
+    const peek = document.querySelector('#study-partner .partner-peek')
+    wrapPanelTab(event, toolsEl.value, peek)
+  }
 }
 
 onMounted(() => document.addEventListener('keydown', onReaderKey))

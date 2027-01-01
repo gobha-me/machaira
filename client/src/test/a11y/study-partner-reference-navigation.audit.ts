@@ -7,7 +7,7 @@ const label = (chapter: number) => `Genesis ${chapter}:22`
 const question = 'How do these passages relate?'
 const followUp = 'An unsent follow-up'
 
-async function openPartner(page: Page, width: number) {
+async function openPartner(page: Page, width: number, fromBody = false) {
   await page.setViewportSize({ width, height: 800 })
   const mock = await mockApp(page.context(), 'paper')
   const summary = { id: 'saved', title: 'Genesis discussion', createdAt: 100, updatedAt: 100 }
@@ -38,7 +38,10 @@ async function openPartner(page: Page, width: number) {
   await page.goto('/#/read/WEB/Gen/1')
   await expect(page.getByRole('heading', { name: 'Genesis 1', exact: true })).toBeVisible()
   const opener = page.locator('.global-toolbar').getByRole('button', { name: 'Study partner', exact: true })
-  await opener.click()
+  if (fromBody) {
+    await expect(page.locator('body')).toBeFocused()
+    await page.keyboard.press('Control+Shift+Y')
+  } else await opener.click()
   const partner = page.locator('#study-partner')
   const draft = partner.getByRole('textbox', { name: 'Ask the study partner' })
   await draft.fill(followUp)
@@ -79,8 +82,71 @@ test('four Reader citations preserve the desktop conversation, draft, scroll and
   mock.assertMocked()
 })
 
+test('390px peek controls take Tab alongside Passage tools and yield to More', async ({ page }) => {
+  const { mock, opener, partner } = await openPartner(page, 390)
+  await partner.getByRole('link', { name: label(2) }).press('Enter')
+  await expectPassage(page, 2)
+  const expand = partner.getByRole('button', { name: 'Expand study partner' })
+  const close = partner.getByRole('button', { name: 'Close study partner' })
+  const tools = page.getByRole('complementary', { name: 'Passage tools' })
+  const toolsClose = tools.getByRole('button', { name: 'Close passage tools' })
+  const more = page.getByRole('button', { name: 'More', exact: true })
+  await expect(tools).toBeVisible()
+  await expect(expand).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(expand).toBeFocused()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(toolsClose).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(close).toBeFocused()
+
+  await more.click()
+  const dialog = page.getByRole('dialog', { name: 'More', exact: true })
+  await expect(dialog).toHaveAttribute('aria-modal', 'true')
+  await expect(partner.locator('xpath=..')).toHaveAttribute('inert', '')
+  for (const key of ['Tab', 'Shift+Tab']) {
+    await page.keyboard.press(key)
+    await expect(dialog.locator(':focus')).toHaveCount(1)
+  }
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(more).toBeFocused()
+  await expect(tools).toBeVisible()
+  await expect(close).toBeVisible()
+  await page.keyboard.press('Shift+Tab')
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(partner).toHaveCount(0)
+  await expect(opener).toBeFocused()
+  await expect(tools).toBeVisible()
+  mock.assertMocked()
+})
+
 test.describe('390px touch', () => {
   test.use({ hasTouch: true })
+
+  for (const closeFrom of ['peek', 'expanded']) {
+    test(`closing from ${closeFrom} restores toolbar focus when opened from body`, async ({ page }) => {
+      const { mock, opener, partner } = await openPartner(page, 390, true)
+      const link = partner.getByRole('link', { name: label(2) })
+      await link.tap()
+      await expectPassage(page, 2)
+      const expand = partner.getByRole('button', { name: 'Expand study partner' })
+      await expect(expand).toBeFocused()
+      if (closeFrom === 'expanded') {
+        await expand.tap()
+        await expect(link).toBeFocused()
+      }
+      await partner.getByRole('button', { name: 'Close study partner' }).tap()
+      await expect(partner).toHaveCount(0)
+      await expect(opener).toHaveAttribute('aria-expanded', 'false')
+      await expect(opener).toBeFocused()
+      mock.assertMocked()
+    })
+  }
 
   test('four Reader citations leave a visible peek that expands with one swipe or tap', async ({ page, browserName }) => {
     test.skip(browserName !== 'chromium', 'Native emulated swipe uses Chromium CDP')

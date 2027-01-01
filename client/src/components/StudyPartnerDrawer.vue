@@ -73,7 +73,10 @@ function onKey(event: KeyboardEvent) {
 }
 
 watch([() => settings.studyPartnerOpen, mobile], async ([open], [wasOpen]) => {
-  if (open && !wasOpen) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  if (open && !wasOpen) {
+    const focused = document.activeElement
+    opener = focused instanceof HTMLElement && focused !== document.body ? focused : null
+  }
   if (!open || !mobile.value) {
     peeking.value = false
     conversationFocus = null

@@ -42,6 +42,7 @@ const renamingId = ref<string | null>(null)
 const renameDraft = ref('')
 const copyFeedback = ref<Record<string, { kind: 'success' | 'error'; text: string }>>({})
 const referenceErrors = ref<Record<string, string>>({})
+let latestReferenceAttempt = 0
 
 const messages = computed(() => chats.current?.messages ?? [])
 const verifyReference = useCitationVerification(messages)
@@ -189,7 +190,10 @@ async function copyResponse(message: ChatMessage): Promise<void> {
 
 async function openScripture(messageId: string, target: ScriptureTarget): Promise<void> {
   const focus = document.activeElement
+  const attempt = ++latestReferenceAttempt
   const result = await reader.openAvailableRef(target)
+  // The Reader commits valid navigation. Only the latest activation can report a failure.
+  if (!result.ok && attempt !== latestReferenceAttempt) return
   const next = { ...referenceErrors.value }
   if (result.ok) {
     delete next[messageId]
