@@ -118,10 +118,12 @@ function aiIndexingHelp(module: ModuleInfo): string {
   return 'Off until you review the license and opt in.'
 }
 
-async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<void> {
+async function toggleAi(module: ModuleInfo, event: MouseEvent): Promise<void> {
+  const input = event.currentTarget as HTMLInputElement
   const committed = aiEnabled(module)
   const enabled = !committed
-  // The browser flips checked before the click handler. Keep the committed value while prompting.
+  // Cancelling restores the pre-click value. Skip it if the native flip already corrected stale DOM.
+  if (input.checked !== committed) event.preventDefault()
   input.checked = committed
   if (savingIndexPreference.value.has(module.name)) return
 
@@ -405,7 +407,7 @@ async function toggleAi(module: ModuleInfo, input: HTMLInputElement): Promise<vo
             :disabled="selected.aiEligibility === 'public-domain' || (!aiEnabled(selected) && !selected.corpusSourceIdentity)"
             :aria-disabled="savingIndexPreference.has(selected.name) || undefined"
             :aria-busy="savingIndexPreference.has(selected.name)"
-            @click.prevent="toggleAi(selected, $event.currentTarget as HTMLInputElement)"
+            @click="toggleAi(selected, $event)"
           >
           <span>
             <strong id="library-ai-indexing-label">Allow AI and semantic indexing for everyone</strong>

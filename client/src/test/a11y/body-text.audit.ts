@@ -732,13 +732,25 @@ for (const width of widths) {
       await expect(toggle).not.toBeChecked()
       await expect(row.locator('input:checked')).toHaveCount(0)
     }
-    expect(prompts).toEqual([enablePrompt, enablePrompt])
+
+    // Simulate an out-of-sync DOM without changing the saved preference. Use a trusted click to reproduce native rollback.
+    await toggle.evaluate((input: HTMLInputElement) => { input.checked = true })
+    await expect(row.locator('input:checked')).toHaveCount(1)
+    await toggle.click()
+    const checkedAfterPaint = await toggle.evaluate(input => new Promise<boolean>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(input.matches(':checked'))))
+    }))
+    expect(checkedAfterPaint).toBe(false)
+    await expect(toggle).not.toBeChecked()
+    await expect(toggle).toBeFocused()
+    expect(prompts).toEqual([enablePrompt, enablePrompt, enablePrompt])
     expect(writes).toEqual([])
 
     const details = page.locator('.source-card').filter({ hasText: availableTranslation })
       .getByRole('button', { name: 'Details', exact: true })
     await page.keyboard.press('Escape')
     await expect(details).toBeFocused()
+    expect(writes).toEqual([])
     await page.keyboard.press('Enter')
     await expect(toggle).not.toBeChecked()
     await page.keyboard.press('Tab')
@@ -749,7 +761,7 @@ for (const width of widths) {
     await expect(toggle).toBeFocused()
     await expect(toggle).not.toBeChecked()
     await expect(row.locator('input:checked')).toHaveCount(0)
-    expect(prompts).toEqual([enablePrompt, enablePrompt, enablePrompt])
+    expect(prompts).toEqual(Array(4).fill(enablePrompt))
     expect(writes).toEqual([])
 
     accept = true
@@ -758,7 +770,7 @@ for (const width of widths) {
     await expect(toggle).toBeChecked()
     await expect(row.locator('input:checked')).toHaveCount(1)
     await expect(toggle).toBeFocused()
-    expect(prompts).toEqual([enablePrompt, enablePrompt, enablePrompt, enablePrompt])
+    expect(prompts).toEqual(Array(5).fill(enablePrompt))
     expect(writes).toEqual(['PUT /api/corpus/preferences'])
 
     await toggle.click()
