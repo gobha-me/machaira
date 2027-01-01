@@ -105,7 +105,10 @@ async function open(reference: string) {
     const result = await api.resolveMapReference(module, reference)
     if (generation !== navigationGeneration || module !== moduleName.value || !canOpen.value) return
     if (!result.target) { navigationError.value = 'This canonical verse is unavailable in the selected translation. Choose another translation.'; return }
-    await router.push(passageRoute({ moduleName: module, ...result.target }))
+    await router.push({
+      ...passageRoute({ moduleName: module, ...result.target }),
+      state: { readerAdoptExcursion: reader.returnAnchor?.excursionId ?? null }
+    })
   } catch { if (generation === navigationGeneration) navigationError.value = 'Could not open this passage. Try again.' }
   finally { if (generation === navigationGeneration) navigating.value = false }
 }

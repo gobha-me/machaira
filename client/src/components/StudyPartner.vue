@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ScriptureTarget } from '@machaira/scripture'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { routerKey } from 'vue-router'
 import { useAuth } from '../stores/auth'
 import { useAiProvider } from '../stores/aiProvider'
 import { useChatConversations } from '../stores/chatConversations'
@@ -27,6 +28,7 @@ const chats = useChatConversations()
 const settings = useSettings()
 const reducedMotion = useReducedMotion()
 const reader = useReader()
+const router = inject(routerKey, null)
 const ui = useUi()
 function openProviderSettings() {
   // On phones the drawer is modal; dismiss it so the target Settings field is
@@ -191,9 +193,11 @@ async function copyResponse(message: ChatMessage): Promise<void> {
 async function openScripture(messageId: string, target: ScriptureTarget): Promise<void> {
   const focus = document.activeElement
   const attempt = ++latestReferenceAttempt
-  const result = await reader.openAvailableRef(target)
-  // The Reader commits valid navigation. Only the latest activation can report a failure.
-  if ('superseded' in result || (!result.ok && attempt !== latestReferenceAttempt)) return
+  const route = router?.currentRoute.value
+  // Back can revisit the same URL while the drawer stays mounted.
+  const onSourceRoute = () => router?.currentRoute.value === route
+  const result = await reader.openAvailableRef(target, 'reference', onSourceRoute)
+  if ('superseded' in result || !onSourceRoute() || (!result.ok && attempt !== latestReferenceAttempt)) return
   const next = { ...referenceErrors.value }
   if (result.ok) {
     delete next[messageId]

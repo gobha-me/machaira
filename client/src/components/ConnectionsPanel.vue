@@ -106,7 +106,8 @@ async function navigate(target: ConnectionSeed, back = false) {
     const result = await reader.openRoute({
       moduleName: target.module, book: target.book, chapter: target.chapter,
       verseStart: target.verseStart, verseEnd: target.verseEnd
-    }, () => generation === navigationGeneration && selectionKey.value === originKey)
+    }, () => generation === navigationGeneration && selectionKey.value === originKey,
+    { intent: back ? 'history-detour' : 'reference' })
     if (generation !== navigationGeneration) return
     if (!result.ok) {
       if (selectionKey.value !== originKey) {
