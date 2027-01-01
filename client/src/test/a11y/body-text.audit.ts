@@ -674,7 +674,7 @@ const incompleteCatalog: CatalogPayload = {
 }
 
 for (const width of widths) {
-  test(`Library AI indexing help and row padding activate the enabled checkbox at ${width}px`, async ({ page, context }) => {
+  test(`Library AI indexing cancel and confirm with keyboard, help and row padding at ${width}px`, async ({ page, context }) => {
     await page.setViewportSize({ width, height: 900 })
     const mock = await mockApp(context, 'paper', false, { role: 'admin' })
     const sourceIdentity = 'fixture:installed-kjv-1'
@@ -703,7 +703,6 @@ for (const width of widths) {
       requests.push(preference)
       await route.fulfill({ json: { preference } })
     })
-    page.on('dialog', dialog => dialog.accept())
     const drawer = await openAvailableLibraryDetails(page)
     const row = drawer.locator('label.ai-toggle')
     const toggle = row.getByRole('checkbox', { name: 'Allow AI and semantic indexing for everyone', exact: true })
@@ -712,9 +711,68 @@ for (const width of widths) {
     await expect(toggle).toHaveAccessibleDescription('Off until you review the license and opt in.')
     await expect(toggle).not.toBeChecked()
 
-    await help.click()
+    const writes: string[] = []
+    page.on('request', request => {
+      const { pathname } = new URL(request.url())
+      const method = request.method()
+      if (pathname.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(method)) writes.push(`${method} ${pathname}`)
+    })
+    const prompts: string[] = []
+    let accept = false
+    page.on('dialog', async dialog => {
+      prompts.push(`${dialog.type()}: ${dialog.message()}`)
+      if (accept) await dialog.accept()
+      else await dialog.dismiss()
+    })
+    const enablePrompt = expect.stringContaining('confirm: Allow KJV to be sent to the shared embedding provider?')
+
+    for (const target of [toggle, help]) {
+      await target.click()
+      await expect(toggle).toBeFocused()
+      await expect(toggle).not.toBeChecked()
+      await expect(row.locator('input:checked')).toHaveCount(0)
+    }
+
+    // Simulate an out-of-sync DOM without changing the saved preference. Use a trusted click to reproduce native rollback.
+    await toggle.evaluate((input: HTMLInputElement) => { input.checked = true })
+    await expect(row.locator('input:checked')).toHaveCount(1)
+    await toggle.click()
+    const checkedAfterPaint = await toggle.evaluate(input => new Promise<boolean>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(input.matches(':checked'))))
+    }))
+    expect(checkedAfterPaint).toBe(false)
+    await expect(toggle).not.toBeChecked()
+    await expect(toggle).toBeFocused()
+    expect(prompts).toEqual([enablePrompt, enablePrompt, enablePrompt])
+    expect(writes).toEqual([])
+
+    const details = page.locator('.source-card').filter({ hasText: availableTranslation })
+      .getByRole('button', { name: 'Details', exact: true })
+    await page.keyboard.press('Escape')
+    await expect(details).toBeFocused()
+    expect(writes).toEqual([])
+    await page.keyboard.press('Enter')
+    await expect(toggle).not.toBeChecked()
+    await page.keyboard.press('Tab')
+    await expect(toggle).toBeFocused()
+    expect(await toggle.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+
+    await page.keyboard.press('Space')
+    await expect(toggle).toBeFocused()
+    await expect(toggle).not.toBeChecked()
+    await expect(row.locator('input:checked')).toHaveCount(0)
+    expect(prompts).toEqual(Array(4).fill(enablePrompt))
+    expect(writes).toEqual([])
+
+    accept = true
+    await page.keyboard.press('Space')
     await expect.poll(() => requests).toEqual([{ module: 'KJV', enabled: true, licenseAcknowledged: true, sourceIdentity }])
     await expect(toggle).toBeChecked()
+    await expect(row.locator('input:checked')).toHaveCount(1)
+    await expect(toggle).toBeFocused()
+    expect(prompts).toEqual(Array(5).fill(enablePrompt))
+    expect(writes).toEqual(['PUT /api/corpus/preferences'])
+
     await toggle.click()
     await expect.poll(() => requests).toHaveLength(2)
     await expect(toggle).not.toBeChecked()
