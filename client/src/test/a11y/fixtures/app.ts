@@ -76,7 +76,10 @@ export async function mockApp(context: BrowserContext, theme: Theme | 'eink', fi
     .map(module => module.installed && module.kind === 'scripture' ? { ...module, visible: true } : module)
   const responses: Record<string, unknown> = {
     'GET /api/auth/status': startAnonymous ? { state: 'anonymous' } : { state: 'authenticated', user },
-    ...(role === 'admin' ? { 'GET /api/users': { users: [user] } } : {}),
+    ...(role === 'admin' ? {
+      'GET /api/users': { users: [user] },
+      'GET /api/tts/cache': { enabled: true, totalBytes: 0, voices: [], translations: [] }
+    } : {}),
     'GET /api/me/preferences': preferences,
     'GET /api/me/reading-cursor': null,
     'GET /api/catalog': { modules: catalogModules, diagnostics: { refreshedAt: now, usedCachedCatalog: false,

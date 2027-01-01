@@ -2,6 +2,13 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "ttsCache": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "maxMiB": { "type": "integer", "minimum": 1, "maximum": 8589934591 }
+      }
+    },
     "inference": {
       "type": "object",
       "required": ["embeddings", "stt", "tts"],

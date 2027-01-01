@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto'
+import { normalizeSpeechText, splitSpeechText, type VerseSpeechReference } from '@machaira/scripture'
 import type { MachairaDatabase } from './database.js'
 import type { SecretStore } from './secrets.js'
 import { isTtsCacheModule, type TtsAudio, type TtsAudioCache } from './tts-cache.js'
@@ -85,6 +86,29 @@ export class TtsProviderChangedError extends Error {
 }
 export class TtsProviderError extends Error {}
 export class TtsQueueFullError extends Error {}
+
+function waitForTranslationLookup<T>(result: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return result
+  let cancel!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new TtsProviderError('TTS request was cancelled'))
+    signal.addEventListener('abort', cancel, { once: true })
+    if (signal.aborted) cancel()
+  })
+  return Promise.race([result, cancelled]).finally(() => signal.removeEventListener('abort', cancel))
+}
+
+function integerAtLeast(value: unknown, min: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min
+}
+
+function verseSpeechReference(value: unknown): VerseSpeechReference | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const { module, book, chapter, verse, chunk } = value as Record<string, unknown>
+  if (!isTtsCacheModule(module) || typeof book !== 'string' || !/^[A-Za-z0-9]{1,32}$/.test(book)
+    || !integerAtLeast(chapter, 1) || !integerAtLeast(verse, 1) || !integerAtLeast(chunk, 0)) return
+  return { module, book, chapter, verse, chunk }
+}
 
 class BundledTtsQueue {
   private active = false
@@ -222,7 +246,10 @@ export class TtsService {
     private readonly db: MachairaDatabase,
     private readonly secrets: SecretStore,
     deploymentDefault?: DeploymentProviderConfig,
-    private readonly audioCache?: TtsAudioCache
+    private readonly audioCache?: {
+      cache: TtsAudioCache
+      readVerse: (reference: VerseSpeechReference) => Promise<string | undefined>
+    }
   ) {
     this.deploymentDefault = deploymentDefault === undefined
       ? undefined : parseDeploymentProvider('tts', deploymentDefault)
@@ -476,27 +503,38 @@ export class TtsService {
     const bundled = this.deploymentDefault?.source === 'bundled'
       && voiceEndpoint(selected.baseUrl, 'audio/speech') === voiceEndpoint(this.deploymentDefault.baseUrl, 'audio/speech')
     const voice = tier === 'local' ? config.voices?.selected ?? selected.voice : selected.voice
-    const generate = async (providerSignal?: AbortSignal): Promise<TtsAudio> => {
+    const generate = async (providerSignal?: AbortSignal, speechText = text): Promise<TtsAudio> => {
       const release = bundled ? await this.bundledQueue.acquire(providerSignal) : undefined
       try {
-        return await this.requestSpeech({ ...selected, voice }, apiKey, text, providerSignal)
+        return await this.requestSpeech({ ...selected, voice }, apiKey, speechText, providerSignal)
       } finally {
         release?.()
       }
     }
-    if (!this.audioCache) return generate(signal)
-
-    const shared = tier === 'local' && (!isAdmin || config.deploymentDefault)
-    const key = this.secrets.versionToken('tts-audio-cache-v1', [
-      shared ? 'shared' : 'private', shared ? '' : userId, apiKey ?? '', tier,
-      selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, text
-    ])
-    try {
-      return await this.audioCache.getOrCreate(key, isTtsCacheModule(body.module) ? body.module : undefined, signal, generate)
-    } catch (error) {
+    const reference = verseSpeechReference(body.verseRef)
+    const audioCache = this.audioCache
+    if (!audioCache || !reference || signal?.aborted) return generate(signal)
+    const { module, chunk } = reference
+    return audioCache.cache.withModuleAdmission(module, async current => {
+      const lookup = audioCache.readVerse(reference).catch(() => undefined)
+      const verse = await waitForTranslationLookup(lookup, signal)
       if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
-      throw error
-    }
+      const canonical = verse && splitSpeechText(verse)[chunk]
+      if (!canonical || canonical !== normalizeSpeechText(text) || !current()) return generate(signal)
+
+      const shared = tier === 'local' && apiKey === null && sameProvider(selected, this.deploymentEndpoint())
+      // Only entries created with server-verified text can be reused here.
+      const key = this.secrets.versionToken('tts-audio-cache-v2', [
+        shared ? 'shared' : 'private', shared ? '' : userId, apiKey ?? '', tier,
+        selected.provider, selected.baseUrl, selected.model, voice, TTS_FORMAT, canonical
+      ])
+      try {
+        return await audioCache.cache.getOrCreate(key, module, signal, providerSignal => generate(providerSignal, canonical), voice)
+      } catch (error) {
+        if (signal?.aborted) throw new TtsProviderError('TTS request was cancelled')
+        throw error
+      }
+    })
   }
 
   private async requestSpeech(

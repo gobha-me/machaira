@@ -106,7 +106,9 @@ describe('Settings and Reader voice parity', () => {
         expect(utterances).toHaveLength(0)
       } else if (expected === 'local') {
         expect(utterances).toHaveLength(0)
-        if (module) expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal), module)
+        if (module) expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal), module, {
+          module, book: 'John', chapter: 1, verse: 1, chunk: 0
+        })
         else expect(speech).toHaveBeenCalledExactlyOnceWith('local', text, expect.any(AbortSignal))
       } else {
         expect(speech).not.toHaveBeenCalled()

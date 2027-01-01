@@ -62,20 +62,20 @@ describe('SourceRow removal pending state', () => {
       expect(remove.getAttribute('aria-busy')).not.toBe('true')
       expect(remove.getAttribute('aria-disabled')).not.toBe('true')
       remove.click()
-      expect(wrapper.emitted('uninstall')).toEqual([[pathologicalModule.name]])
+      expect(wrapper.emitted('uninstall')).toEqual([[pathologicalModule.name, expect.any(MouseEvent)]])
 
       await wrapper.setProps({ removing: true })
       expect(remove.getAttribute('aria-busy')).toBe('true')
       expect(remove.getAttribute('aria-disabled')).toBe('true')
       remove.click()
       remove.click()
-      expect(wrapper.emitted('uninstall')).toEqual([[pathologicalModule.name]])
+      expect(wrapper.emitted('uninstall')).toHaveLength(1)
 
       await wrapper.setProps({ removing: false })
       expect(remove.getAttribute('aria-busy')).not.toBe('true')
       expect(remove.getAttribute('aria-disabled')).not.toBe('true')
       remove.click()
-      expect(wrapper.emitted('uninstall')).toEqual([[pathologicalModule.name], [pathologicalModule.name]])
+      expect(wrapper.emitted('uninstall')).toHaveLength(2)
     } finally {
       wrapper.unmount()
     }

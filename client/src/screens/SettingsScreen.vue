@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { localProviderEndpoint } from '@machaira/scripture'
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { READER_LINE_HEIGHTS, READER_LINE_WIDTHS, type ReaderPreferences, type ReadingMode } from '@machaira/scripture'
 import { useSettings } from '../stores/settings'
 import { useReadingPlan } from '../stores/readingPlan'
@@ -23,6 +23,7 @@ import {
 } from '../services/db'
 import {
   api,
+  ApiError,
   type AiProviderConfig,
   type AiProviderKind,
   type DiscoveredModel,
@@ -37,6 +38,7 @@ import {
   type SttEndpointInput,
   type SttProviderKind,
   type SttTier,
+  type TtsCacheUsage,
   type TtsEndpointInput,
   type TtsProviderKind,
   type TtsTier
@@ -45,6 +47,7 @@ import Toggle from '../components/ui/Toggle.vue'
 import SimpleModeSwitch from '../components/ui/SimpleModeSwitch.vue'
 import ReaderFontPicker from '../components/ui/ReaderFontPicker.vue'
 import DiscoveryCombobox from '../components/ui/DiscoveryCombobox.vue'
+import ModalDialog from '../components/ui/ModalDialog.vue'
 import ProviderSecretInput from '../components/ui/ProviderSecretInput.vue'
 import type { DiscoveryChoice } from '../components/ui/discoveryChoices'
 import AccountSettings from '../components/AccountSettings.vue'
@@ -53,6 +56,7 @@ import {
   providerReadiness,
   providerTitle
 } from '../utils/deploymentProviders'
+import { storageSize } from '../utils/storageSize'
 
 const ui = useUi()
 const semanticSection = ref<HTMLElement | null>(null)
@@ -141,6 +145,119 @@ const cloudSttRemoved = ref(false)
 const sttMessage = ref('')
 const deploymentProviders = ref<DeploymentProviderMap>({})
 const deploymentProviderError = ref('')
+
+type StorageClearTarget = { module?: string }
+type StorageConfirmation = StorageClearTarget & { bytes: number; size: string; translationCount: number }
+const storageHeading = ref<HTMLElement | null>(null)
+const storageUsage = ref<TtsCacheUsage>()
+const storageActivity = ref<'loading' | 'clearing'>()
+const storageConfirmation = ref<StorageConfirmation>()
+const storageError = ref('')
+const storageStatus = ref('')
+let storageRequest: AbortController | undefined
+const hasStoredAudio = computed(() => (storageUsage.value?.totalBytes ?? 0) > 0 || !!storageUsage.value?.voices.length)
+
+function hasStorageTarget({ module }: StorageClearTarget): boolean {
+  return module === undefined ? hasStoredAudio.value : !!storageUsage.value?.translations.some(row => row.module === module)
+}
+
+function canClearStorage(target: StorageClearTarget): boolean {
+  return auth.isAdmin && activeTab.value === 'administration' && !storageActivity.value && hasStorageTarget(target)
+}
+
+function confirmStorageClear(event: MouseEvent, target: StorageClearTarget): void {
+  const usage = storageUsage.value
+  if (!usage || !canClearStorage(target) || storageConfirmation.value) return
+  const { module } = target
+  const bytes = module === undefined
+    ? usage.totalBytes
+    : usage.translations.find(row => row.module === module)?.reclaimableBytes
+  if (bytes === undefined) return
+  // Safari can leave focus on the previous element after a button click.
+  if (event.currentTarget instanceof HTMLButtonElement) event.currentTarget.focus()
+  storageConfirmation.value = { ...target, bytes, size: storageSize(bytes), translationCount: usage.translations.length }
+}
+
+async function readStorage(signal: AbortSignal): Promise<void> {
+  try {
+    const usage = await api.ttsCacheUsage(signal)
+    if (!signal.aborted) storageUsage.value = usage
+  } catch {
+    if (signal.aborted) return
+    storageUsage.value = undefined
+    if (!storageError.value) storageError.value = 'Could not read speech cache size.'
+  }
+}
+
+function retryStorage(): void {
+  storageHeading.value?.focus()
+  void updateStorage()
+}
+
+async function updateStorage(target?: StorageConfirmation): Promise<void> {
+  if (!auth.isAdmin || activeTab.value !== 'administration' || storageActivity.value) return
+  if (target && !canClearStorage(target)) return
+  const request = new AbortController()
+  storageRequest = request
+  const { signal } = request
+  storageActivity.value = target ? 'clearing' : 'loading'
+  storageConfirmation.value = undefined
+  storageError.value = ''
+  storageStatus.value = ''
+  try {
+    if (!target) {
+      await readStorage(signal)
+      return
+    }
+    void nextTick(() => {
+      if (!signal.aborted && activeTab.value === 'administration') storageHeading.value?.focus()
+    })
+    const usage = await api.clearTtsCache(target.module, signal, target.bytes)
+    if (signal.aborted) return
+    storageUsage.value = usage
+    storageStatus.value = target.module ? `${target.module} audio cleared.` : 'Speech cache cleared.'
+  } catch (error) {
+    if (signal.aborted) return
+    const confirmation = error instanceof ApiError ? error.cacheConfirmation : undefined
+    const readback = error instanceof ApiError ? error.body.usage ?? undefined : undefined
+    if (target && typeof confirmation === 'number' && readback) {
+      storageUsage.value = readback
+      if (!hasStorageTarget(target)) {
+        storageStatus.value = target.module ? `No cached audio remains for ${target.module}.` : 'No cached audio remains.'
+      } else if (activeTab.value === 'administration') {
+        storageConfirmation.value = {
+          module: target.module, bytes: confirmation, size: storageSize(confirmation),
+          translationCount: readback.translations.length
+        }
+      }
+      return
+    }
+    storageError.value = confirmation === 'unknown' ? 'Could not read speech cache size.'
+      : error instanceof ApiError ? error.message : 'Could not confirm the speech cache was cleared.'
+    storageUsage.value = readback
+    // Without a readback, the old snapshot cannot tell us what the DELETE changed.
+    if (!storageUsage.value) await readStorage(signal)
+  } finally {
+    if (storageRequest === request) {
+      storageRequest = undefined
+      storageActivity.value = undefined
+    }
+  }
+}
+
+watch([() => auth.isAdmin ? auth.user?.id : undefined, activeTab], ([adminId, tab], [previousId]) => {
+  if (adminId !== previousId) {
+    storageRequest?.abort()
+    storageRequest = undefined
+    storageUsage.value = undefined
+    storageActivity.value = undefined
+    storageError.value = ''
+    storageStatus.value = ''
+  }
+  storageConfirmation.value = undefined
+  if (adminId && tab === 'administration') void updateStorage()
+}, { flush: 'sync' })
+onBeforeUnmount(() => storageRequest?.abort())
 
 interface DiscoveryUiState {
   models: DiscoveredModel[]
@@ -2867,6 +2984,164 @@ async function cancelSemanticIndex(): Promise<void> {
           </button>
         </div>
       </div>
+      <section aria-labelledby="storage-heading">
+        <h2
+          id="storage-heading"
+          ref="storageHeading"
+          class="section-label"
+          tabindex="-1"
+        >
+          Storage
+        </h2>
+        <div class="card storage-card">
+          <div class="row storage-row">
+            <div class="row-text">
+              <div class="row-title">
+                Speech cache{{ storageUsage ? ` · ${storageSize(storageUsage.totalBytes)} total` : '' }}
+              </div>
+              <div
+                v-if="storageUsage && !storageUsage.enabled"
+                class="row-sub"
+              >
+                Playback caching is off.
+              </div>
+              <div
+                class="row-sub danger"
+                aria-live="polite"
+              >
+                {{ storageUsage?.lowSpace ? 'The speech cache limit exceeds the available disk space.' : '' }}
+              </div>
+              <div
+                v-if="storageUsage && !hasStoredAudio"
+                class="row-sub"
+              >
+                No cached audio.
+              </div>
+              <ul
+                v-if="storageUsage?.voices.length"
+                class="row-sub storage-voices"
+                aria-label="Voices"
+              >
+                <li
+                  v-for="voice in storageUsage.voices"
+                  :key="voice.voice ?? ''"
+                >
+                  {{ voice.voice ?? 'Unknown voice' }} · {{ storageSize(voice.bytes) }}
+                </li>
+              </ul>
+              <div
+                v-if="storageUsage && storageUsage.translations.length > 1"
+                class="row-sub"
+              >
+                Shared audio counts once in the total.
+              </div>
+              <div
+                class="row-sub"
+                role="status"
+              >
+                {{ storageActivity === 'loading' ? 'Loading storage…' : storageActivity === 'clearing' ? 'Clearing audio…' : storageStatus }}
+              </div>
+              <div
+                class="row-sub provider-message failed"
+                role="alert"
+              >
+                {{ storageError }}
+              </div>
+            </div>
+            <button
+              v-if="!storageUsage && !storageActivity && storageError"
+              class="pill action"
+              type="button"
+              aria-label="Retry reading storage usage"
+              @click="retryStorage"
+            >
+              Retry
+            </button>
+            <button
+              v-else
+              class="pill action danger"
+              type="button"
+              :disabled="!hasStoredAudio || !!storageActivity"
+              @click="confirmStorageClear($event, {})"
+            >
+              Clear all
+            </button>
+          </div>
+          <div
+            v-for="translation in storageUsage?.translations"
+            :key="translation.module"
+            class="row storage-row"
+          >
+            <div class="row-text">
+              <div class="row-title">
+                {{ translation.module }} · {{ storageSize(translation.bytes) }}
+              </div>
+              <ul
+                v-if="translation.voices.length"
+                class="row-sub storage-voices"
+                aria-label="Voices"
+              >
+                <li
+                  v-for="voice in translation.voices"
+                  :key="voice.voice ?? ''"
+                >
+                  {{ voice.voice ?? 'Unknown voice' }} · {{ storageSize(voice.bytes) }}
+                </li>
+              </ul>
+            </div>
+            <button
+              class="pill action danger"
+              type="button"
+              :aria-label="`Clear ${translation.module} audio`"
+              :disabled="!!storageActivity"
+              @click="confirmStorageClear($event, { module: translation.module })"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      </section>
+      <ModalDialog
+        v-if="storageConfirmation"
+        labelledby="storage-clear-title"
+        describedby="storage-clear-description"
+        @close="storageConfirmation = undefined"
+      >
+        <div class="storage-dialog">
+          <h2 id="storage-clear-title">
+            {{ storageConfirmation.module ? `Clear audio for ${storageConfirmation.module}?` : 'Clear all audio cache?' }}
+          </h2>
+          <p
+            id="storage-clear-description"
+            class="row-sub"
+          >
+            <template v-if="storageConfirmation.module">
+              Frees {{ storageConfirmation.size }}.
+            </template>
+            <template v-else>
+              Frees {{ storageConfirmation.size }} across {{ storageConfirmation.translationCount }} translations for everyone on this server.
+            </template>
+            Audio will be generated again the next time anyone plays it.
+          </p>
+          <div class="storage-dialog-actions">
+            <button
+              class="pill action"
+              type="button"
+              @click="storageConfirmation = undefined"
+            >
+              Cancel
+            </button>
+            <button
+              class="pill action danger"
+              type="button"
+              :disabled="!canClearStorage(storageConfirmation)"
+              @click="updateStorage(storageConfirmation)"
+            >
+              {{ storageConfirmation.module ? `Clear ${storageConfirmation.size}` : 'Clear all' }}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   </div>
 </template>
@@ -3235,6 +3510,30 @@ h1 {
   opacity: 0.6;
   cursor: default;
 }
+
+.storage-row { flex-wrap: wrap; }
+.storage-row .row-text { flex: 1 1 9rem; }
+.storage-row + .storage-row { border-top: 1px solid var(--line); }
+.storage-voices { margin: 2px 0 0; padding-inline-start: 1.2em; }
+.storage-card .pill,
+.storage-dialog .pill { min-width: 44px; min-height: 44px; }
+.storage-card .pill:focus-visible,
+.storage-dialog .pill:focus-visible,
+#storage-heading:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.storage-dialog {
+  box-sizing: border-box;
+  width: min(100%, 28rem);
+  min-width: 0;
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+}
+.storage-dialog h2 { margin: 0 0 8px; font-size: 1.25rem; font-weight: 600; overflow-wrap: anywhere; }
+.storage-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 @media (max-width: 560px) {
   .wrap {

@@ -2,10 +2,15 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { activateModal, deactivateModal, isForeground } from './modalStack'
 
-defineProps<{ labelledby: string; placement?: 'end' | 'above-phone-bar' }>()
+const props = defineProps<{
+  labelledby: string
+  describedby?: string
+  placement?: 'end' | 'above-phone-bar'
+  returnFocus?: HTMLElement
+}>()
 const emit = defineEmits<{ (event: 'close'): void }>()
 const root = ref<HTMLElement | null>(null)
-const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+const opener = props.returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
 let entry: ReturnType<typeof activateModal> | undefined
 
 function controls(): HTMLElement[] {
@@ -81,6 +86,7 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-modal="true"
       :aria-labelledby="labelledby"
+      :aria-describedby="describedby"
       tabindex="-1"
       @click.self="closeForeground"
     >

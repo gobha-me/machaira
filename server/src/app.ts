@@ -24,7 +24,7 @@ import { migrateSharedEmbeddingProvider, needsSharedEmbeddingCatalog, pendingLeg
 import { checkLegacyEmbeddingSources } from './shared-embedding-source-check.js'
 import { sharedModuleSignature } from './semantic-index-signatures.js'
 import { SharedSemanticCorpus } from './semantic-corpus.js'
-import { listInstalledModules } from './sword.js'
+import * as sword from './sword.js'
 import { PersonalDataService } from './personal-data.js'
 import { registerPersonalData } from './routes/personal-data.js'
 import { AiProviderService } from './ai.js'
@@ -36,7 +36,9 @@ import { ConnectionsService } from './connections.js'
 import { registerConnections } from './routes/connections.js'
 import { TtsService } from './tts.js'
 import type { TtsAudioCache } from './tts-cache.js'
+import { createTtsAudioCache, createTtsCacheMaintenance, type TtsCacheConfig } from './tts-cache-startup.js'
 import { registerTts } from './routes/tts.js'
+import { registerTtsCache } from './routes/tts-cache.js'
 import { SttService } from './stt.js'
 import { registerStt } from './routes/stt.js'
 import { ProviderDiscoveryService } from './provider-discovery.js'
@@ -58,6 +60,7 @@ export interface AppOptions {
   registerFeatureRoutes?: boolean
   clientPath?: string
   deploymentProviders?: DeploymentProviderConfigMap
+  ttsCache?: TtsCacheConfig
   ttsAudioCache?: TtsAudioCache
 }
 
@@ -106,14 +109,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const personalData = new PersonalDataService(db)
 
   const secrets = new SecretStore(db, options.secretKey)
+  let ttsAudioCache: TtsAudioCache | undefined
   try {
     migrateStudyPartnerProvider(db, secrets)
     if (needsSharedEmbeddingCatalog(db)) {
-      const modules = await listInstalledModules()
+      const modules = await sword.listInstalledModules()
       const provider = defaults.embeddings
       const runId = pendingLegacyEmbeddingRunId(db)
       const proof = runId === undefined ? undefined : await checkLegacyEmbeddingSources(db, runId, modules)
-      const currentModules = proof ? await listInstalledModules() : modules
+      const currentModules = proof ? await sword.listInstalledModules() : modules
       const catalogStable = sharedModuleSignature(modules) === sharedModuleSignature(currentModules)
       const verifiedRunId = proof?.verified && catalogStable ? runId : undefined
       const unverifiedConsentModules = !proof ? undefined
@@ -126,6 +130,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     } else {
       migrateSharedEmbeddingProvider(db, secrets)
     }
+    ttsAudioCache = options.ttsCache?.enabled !== false && options.ttsAudioCache
+      ? options.ttsAudioCache
+      : await createTtsAudioCache(options.databasePath, app.log, options.ttsCache)
   } catch (error) {
     db.close()
     throw error
@@ -138,7 +145,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ? new CrossReferenceService(options.databasePath === ':memory:' ? ':memory:' : join(dirname(options.databasePath), 'cross-references.sqlite'))
     : undefined
   const connections = new ConnectionsService(semanticIndex, undefined, crossReferences)
-  const tts = new TtsService(db, secrets, defaults.tts, options.ttsAudioCache)
+  const tts = new TtsService(db, secrets, defaults.tts, ttsAudioCache && {
+    cache: ttsAudioCache, readVerse: sword.readVerseForSpeech
+  })
   const stt = new SttService(db, secrets, defaults.stt)
   const providerDiscovery = new ProviderDiscoveryService(db, secrets)
   const deploymentProviders = new DeploymentProviderService(defaults)
@@ -188,13 +197,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   await registerSemantic(app, embeddingProviders, semanticIndex)
   await registerConnections(app, connections)
   await registerTts(app, tts)
+  const savedAudioCache = ttsAudioCache ?? options.ttsAudioCache ?? createTtsCacheMaintenance(options.databasePath)
+  registerTtsCache(app, savedAudioCache, ttsAudioCache !== undefined)
   await registerStt(app, stt)
   await registerProviderDiscovery(app, providerDiscovery)
   await registerDeploymentProviders(app, deploymentProviders)
 
   if (options.registerFeatureRoutes ?? true) {
     await registerCrossReferenceMap(app, new CrossReferenceMapService(crossReferences!), semanticIndex)
-    await registerSources(app, new SharedSemanticCorpus(db))
+    await registerSources(app, new SharedSemanticCorpus(db), savedAudioCache)
     await registerRead(app, crossReferences!)
     await registerStudy(app)
     await registerCommentary(app)

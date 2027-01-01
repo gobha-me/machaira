@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { TtsCacheUsage } from '../../services/api'
 import { auditFocus, auditSpacing } from './manualChecks'
 import { mockApp, themes, widths } from './fixtures/app'
 
@@ -62,3 +63,65 @@ for (const { width, zoom } of [{ width: 320, zoom: 1 }, { width: 640, zoom: 2 }]
     } finally { await context.close() }
   })
 }
+
+test('Storage rows and keyboard confirmation fit at 320px', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 640 } })
+  try {
+    const mock = await mockApp(context, 'paper', false, { role: 'admin' })
+    const page = await context.newPage()
+    const module = 'Translation'.repeat(11)
+    const shared = { voice: 'voice'.repeat(40), bytes: 2_000_000 }
+    const voices = [{ voice: 'other', bytes: 1_000_000 }, shared]
+    const usage: TtsCacheUsage = {
+      enabled: true, lowSpace: true, totalBytes: 3_000_000, voices, translations: [
+        { module: 'KJV', bytes: 2_000_000, reclaimableBytes: 0, voices: [shared] },
+        { module, bytes: 3_000_000, reclaimableBytes: 1_000_000, voices }
+      ]
+    }
+    await page.route('**/api/tts/cache', route => route.request().method() === 'GET'
+      ? route.fulfill({ json: usage })
+      : route.fallback())
+    await page.goto('/#/settings')
+    await page.getByRole('tab', { name: 'Administration' }).click()
+    const storage = page.getByRole('region', { name: 'Storage' })
+    await expect(storage.getByText('Speech cache · 3 MB total', { exact: true })).toBeVisible()
+    await expect(storage.getByText(`${module} · 3 MB`, { exact: true })).toBeVisible()
+    await expect(storage.getByText('KJV · 2 MB', { exact: true })).toBeVisible()
+    await expect(storage.getByText(`${shared.voice} · 2 MB`, { exact: true })).toHaveCount(3)
+    await expect(storage.getByText('The speech cache limit exceeds the available disk space.')).toBeVisible()
+    expect(await storage.evaluate(element => Array.from(element.querySelectorAll('.row, button, li')).every(child => {
+      const bounds = child.getBoundingClientRect()
+      return bounds.left >= 0 && bounds.right <= window.innerWidth && child.scrollWidth <= child.clientWidth + 1
+    }))).toBe(true)
+
+    for (const { trigger, title, description, confirm } of [
+      { trigger: `Clear ${module} audio`, title: `Clear audio for ${module}?`, description: 'Frees 1 MB.', confirm: 'Clear 1 MB' },
+      { trigger: 'Clear KJV audio', title: 'Clear audio for KJV?', description: 'Frees 0 MB.', confirm: 'Clear 0 MB' },
+      {
+        trigger: 'Clear all', title: 'Clear all audio cache?',
+        description: 'Frees 3 MB across 2 translations for everyone on this server.', confirm: 'Clear all'
+      }
+    ]) {
+      const clear = storage.getByRole('button', { name: trigger, exact: true })
+      await expect(clear).toBeEnabled()
+      await clear.focus()
+      await page.keyboard.press('Enter')
+      const dialog = page.getByRole('dialog', { name: title, exact: true })
+      const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true })
+      await expect(cancel).toBeFocused()
+      await expect(dialog).toHaveAccessibleDescription(`${description} Audio will be generated again the next time anyone plays it.`)
+      expect(await dialog.locator('.storage-dialog').evaluate(element => {
+        const bounds = element.getBoundingClientRect()
+        return bounds.left >= 0 && bounds.right <= window.innerWidth && element.scrollWidth <= element.clientWidth + 1
+      })).toBe(true)
+      await page.keyboard.press('Tab')
+      await expect(dialog.getByRole('button', { name: confirm, exact: true })).toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(cancel).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+      await expect(clear).toBeFocused()
+    }
+    mock.assertMocked()
+  } finally { await context.close() }
+})

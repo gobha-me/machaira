@@ -4,6 +4,7 @@ import { parseSecretKey } from './secrets.js'
 import { ensureRepoConfig } from './sword.js'
 import { parseDeploymentProviders } from './deployment-providers.js'
 import { parseHsts } from './security.js'
+import { parseTtsCacheConfig } from './tts-cache-startup.js'
 
 const PORT = Number(process.env.PORT ?? 5274)
 const HOST = process.env.HOST ?? '127.0.0.1'
@@ -21,7 +22,8 @@ const app = await buildApp({
   production,
   hsts: parseHsts(process.env.MACHAIRA_HSTS, production),
   clientPath: production ? clientPath : undefined,
-  deploymentProviders: parseDeploymentProviders(process.env.MACHAIRA_DEPLOYMENT_PROVIDERS_JSON)
+  deploymentProviders: parseDeploymentProviders(process.env.MACHAIRA_DEPLOYMENT_PROVIDERS_JSON),
+  ttsCache: parseTtsCacheConfig(process.env)
 })
 
 // Warm the repository config in the background so the Library loads fast.

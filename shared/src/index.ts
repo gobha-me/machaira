@@ -290,3 +290,5 @@ export function citationCandidates(text: string) {
   appendUnknown(text.length)
   return candidates
 }
+
+export { MAX_SPEECH_CHARS, normalizeSpeechText, splitSpeechText, type VerseSpeechReference } from './speech-text.js'

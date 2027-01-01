@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import Database from 'better-sqlite3'
+import NodeSwordInterface from 'node-sword-interface'
 import { buildApp } from '../src/app.ts'
 import { openDatabase } from '../src/database.ts'
 import { provisionMemberSession } from './fixtures/member-session.ts'
@@ -145,33 +146,43 @@ describe('TTS configuration API', () => {
 })
 
 describe('TTS speech proxy', () => {
-  it('uses an opt-in disk cache across app restarts while keeping speech session-only', async (t) => {
+  it('uses a configurable disk cache for installed translations across app restarts while keeping speech session-only', async (t) => {
+    const lookup = t.mock.method(NodeSwordInterface.prototype, 'getLocalModule', (name: string) =>
+      name === 'WEB' || name === 'KJV' ? { name, type: 'Biblical Texts' } : undefined)
+    t.mock.method(NodeSwordInterface.prototype, 'getBookList', () => ['Gen'])
+    t.mock.method(NodeSwordInterface.prototype, 'getBookChapterCount', () => 1)
+    t.mock.method(NodeSwordInterface.prototype, 'getChapterText', (moduleCode: string) => [
+      { moduleCode, bibleBookShortTitle: 'Gen', chapter: 1, verseNr: 1, content: 'Synthetic   verse' }
+    ])
     const dir = await mkdtemp(join(tmpdir(), 'machaira-tts-app-cache-'))
     t.after(() => rm(dir, { recursive: true, force: true }))
     const calls: Record<string, unknown>[] = []
-    const upstream = await listen(async (request, response) => {
-      calls.push(await requestBody(request))
-      response.writeHead(200, { 'content-type': 'audio/mpeg' }).end('fake-mp3')
+    t.mock.method(globalThis, 'fetch', async (_url: URL, request: RequestInit) => {
+      calls.push(JSON.parse(String(request.body)) as Record<string, unknown>)
+      return new Response('fake-mp3', { headers: { 'content-type': 'audio/mpeg' } })
     })
-    t.after(upstream.close)
 
     const secretKey = randomBytes(32)
-    const open = () => buildApp({
+    const open = (withCache = true) => buildApp({
       databasePath: join(dir, 'machaira.sqlite'), secretKey, logger: false, registerFeatureRoutes: false,
       ttsAudioCache: new TtsAudioCache(join(dir, 'audio-cache'), 1024),
+      ttsCache: { enabled: withCache, maxBytes: 1024 },
       deploymentProviders: { tts: {
-        source: 'external', engine: 'kokoro', baseUrl: upstream.baseUrl,
+        source: 'external', engine: 'kokoro', baseUrl: local.baseUrl,
         model: 'kokoro', voice: 'af_heart'
       } }
     })
-    const payload = { provider: 'local', text: 'Synthetic verse', module: 'WEB' }
+    const verseRef = { module: 'WEB', book: 'Gen', chapter: 1, verse: 1, chunk: 0 }
+    const payload = { provider: 'local', text: 'Synthetic\tverse', verseRef }
     const url = '/api/tts/speech'
     const first = await open()
+    let owner: string
     let reader: string
     try {
       assert.equal((await first.inject({ method: 'POST', url, payload })).statusCode, 401)
       assert.equal(calls.length, 0)
-      const owner = cookie(await first.inject({
+      assert.equal(lookup.mock.callCount(), 0)
+      owner = cookie(await first.inject({
         method: 'POST', url: '/api/auth/bootstrap',
         payload: { username: 'Owner', password: 'correct horse battery staple' }
       }))
@@ -181,21 +192,77 @@ describe('TTS speech proxy', () => {
       assert.equal(response.body, 'fake-mp3')
       assert.equal(response.headers['cache-control'], 'no-store')
       assert.equal(calls.length, 1)
-      assert.equal(calls[0]?.module, undefined)
+      assert.equal(calls[0]?.input, 'Synthetic verse')
+      assert.equal(calls[0]?.verseRef, undefined)
     } finally {
       await first.close()
     }
     const second = await open()
     try {
       const response = await second.inject({
-        method: 'POST', url, headers: { cookie: reader }, payload: { ...payload, module: 'KJV' }
+        method: 'POST', url, headers: { cookie: reader }, payload: { ...payload, verseRef: { ...verseRef, module: 'KJV' } }
       })
       assert.equal(response.statusCode, 200)
       assert.equal(response.body, 'fake-mp3')
       assert.equal(response.headers['cache-control'], 'no-store')
       assert.equal(calls.length, 1, 'the restarted app should serve the cached audio')
+      assert.deepEqual(lookup.mock.calls.map(call => call.arguments), [['WEB'], ['KJV']])
+
+      const savedLocal = local
+      async function saveOwnerProvider(settings: typeof savedLocal & { apiKey?: string }) {
+        const saved = await second.inject({
+          method: 'PUT', url: '/api/tts/config', headers: { cookie: owner },
+          payload: { order: ['local'], local: settings }
+        })
+        assert.equal(saved.statusCode, 200, saved.body)
+      }
+      async function playAsOwner() {
+        const speech = await second.inject({ method: 'POST', url, headers: { cookie: owner }, payload })
+        assert.equal(speech.statusCode, 200, speech.body)
+        assert.equal(speech.body, 'fake-mp3')
+      }
+
+      await saveOwnerProvider(savedLocal)
+      await playAsOwner()
+      assert.equal(calls.length, 1, 'the saved keyless deployment config shares the existing audio')
+
+      await saveOwnerProvider({ ...savedLocal, apiKey: 'local-test-key' })
+      await playAsOwner()
+      assert.equal(calls.length, 2, 'credentials isolate a saved deployment config')
+      await playAsOwner()
+      assert.equal(calls.length, 2, 'the owner can reuse the private entry')
+
+      await saveOwnerProvider({ ...savedLocal, model: 'another-model' })
+      await playAsOwner()
+      assert.equal(calls.length, 3, 'a different saved model generates its own audio')
+      assert.equal(calls[2]?.model, 'another-model')
+
+      const usage = () => second.inject({ method: 'GET', url: '/api/tts/cache', headers: { cookie: owner } })
+      const before = (await usage()).json()
+      for (const legacy of [
+        { provider: 'local', text: 'Synthetic verse' },
+        { provider: 'local', text: 'Synthetic verse', module: 'WEB' }
+      ]) {
+        const speech = await second.inject({ method: 'POST', url, headers: { cookie: reader }, payload: legacy })
+        assert.equal(speech.statusCode, 200, speech.body)
+        assert.equal(speech.body, 'fake-mp3')
+      }
+      assert.equal(calls.length, 5, 'legacy playback and previews synthesize without using the deployment cache')
+      assert.deepEqual((await usage()).json(), before)
     } finally {
       await second.close()
+    }
+
+    const lookups = lookup.mock.callCount()
+    const uncached = await open(false)
+    try {
+      const response = await uncached.inject({ method: 'POST', url, headers: { cookie: reader }, payload })
+      assert.equal(response.statusCode, 200, response.body)
+      assert.equal(response.body, 'fake-mp3')
+      assert.equal(calls.length, 6, 'playback without a cache synthesizes even when an entry exists')
+      assert.equal(lookup.mock.callCount(), lookups)
+    } finally {
+      await uncached.close()
     }
   })
 

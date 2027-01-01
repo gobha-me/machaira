@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 // node-sword-interface is a CommonJS native addon.
 import NodeSwordInterface from 'node-sword-interface'
 import { bookInfo } from './books.js'
-import type { ChapterVerseMapping } from '@machaira/scripture'
+import type { ChapterVerseMapping, VerseSpeechReference } from '@machaira/scripture'
 import { stripMarkup, parseVerseMarkup, parseCommentaryMarkup, type VerseNote, type VerseSegment } from './text.js'
 import { parseOsisTargets, type ScriptureTarget } from './scripture-reference.js'
 import { auditedCoverage } from './catalog-audit.js'
@@ -364,6 +364,16 @@ export function listInstalledModules(): Promise<RepoModuleInfo[]> {
   return withSword(installedCatalogModulesSync)
 }
 
+/** Check the current installation without building the catalog. */
+export function isInstalledBible(module: string): Promise<boolean> {
+  return withSword(() => isInstalledBibleSync(module))
+}
+
+function isInstalledBibleSync(module: string): boolean {
+  const local = sword().getLocalModule(module)
+  return local?.name === module && local.type === 'Biblical Texts'
+}
+
 interface InstallProgress {
   totalPercent: number
   filePercent: number
@@ -389,16 +399,31 @@ export function installModule(
   })
 }
 
-export function uninstallModule(moduleName: string, beforeRemove?: () => void): Promise<boolean> {
-  return withSword(async () => {
-    // Check presence under the same native lock as removal, so concurrent
-    // uninstall requests cannot both observe the module as installed.
-    if (!installedModulesSync().has(moduleName)) return false
-    const nsi = sword()
-    beforeRemove?.()
-    await nsi.uninstallModule(moduleName)
-    nsi.refreshLocalModules()
-    return true
+export function uninstallModule(
+  moduleName: string,
+  beforeRemove?: () => void,
+  afterAbsent?: () => Promise<void>,
+  guard?: (remove: (cleanup: () => Promise<void>) => Promise<boolean>) => Promise<boolean>
+): Promise<boolean> {
+  return withSword(() => {
+    // Keep cleanup inside the native lock so a reinstall cannot race it.
+    const remove = async (cleanup = afterAbsent) => {
+      if (!installedModulesSync().has(moduleName)) {
+        await cleanup?.()
+        return false
+      }
+      const nsi = sword()
+      beforeRemove?.()
+      await nsi.uninstallModule(moduleName)
+      try {
+        nsi.refreshLocalModules()
+      } finally {
+        // Removal has already happened, even when the catalog refresh fails.
+        await cleanup?.()
+      }
+      return true
+    }
+    return guard ? guard(remove) : remove()
   })
 }
 
@@ -498,6 +523,18 @@ export function readChapter(
         }
       })
     }
+  })
+}
+
+/** The Reader's text for one exact verse in the current SWORD installation. */
+export function readVerseForSpeech({ module, book, chapter, verse }: VerseSpeechReference): Promise<string | undefined> {
+  return withSword(() => {
+    if (!isInstalledBibleSync(module)) return
+    const nsi = sword()
+    if (!nsi.getBookList(module)?.includes(book) || chapter > nsi.getBookChapterCount(module, book)) return
+    const match = readChapterMarkupSync(module, book, chapter).find((v) =>
+      v.bibleBookShortTitle === book && v.chapter === chapter && v.verseNr === verse)
+    if (match) return parseVerseMarkup(match.content, module).text
   })
 }
 

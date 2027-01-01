@@ -88,6 +88,50 @@ Other ways to run it:
 
 Details for all of these are in [Self-Hosting](https://github.com/gobha-me/machaira/wiki/Self-Hosting).
 
+### Read-aloud cache storage
+
+The server caches generated read-aloud audio in `tts-audio-cache` beside the SQLite database.
+The default path is `server/data/tts-audio-cache` when running from source and
+`/app/server/data/tts-audio-cache` on the Compose `machaira-data` volume or the Helm persistent volume.
+
+A cold Kokoro run with voice `af_heart` (MP3, 128 kb/s) produced 13,597,768 bytes across 182 verses
+and 849.360 seconds of audio, averaging about 74,713 bytes per verse and 16,009 bytes per second.
+At that mean, roughly 31,000 generated verses in one voice would take about 2,300 MB before applying
+the configured cap. Actual usage varies with the translation, voice, and verses played.
+
+The cache defaults to 512 MiB and evicts least recently used entries to stay within the cap.
+That is one tenth of the Helm chart's default 5 GiB volume, leaving 4.5 GiB outside the cache
+budget for SQLite, installed SWORD modules, and any model caches on that volume.
+Set `MACHAIRA_TTS_CACHE_MAX_MIB` to a positive whole number or `MACHAIRA_TTS_CACHE_ENABLED=false`
+to turn caching off. For Compose, set these in `.env` or the file selected by `MACHAIRA_ENV_FILE`.
+For Helm, use `ttsCache.maxMiB` and `ttsCache.enabled`. Allow room on the data volume for the
+cache cap, database, installed modules, and model caches. If the cap exceeds the available space,
+the server logs a warning and continues starting. Administrators can also see the warning in Storage.
+
+#### Read-aloud cache sizing
+
+Suggested caps assume the rest of the volume is available for other data. Lower the cap if that
+data needs more room. Counts are whole, fully voiced translations at one voice each. They use a
+rounded-up budget of 2,400 MB for the measured MP3 setting and scale that budget by bitrate for the
+alternatives. MB is decimal and the volume and cap sizes are binary.
+
+| Data volume | Suggested cache cap | MP3 128 kb/s (measured basis, 2,400 MB budget) | MP3 64 kb/s (projection, 1,200 MB) | Opus at an illustrative 32 kb/s (projection, 600 MB) |
+| --- | --- | ---: | ---: | ---: |
+| 5 GiB | 512 MiB | 0 | 0 | 0 |
+| 10 GiB | 2 GiB | 0 | 1 | 3 |
+| 20 GiB | 5 GiB | 2 | 4 | 8 |
+
+A zero means the cap can cache some verses and will evict older audio before retaining a whole
+translation. [Issue #548](https://github.com/gobha-me/machaira/issues/548) keeps MP3 128 kb/s as the
+default and considers MP3 64 kb/s and Opus, with the Opus bitrate and supported presets still to be
+confirmed. The projections assume the measured audio duration. Codec and per-file overhead can
+change actual sizes. MP3 128 kb/s is the basis for sizing a Kokoro deployment today.
+
+Use **Settings → Administration → Storage** to clear cached audio for a translation or the whole
+server. Uninstalling a translation removes files linked only to that translation. You can exclude
+`tts-audio-cache` from backups because audio is regenerated on playback. Keep backing up the
+SQLite database and its matching deployment secret key.
+
 ### Upgrading to the shared Study Partner provider
 
 Before upgrading, stop the app and back up its SQLite database and

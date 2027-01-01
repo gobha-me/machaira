@@ -82,3 +82,33 @@ each width. Set `MEASUREMENT_VOICES` to pipe-separated exact local voice
 URIs and `MEASUREMENT_REPEATS` to 1–5 to measure another available voice
 with the same chapter. A missing voice is explicitly reported, not
 simulated. The harness is manual-only and does not run in CI.
+
+## Psalm 119 fixture for #546
+
+The 176 verses in `fixtures/psalm119-geneva1599.json` come from the public-domain
+[CrossWire Geneva1599 v2.0 SWORD module](https://www.crosswire.org/sword/modules/ModInfo.jsp?modName=Geneva1599).
+The raw module archive has SHA-256
+`8eac71cd05fd8decced99609833cc492fa63fcaf957c1580f5b526ed7c08446c`, the same
+source used for Psalm 23.
+
+From a disposable, native-enabled Machaira checkout, unpack that archive into
+`server/data/sword/.sword`, then run from the repository root:
+
+```sh
+node --import tsx --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
+import { readChapter } from './server/src/sword.ts'
+
+const fixtures = 'client/scripts/fixtures'
+const baseline = JSON.parse(await readFile(fixtures + '/psalm23-geneva1599.json', 'utf8'))
+const psalm23 = await readChapter('Geneva1599', 'Ps', 23)
+assert.deepEqual(psalm23?.verses, baseline.verses)
+const psalm119 = await readChapter('Geneva1599', 'Ps', 119)
+assert.deepEqual(psalm119?.verses.map(verse => verse.n), Array.from({ length: 176 }, (_, index) => index + 1))
+assert.ok(psalm119.verses.every(verse => verse.text.trim()))
+await writeFile(fixtures + '/psalm119-geneva1599.json', JSON.stringify({
+  module: 'Geneva1599', book: 'Ps', bookName: 'Psalms', chapter: 119, verses: psalm119.verses
+}, null, 2) + '\n')
+JS
+```

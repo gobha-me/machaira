@@ -30,6 +30,11 @@ persistence:
   accessMode: ReadWriteOnce
   size: 5Gi
 
+# Generated read-aloud audio stored on the application data volume.
+ttsCache:
+  enabled: true
+  maxMiB: 512
+
 secret:
   existingSecret: machaira
   key: MACHAIRA_SECRET_KEY
