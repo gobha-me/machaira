@@ -11,6 +11,7 @@ const emit = defineEmits<{
   (event: 'outside-citation', index: number, label: string): void
 }>()
 const rendered = computed(() => renderWithCitations(props.source, props))
+let tap: { link: HTMLAnchorElement; id: number; x: number; y: number } | null = null
 
 watch(rendered, ({ outside }) => {
   for (const [index, label] of outside) emit('outside-citation', index, label)
@@ -23,23 +24,57 @@ function numericAttribute(link: HTMLAnchorElement, name: string): number | null 
   return Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
-function activateLink(event: MouseEvent): void {
-  if (!(event.target instanceof Element)) return
-  const link = event.target.closest<HTMLAnchorElement>('a[data-scripture-book]')
-  if (!link) return
+function citationLink(target: EventTarget | null): HTMLAnchorElement | null {
+  return target instanceof Element ? target.closest<HTMLAnchorElement>('a[data-scripture-book]') : null
+}
+
+function openLink(link: HTMLAnchorElement): void {
   const book = link.dataset.scriptureBook
   const chapter = numericAttribute(link, 'data-scripture-chapter')
   if (!book || chapter === null) return
-  event.preventDefault()
+  // Touch and mouse activation do not focus links in every browser.
+  link.focus({ preventScroll: true })
   const verseStart = numericAttribute(link, 'data-scripture-verse-start')
   const verseEnd = numericAttribute(link, 'data-scripture-verse-end')
   emit('open-scripture', { book, chapter, verseStart, verseEnd })
 }
+
+function activateLink(event: MouseEvent): void {
+  const link = citationLink(event.target)
+  if (!link) return
+  event.preventDefault()
+  openLink(link)
+}
+
+function startTap(event: TouchEvent): void {
+  const link = citationLink(event.target)
+  const point = event.touches.length === 1 ? event.touches[0] : undefined
+  tap = link && point ? { link, id: point.identifier, x: point.clientX, y: point.clientY } : null
+}
+
+function isTap(point: Touch | undefined, start: NonNullable<typeof tap>): boolean {
+  return !!point && point.identifier === start.id && Math.hypot(point.clientX - start.x, point.clientY - start.y) <= 10
+}
+
+function moveTap(event: TouchEvent): void {
+  if (tap && (event.touches.length !== 1 || !isTap(event.touches[0], tap))) tap = null
+}
+
+function endTap(event: TouchEvent): void {
+  const start = tap
+  tap = null
+  if (!start || !start.link.isConnected || !event.cancelable ||
+      event.touches.length || !isTap(event.changedTouches[0], start)) return
+  // The next citation tap after a sheet swipe may deliver touchend without a click.
+  // Cancel the compatibility click on browsers that would also deliver one.
+  event.preventDefault()
+  openLink(start.link)
+}
 </script>
 
 <template>
-  <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line, vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Delegate native link clicks, including keyboard activation, from Markdown anchors; renderMarkdown escapes raw HTML and validates links. Keep the tag on one line for a local suppression. -->
-  <div class="markdown-content" @click="activateLink" v-html="rendered.html" />
+  <!-- eslint-disable-next-line vue/no-v-html, vue/max-attributes-per-line, vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -- Delegate click and touch activation from native Markdown anchors; renderMarkdown escapes raw HTML and validates links. Keep the tag on one line for a local suppression. -->
+  <div class="markdown-content" @click="activateLink" @touchstart.passive="startTap" @touchmove.passive="moveTap" @touchend="endTap" @touchcancel="tap = null" v-html="rendered.html" />
 </template>
 
 <style scoped>

@@ -65,16 +65,18 @@ export function activateModal(root: HTMLElement, opener: HTMLElement | null, foc
   return entry
 }
 
-export function deactivateModal(entry: ModalEntry): void {
+export function deactivateModal(entry: ModalEntry, { remainsMounted = false } = {}): void {
   const index = stack.indexOf(entry)
   if (index < 0) return
   const wasForeground = isForeground(entry)
   stack.splice(index, 1)
   restore(entry.root)
-  synchronize(entry.root)
+  synchronize(remainsMounted ? undefined : entry.root)
   if (!wasForeground) return
 
   const top = foreground()
+  // A still-mounted panel can move focus to its visible controls.
+  if (remainsMounted && !top) return
   for (const opener of entry.openers) {
     if (!canFocus(opener) || entry.root.contains(opener) || (top && !top.root.contains(opener))) continue
     opener.focus()

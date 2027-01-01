@@ -379,8 +379,8 @@ describe('StudyPartner', () => {
     await flushPromises()
     expect(router.currentRoute.value.name).toBe(destination)
     expect(useReader().selectedVerse).toBe(16)
-    if (closable) expect(wrapper.emitted('close')).toHaveLength(1)
-    else expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('reference-opened')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
     wrapper.unmount()
 
     const reopened = openDrawer()

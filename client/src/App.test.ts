@@ -711,6 +711,81 @@ describe('global Study partner', () => {
     expect(chats.draft).toBe('Unfinished question')
   })
 
+  it.each([1280, 390])('keeps one conversation open through four Reader citations at %ipx', async width => {
+    const matchMedia = window.matchMedia.bind(window)
+    if (width === 390) vi.spyOn(window, 'matchMedia').mockImplementation(query =>
+      matchMedia(query === '(max-width: 768px)' ? '(min-width: 0px)' : query)
+    )
+    vi.mocked(api.chapter).mockImplementation(async (_module, _book, chapter) => passage(chapter))
+    vi.mocked(api.aiProvider).mockResolvedValue({ available: true })
+    const app = await startApp('/read/WEB/Gen/1')
+    document.body.append(app.element)
+    const chats = useChatConversations()
+    const chapters = [2, 3, 4, 5]
+    const labels = chapters.map(chapter => `Genesis ${chapter}:2`)
+    const answer = labels.join(', ')
+    const opener = app.get<HTMLButtonElement>('.global-toolbar button')
+    chats.activeId = 'saved'
+    chats.current = { id: 'saved', title: 'Saved', createdAt: 1, updatedAt: 1, messages: [{
+      id: 'reply', role: 'assistant', content: answer, passage: null, replyToMessageId: null,
+      status: 'completed', error: null, createdAt: 1, updatedAt: 1,
+      citations: labels.map(label => ({ label, sourceId: 'S1' }))
+    }] }
+    chats.draft = 'Unfinished question'
+    opener.element.focus()
+    await opener.trigger('click')
+    await flushPromises()
+    const partner = document.getElementById('study-partner')!
+    const body = partner.querySelector<HTMLElement>('.partner-body')!
+    const links = Array.from(body.querySelectorAll<HTMLAnchorElement>('a.scripture-reference'))
+    expect(links.map(link => link.textContent)).toEqual(labels)
+    for (const [index, link] of links.entries()) {
+      if (width === 390 && index === 1) {
+        // Reproduce a tap after the swipe which delivers touch events and no click.
+        const point = { identifier: 2, clientX: 100, clientY: 230 } as Touch
+        const start = () => link.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [point] }))
+        const end = () => link.dispatchEvent(new TouchEvent('touchend', {
+          bubbles: true, cancelable: true, changedTouches: [point]
+        }))
+        start()
+        link.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, touches: [{ ...point, clientY: 190 }] }))
+        expect(end()).toBe(true)
+        await flushPromises()
+        expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/2/2')
+        start()
+        expect(end()).toBe(false)
+      } else link.click()
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe(`/read/WEB/Gen/${chapters[index]}/2`)
+      expect(opener.attributes('aria-expanded')).toBe('true')
+      if (width === 390) {
+        const expand = partner.querySelector<HTMLButtonElement>('.partner-expand')!
+        expect(document.activeElement).toBe(expand)
+        expect(document.querySelector('[role="dialog"]')).toBeNull()
+        expect(app.element.closest('[inert]')).toBeNull()
+        if (index === 0) {
+          const start = { identifier: 1, clientX: 110, clientY: 730 }
+          const end = { ...start, clientY: 665 }
+          expand.dispatchEvent(new TouchEvent('touchstart', { touches: [start as Touch] }))
+          const move = new TouchEvent('touchmove', { touches: [end as Touch], cancelable: true })
+          expand.dispatchEvent(move)
+          expect(move.defaultPrevented).toBe(true)
+          expand.dispatchEvent(new TouchEvent('touchend', { changedTouches: [end as Touch], cancelable: true }))
+        } else expand.click()
+        await flushPromises()
+        expect(partner.closest('[role="dialog"]')).not.toBeNull()
+      }
+      expect(document.activeElement).toBe(link)
+      expect(partner.querySelector('.partner-body')).toBe(body)
+      expect(chats.activeId).toBe('saved')
+      expect(partner.querySelector('input')?.value).toBe('Unfinished question')
+    }
+    partner.querySelector<HTMLButtonElement>('.close-partner')!.click()
+    await flushPromises()
+    expect(opener.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(opener.element)
+  })
+
   it('updates the live context chip and sends the latest passage without losing a failed request', async () => {
     vi.mocked(api.chapter).mockImplementation(async (module, _book, chapter) => ({
       ...passage(chapter, module),

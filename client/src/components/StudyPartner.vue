@@ -18,7 +18,7 @@ const props = defineProps<{
   passage: { reference: string; module: string; content: string }
   closable?: boolean
 }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; 'reference-opened': [] }>()
 
 const aiProvider = useAiProvider()
 const auth = useAuth()
@@ -34,6 +34,7 @@ function openProviderSettings() {
   if (props.closable) emit('close')
   ui.openStudyPartnerSettings()
 }
+const partnerEl = ref<HTMLElement | null>(null)
 const bodyEl = ref<HTMLElement | null>(null)
 const messagesEl = ref<HTMLElement | null>(null)
 const historyOpen = ref(false)
@@ -187,12 +188,16 @@ async function copyResponse(message: ChatMessage): Promise<void> {
 }
 
 async function openScripture(messageId: string, target: ScriptureTarget): Promise<void> {
+  const focus = document.activeElement
   const result = await reader.openAvailableRef(target)
   const next = { ...referenceErrors.value }
   if (result.ok) {
     delete next[messageId]
     if (ui.screen !== 'study') ui.go('read')
-    if (props.closable) emit('close')
+    if (focus && !focus.isConnected && document.activeElement === document.body) {
+      partnerEl.value?.focus({ preventScroll: true })
+    }
+    emit('reference-opened')
   } else next[messageId] = result.error
   referenceErrors.value = next
 }
@@ -200,8 +205,10 @@ async function openScripture(messageId: string, target: ScriptureTarget): Promis
 
 <template>
   <aside
+    ref="partnerEl"
     class="partner"
     aria-labelledby="study-partner-title"
+    tabindex="-1"
   >
     <div class="partner-topbar">
       <div class="mark" />
