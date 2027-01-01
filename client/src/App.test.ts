@@ -900,6 +900,85 @@ describe('global Study partner', () => {
     expect(document.activeElement).toBe(links[2])
   })
 
+  describe('citation route ownership', () => {
+    const anchorKey = `sword.reader.return.v1:${user.id}`
+
+    beforeEach(() => {
+      sessionStorage.removeItem(anchorKey)
+      vi.spyOn(api, 'crossReferenceMap').mockResolvedValue({ nodes: [], edges: [], totalLinks: 0, matchedLinks: 0 })
+      vi.spyOn(api, 'mapSimilarity').mockResolvedValue({ state: 'ready', distances: [] })
+    })
+
+    afterEach(() => {
+      sessionStorage.removeItem(anchorKey)
+    })
+
+    it.each([
+      { settle: 'resolves', goBack: false, detour: false },
+      { settle: 'rejects', goBack: false, detour: true },
+      { settle: 'resolves', goBack: true, detour: false },
+      { settle: 'rejects', goBack: true, detour: false }
+    ])('ignores a citation that $settle after moving to Map (Back=$goBack)', async ({ settle, goBack, detour }) => {
+      const { app, partner, links } = await openPartnerCitations(1280)
+      if (detour) {
+        links[0].click()
+        await flushPromises()
+        expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/2/2')
+        expect(useReader().returnAnchor).not.toBeNull()
+      }
+      const source = router.currentRoute.value
+      const passageBefore = useReader().loadedPassage
+      const anchor = useReader().returnAnchor
+      const storedAnchor = sessionStorage.getItem(anchorKey)
+      const pending = deferred<ChapterPayload>()
+      vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
+      links[1].click()
+      expect(api.chapter).toHaveBeenLastCalledWith('WEB', 'Gen', 3)
+
+      await router.push({ name: 'map' })
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/map')
+      expect(app.get('.partner').element).toBe(partner.querySelector('.partner'))
+      if (goBack) {
+        router.back()
+        await flushPromises()
+        expect(router.currentRoute.value.path).toBe(source.path)
+        expect(router.currentRoute.value).not.toBe(source)
+      }
+      const destination = router.currentRoute.value.path
+
+      if (settle === 'resolves') pending.resolve(passage(3))
+      else pending.reject(new Error('Chapter offline'))
+      await flushPromises()
+
+      expect.soft(router.currentRoute.value.path).toBe(destination)
+      expect.soft(useReader().loadedPassage).toBe(passageBefore)
+      expect.soft(useReader().returnAnchor).toBe(anchor)
+      expect.soft(sessionStorage.getItem(anchorKey)).toBe(storedAnchor)
+      expect.soft(partner.querySelector('.reference-error')).toBeNull()
+    })
+
+    it('opens a citation started on Map while that route is still current', async () => {
+      const { partner, links } = await openPartnerCitations(1280)
+      await router.push({ name: 'map' })
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/map')
+      const pending = deferred<ChapterPayload>()
+      vi.mocked(api.chapter).mockReturnValueOnce(pending.promise)
+      links[1].focus()
+      await userEvent.setup().keyboard('{Enter}')
+      expect(api.chapter).toHaveBeenLastCalledWith('WEB', 'Gen', 3)
+
+      pending.resolve(passage(3))
+      await flushPromises()
+
+      expect(router.currentRoute.value.path).toBe('/read/WEB/Gen/3/2')
+      expect(useReader().selectedVerse).toBe(2)
+      expect(partner.querySelector('.reference-error')).toBeNull()
+      expect(document.activeElement).toBe(links[1])
+    })
+  })
+
   it.each(['resolves', 'rejects'])('ignores a citation that %s while Next chapter is pending', async settle => {
     const { app, chats, opener, partner, body, links } = await openPartnerCitations(1280)
     const citation = deferred<ChapterPayload>()

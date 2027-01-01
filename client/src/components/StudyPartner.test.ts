@@ -508,7 +508,9 @@ describe('StudyPartner', () => {
     expect(wrapper.get('.copy-feedback').text()).toBe('Copied')
 
     await wrapper.get('a.scripture-reference').trigger('click')
-    expect(open).toHaveBeenCalledWith({ book: 'John', chapter: 3, verseStart: 16, verseEnd: 16 })
+    expect(open).toHaveBeenCalledWith(
+      { book: 'John', chapter: 3, verseStart: 16, verseEnd: 16 }, 'reference', expect.any(Function)
+    )
     expect(chats.activeId).toBe('conversation-1')
     expect(chats.current?.id).toBe('conversation-1')
   })
